@@ -62,24 +62,25 @@ final class WorkflowBenchmark: NSObject {
         DemoPDFGenerator.shared.setCustomPDFData(Self.makePDF(pages: Self.pageCount), forDocumentID: document.id)
         pump(seconds: 0.5)
 
-        var editor: PreviewWindowController? = PreviewWindowManager.shared.open(document: document, state: state)
-        weak var released = editor
-        waitUntil(timeout: 20) { editor?.isEditButtonEnabled == true }
-        checks["document_opened"] = editor?.editorPageCount == Self.pageCount
-        if let editor = editor, let window = editor.window {
+        weak var released: PreviewWindowController?
+        // Without pools of its own the measurement itself would hold on to the window and its pages.
+        autoreleasepool {
+            let editor = PreviewWindowManager.shared.open(document: document, state: state)
+            released = editor
+            waitUntil(timeout: 20) { editor.isEditButtonEnabled }
+            checks["document_opened"] = editor.editorPageCount == Self.pageCount
+            guard let window = editor.window else { return }
             windows.append(window)
             pump(seconds: 1.5)
             values["memory_reading_mb"] = Self.memoryFootprintMB()
-            measureSearch(editor, in: window)
-            measureEditing(editor, in: window)
+            autoreleasepool { measureSearch(editor, in: window) }
+            autoreleasepool { measureEditing(editor, in: window) }
+            values["memory_after_editing_mb"] = Self.memoryFootprintMB()
+            window.close()
+            windows.removeAll { $0 === window }
         }
 
         // Nothing may hold on to a closed window.
-        autoreleasepool {
-            editor?.window?.close()
-            editor = nil
-            windows.removeAll { $0 !== main.window }
-        }
         pump(seconds: 1.5)
         checks["window_released"] = released == nil
         values["memory_after_close_mb"] = Self.memoryFootprintMB()
@@ -202,7 +203,6 @@ final class WorkflowBenchmark: NSObject {
         if let done = done { sendAction(of: done) }
         pump(seconds: 1.5)
         checks["editor_left"] = !editor.isInEditMode
-        values["memory_after_editing_mb"] = Self.memoryFootprintMB()
     }
 
     // MARK: - Study pages
