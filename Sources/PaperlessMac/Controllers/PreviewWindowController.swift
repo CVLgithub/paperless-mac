@@ -476,6 +476,12 @@ final class PreviewWindowController: NSWindowController,
         return (model, viewer, previews)
     }
 
+    /// Clicks only reach what is in view.
+    func showPageForDemo(_ index: Int) {
+        if let page = pdfView.document?.page(at: index) { pdfView.go(to: PDFDestination(page: page, at: Self.topLeft(of: page))) }
+        pdfView.layoutSubtreeIfNeeded()
+    }
+
     var demoSelectedPages: [Int] { selectedPageIndices }
     /// Annotations PDFKit shows on a page, new ones and those of the file.
     func demoShownAnnotationCount(onPage index: Int) -> Int { pdfView.document?.page(at: index)?.annotations.count ?? 0 }
@@ -1525,7 +1531,7 @@ final class PreviewWindowController: NSWindowController,
         saveAsNewButton?.isEnabled = !isSaving
         let canSaveVersion = !hasSplits && !isSaving && hasUnsavedChanges
         saveVersionButton?.isEnabled = canSaveVersion
-        saveVersionButton?.alphaValue = canSaveVersion ? 1 : 0.45
+        saveVersionButton?.style = canSaveVersion ? .primary : .neutral
         saveVersionButton?.toolTip = hasSplits
             ? "Mit Trennstellen entstehen neue Dokumente statt einer neuen Version"
             : "Als neue Version sichern, das Original bleibt erhalten (⌘S)"

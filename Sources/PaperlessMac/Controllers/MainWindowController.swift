@@ -1341,7 +1341,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 editor.dragForDemo(along: [NSPoint(x: 50, y: 556), NSPoint(x: 150, y: 556), NSPoint(x: 300, y: 556)], onPage: 0)
                 check("tools by mouse", editor.editorAnnotationCount == 4, "\(editor.editorAnnotationCount)")
                 editor.addAnnotationForDemo(PDFAnnotationRecord(
-                    pageID: 0, bounds: PDFRect(x: 342, y: 622, width: 190, height: 26), color: .blue,
+                    pageID: 0, bounds: PDFRect(x: 50, y: 370, width: 190, height: 26), color: .blue,
                     kind: .freeText(text: "Geprüft, Betrag stimmt", fontSize: 13)
                 ))
                 editor.setDemoEditorTool(.highlight, color: .yellow)
@@ -1413,8 +1413,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let shown = editor.demoShownAnnotationCount(onPage: 0)
                 check("saved annotations stay", shown >= 5, "\(shown)")
                 // Annotations of the file can be deleted as well.
+                editor.showPageForDemo(0)
                 editor.deleteAnnotationForDemo(at: NSPoint(x: 440, y: 560), onPage: 0)
-                check("delete saved one", editor.demoShownAnnotationCount(onPage: 0) == shown - 1 && editor.hasUnsavedChanges)
+                check("delete saved one", editor.demoShownAnnotationCount(onPage: 0) == shown - 1 && editor.hasUnsavedChanges,
+                      "\(editor.demoShownAnnotationCount(onPage: 0)) of \(shown), \(editor.demoClickTarget(at: NSPoint(x: 440, y: 560), onPage: 0))")
                 editor.undoForDemo()
                 check("undo delete saved", editor.demoShownAnnotationCount(onPage: 0) == shown && !editor.hasUnsavedChanges)
 
