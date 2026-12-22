@@ -1185,6 +1185,12 @@ private final class CardRootView: NSView {
     /// Like every other button, also while another app is in front.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { onClick != nil }
 
+    /// As a button the card takes the mouse itself; its picture would refuse such a first click.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return onClick == nil || hit == nil || hit is NSButton ? hit : self
+    }
+
     override func mouseUp(with event: NSEvent) {
         guard let onClick = onClick else { return super.mouseUp(with: event) }
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }

@@ -1160,6 +1160,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let card = self.dashboardVC.sections.first?.shownCards.first
                 if let view = card?.view { click(view) }
                 check("a click opens the document", card != nil && self.state.openDocument?.id == card?.shownDocumentID, "\(self.state.openDocument?.id ?? 0)")
+                if let view = card?.view, self.state.openDocument == nil {
+                    let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+                    let hit = window.contentView?.superview?.hitTest(point)
+                    print("Card at \(point), hit \(hit.map { "\(type(of: $0))" } ?? "nothing"), key \(window.isKeyWindow)")
+                }
                 self.state.closeDocumentDetail()
                 self.state.selectDestination(.allDocuments)
             }
