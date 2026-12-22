@@ -596,7 +596,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
                 title: sv.name,
                 subtitle: ruleText,
                 leading: .icon(.bookmark),
-                trailingBadge: sv.showInSidebar ? "Favorit" : nil,
+                trailingBadge: state.isShownInSidebar(sv) ? "Favorit" : nil,
                 isSelected: row == tableView.selectedRow
             )
             return cell
