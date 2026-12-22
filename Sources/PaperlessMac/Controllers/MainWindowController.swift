@@ -7,7 +7,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let rootView = CanvasRootView()
     private let sidebarVC: SidebarViewController
     private var sidebarWidthConstraint: NSLayoutConstraint?
-    private var windowButtons: InlineWindowButtons?
 
     private let workspaceContainer = NSView()
     private let topBar: TopBarView
@@ -68,7 +67,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         var saveViewClosure: (() -> Void)?
         var hostWindowClosure: (() -> NSWindow?)?
 
-        self.sidebarVC = SidebarViewController(state: state)
+        self.sidebarVC = SidebarViewController(state: state, windowStyle: window.styleMask)
 
         self.settingsVC = SettingsViewController(
             state: state,
@@ -193,11 +192,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         setupLayout()
-        windowButtons = InlineWindowButtons(
-            window: window,
-            leading: windowButtonsLeading,
-            centerFromTop: RedesignTheme.shellGap + RedesignTheme.sidebarHeaderCenter
-        )
+        WindowButtonsView.setOriginalsHidden(true, in: window)
         setupGlobalDragIn()
         observeState()
         refreshAllUI()
@@ -397,31 +392,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
-        windowButtons?.apply()
         updateCompactModes()
     }
 
-    /// Centred in the collapsed sidebar, aligned with the rows in the expanded one.
-    private var windowButtonsLeading: CGFloat {
-        let inset = state.isSidebarCollapsed
-            ? (RedesignTheme.sidebarCollapsedWidth - InlineWindowButtons.groupWidth) / 2
-            : 16
-        return RedesignTheme.shellGap + inset
+    private func setFullScreenChrome(_ fullScreen: Bool) {
+        sidebarVC.showsWindowButtons = !fullScreen
+        if let window = window { WindowButtonsView.setOriginalsHidden(!fullScreen, in: window) }
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
-        windowButtons?.suspend()
-        sidebarVC.showsWindowButtons = false
+        setFullScreenChrome(true)
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
-        sidebarVC.showsWindowButtons = true
-        windowButtons?.resume()
+        setFullScreenChrome(false)
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
-        sidebarVC.showsWindowButtons = true
-        windowButtons?.resume()
+        setFullScreenChrome(false)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -467,7 +455,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         sidebarWidthConstraint?.constant = state.isSidebarCollapsed
             ? RedesignTheme.sidebarCollapsedWidth
             : RedesignTheme.sidebarWidth
-        windowButtons?.leading = windowButtonsLeading
 
         updateCompactModes()
 
@@ -662,6 +649,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         alert.beginSheetModal(for: win, completionHandler: nil)
     }
 
+    /// The top bar reaches into the area of the invisible title bar, which must not swallow clicks.
+    private func checkClicksAtTopEdge() -> Bool {
+        guard let window = window else { return false }
+        window.layoutIfNeeded()
+        state.displayMode = .list
+        let button = topBar.gridToggle
+        // 2 pt below the button's upper edge, well inside the title bar
+        let local = NSPoint(x: button.bounds.midX, y: button.isFlipped ? 2 : button.bounds.maxY - 2)
+        let point = button.convert(local, to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            return NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return false }
+        NSApp.postEvent(up, atStart: false)
+        window.sendEvent(down)
+        print("Point \(point), content layout \(window.contentLayoutRect)")
+        return state.displayMode == .grid
+    }
+
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
@@ -800,7 +809,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                 }
                                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
                                                     snap("10-detail-minimum-size.png")
-                                                    completion(true)
+                                                    self.state.closeDocumentDetail()
+                                                    let ok = self.checkClicksAtTopEdge()
+                                                    print("Clicks at the top edge: \(ok ? "ok" : "BLOCKED")")
+                                                    completion(ok)
                                                 }
                                             }
                                         }

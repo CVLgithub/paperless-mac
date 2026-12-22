@@ -36,6 +36,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     )
 
     private let header = WindowDragView()
+    private let windowButtons: WindowButtonsView
     private var headerHeight: NSLayoutConstraint?
     private var brandLeading: NSLayoutConstraint?
     private var collapseButtonCenterY: NSLayoutConstraint?
@@ -61,8 +62,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private var expandedConstraints: [NSLayoutConstraint] = []
     private var collapsedConstraints: [NSLayoutConstraint] = []
 
-    init(state: AppState) {
+    init(state: AppState, windowStyle: NSWindow.StyleMask) {
         self.state = state
+        self.windowButtons = WindowButtonsView(styleMask: windowStyle)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -110,6 +112,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         header.translatesAutoresizingMaskIntoConstraints = false
         glassContainer.addSubview(header)
 
+        windowButtons.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(windowButtons)
+
         brandTitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .bold)
         brandTitleLabel.textColor = RedesignTheme.textPrimary
         brandTitleLabel.lineBreakMode = .byTruncatingTail
@@ -134,6 +139,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             collapseButton.widthAnchor.constraint(equalToConstant: 28),
             collapseButton.heightAnchor.constraint(equalToConstant: 28)
         ])
+        NSLayoutConstraint.activate([
+            windowButtons.centerYAnchor.constraint(equalTo: header.topAnchor, constant: RedesignTheme.sidebarHeaderCenter),
+            windowButtons.widthAnchor.constraint(equalToConstant: WindowButtonsView.size.width),
+            windowButtons.heightAnchor.constraint(equalToConstant: WindowButtonsView.size.height)
+        ])
+        expandedConstraints.append(windowButtons.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16))
+        collapsedConstraints.append(windowButtons.centerXAnchor.constraint(equalTo: header.centerXAnchor))
         expandedConstraints += [
             brandTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6),
             collapseButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14)
@@ -280,10 +292,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let collapsed = state.isSidebarCollapsed
         brandTitleLabel.isHidden = collapsed
         // The window buttons sit in the header: next to the title, or above the toggle when collapsed.
+        windowButtons.isHidden = !showsWindowButtons
         let stacked = collapsed && showsWindowButtons
         headerHeight?.constant = stacked ? 88 : 54
         collapseButtonCenterY?.constant = stacked ? 66 : RedesignTheme.sidebarHeaderCenter
-        brandLeading?.constant = showsWindowButtons ? 16 + InlineWindowButtons.groupWidth + 12 : 16
+        brandLeading?.constant = showsWindowButtons ? 16 + WindowButtonsView.size.width + 12 : 16
         userLabel.isHidden = collapsed
         serverSubLabel.isHidden = collapsed
         avatarView.isHidden = collapsed
