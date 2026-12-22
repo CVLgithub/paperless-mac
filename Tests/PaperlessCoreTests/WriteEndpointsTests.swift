@@ -516,7 +516,7 @@ final class WriteEndpointsTests: XCTestCase {
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["name"] as? String, "Archiv")
             XCTAssertEqual(body["color"] as? String, "#123456")
-            return jsonResponse(for: request, statusCode: 201, body: #"{"id":12,"name":"Archiv","color":"#123456"}"#)
+            return jsonResponse(for: request, statusCode: 201, body: ##"{"id":12,"name":"Archiv","color":"#123456"}"##)
         }
         let tagExp = expectation(description: "create tag")
         client.createTag(TaxonomyPayload(name: "Archiv", color: "#123456")) { result in
