@@ -221,6 +221,10 @@ final class SettingsViewController: NSViewController {
         sectionsStack.scrollToVisible(NSRect(x: 0, y: 0, width: 1, height: 1))
     }
 
+    func scrollToTop() {
+        sectionsStack.scrollToVisible(NSRect(x: 0, y: sectionsStack.bounds.maxY - 1, width: 1, height: 1))
+    }
+
     // MARK: - Layout
 
     private func setupPage() {

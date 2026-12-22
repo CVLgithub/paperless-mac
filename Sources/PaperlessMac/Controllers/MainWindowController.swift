@@ -1810,6 +1810,375 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         run(0)
     }
 
+    /// Step 7 verification: filter card, waiting cards, focus ring, dialogs, studies, management and
+    /// settings (G5, B7, F6, R8, K1–K6, P1–P4, V1–V3), then every page in the smallest window.
+    private func checkStep7(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window else { return completion(false) }
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+        var failures: [String] = []
+        var answers: [ConfirmDialog.Answer] = []
+        var dialog: DialogController?
+
+        func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
+            if !isRight { failures.append("\(name) \(detail())") }
+        }
+        func file(_ name: String) -> URL { outputDirectory.appendingPathComponent(name) }
+        /// A window of its own, such as a sheet or a popover.
+        func capture(_ other: NSWindow?, _ name: String) {
+            guard let other = other else { return check("window for \(name)", false) }
+            other.displayIfNeeded()
+            Self.capture(["-o", "-l", String(other.windowNumber)], to: file(name))
+        }
+        func press(_ keyCode: UInt16, _ characters: String, in target: NSWindow?) {
+            guard let target = target, let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: target.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+            ) else { return check("key", false) }
+            target.sendEvent(event)
+        }
+        func checkWidth(_ name: String, _ width: CGFloat = 960) {
+            state.flushPendingChanges()
+            window.layoutIfNeeded()
+            check("window \(name)", window.contentView?.bounds.size == NSSize(width: width, height: 620), "\(window.contentView?.bounds.size ?? .zero)")
+            let page = self.shownPage.flatMap { self.pageViews[$0] }
+            check("page \(name)", (page?.frame.maxX ?? 0) <= self.workspaceContainer.bounds.width + 1, "\(page?.frame ?? .zero)")
+        }
+        func ask(_ question: ConfirmDialog.Question) {
+            dialog = ConfirmDialog.ask(question, in: window) { answers.append($0) }
+        }
+        let deletion = ConfirmDialog.Question(
+            title: "Dokument löschen?", message: "„Beispielrechnung“ wird in den Papierkorb verschoben.",
+            confirmTitle: "Löschen", isDestructive: true
+        )
+        let saving = ConfirmDialog.Question(
+            title: "Änderungen speichern?", message: "Du hast Angaben geändert, die noch nicht gespeichert sind.",
+            confirmTitle: "Speichern", sideTitle: "Nicht speichern"
+        )
+
+        var steps: [() -> Void] = [
+            {
+                window.setContentSize(NSSize(width: 1320, height: 840))
+                window.appearance = light
+                self.state.activateDemoMode()
+                self.state.isSidebarCollapsed = false
+                self.state.closeDocumentDetail()
+                self.state.displayMode = .grid
+                self.state.selectDestination(.allDocuments)
+                self.state.isAdvancedFilterOpen = true
+            },
+            {
+                let panel = self.filterBar.advancedFilterPanel
+                check("filter card", panel?.isTidy == true)
+                snap("30-filter-card-light.png")
+                panel?.toggleTagsForDemo()
+            },
+            {
+                capture(self.filterBar.advancedFilterPanel?.openPopoverWindow, "30b-filter-tags-light.png")
+                self.filterBar.advancedFilterPanel?.toggleTagsForDemo()
+                window.appearance = dark
+                var filter = self.state.advancedFilter
+                filter.owner = .unowned
+                if let tag = self.state.tags.first?.id { filter.toggleTag(tag, exclude: false, matchesAny: false) }
+                self.state.updateAdvancedFilter(filter)
+                self.filterBar.advancedFilterPanel?.refresh()
+            },
+            {
+                check("filter card in use", self.filterBar.advancedFilterPanel?.isTidy == true)
+                snap("30c-filter-card-dark.png")
+                self.filterBar.advancedFilterPanel?.toggleDatesForDemo()
+            },
+            {
+                capture(self.filterBar.advancedFilterPanel?.openPopoverWindow, "30d-filter-dates-dark.png")
+                self.filterBar.advancedFilterPanel?.toggleDatesForDemo()
+                window.appearance = light
+                window.setContentSize(NSSize(width: 960, height: 620))
+            },
+            {
+                checkWidth("filter card")
+                check("narrow filter card", self.filterBar.advancedFilterPanel?.isTidy == true)
+                snap("30e-filter-card-960-light.png")
+                self.state.resetFilters()
+                self.state.isAdvancedFilterOpen = false
+                window.setContentSize(NSSize(width: 1320, height: 840))
+                self.gridVC.setDemoLoading(true)
+            },
+            {
+                let shown = self.gridVC.placeholderState
+                check("waiting cards", shown.cards >= 5, "\(shown.cards)")
+                check("light passes three times", shown.passes == (Motion.isReduced ? nil : 3), "\(String(describing: shown.passes))")
+                snap("31-loading-light.png")
+                Self.capture(["-o", "-l", String(window.windowNumber)], to: file("31b-loading-light-composited.png"))
+                window.appearance = dark
+            },
+            {
+                snap("31c-loading-dark.png")
+                self.gridVC.setDemoLoading(false)
+                window.appearance = light
+                self.state.selectDestination(.studiumCalendar)
+                self.studiumCalendarVC.showForDemo(.week)
+            },
+            {
+                let calendar = self.studiumCalendarVC
+                check("week", calendar.areEventsTidy)
+                check("columns", calendar.areColumnsAligned)
+                snap("32-calendar-week-light.png")
+                calendar.setDemoScrollerWidth(15)
+                check("columns beside a scroller", calendar.areColumnsAligned)
+                calendar.setDemoScrollerWidth(0)
+                calendar.showForDemo(.week, date: StudiumLogic.addDays(Date(), days: -7))
+            },
+            {
+                check("week before", self.studiumCalendarVC.areEventsTidy)
+                snap("32b-calendar-week-before-light.png")
+                window.appearance = dark
+            },
+            {
+                snap("32c-calendar-week-before-dark.png")
+                self.studiumCalendarVC.showForDemo(.month)
+            },
+            {
+                check("month", self.studiumCalendarVC.areEventsTidy)
+                snap("32d-calendar-month-dark.png")
+                window.appearance = light
+            },
+            {
+                snap("32e-calendar-month-light.png")
+                self.state.selectDestination(.studiumEvents)
+            },
+            {
+                snap("33-events-light.png")
+                window.appearance = dark
+            },
+            {
+                snap("33b-events-dark.png")
+                window.appearance = light
+                self.state.selectDestination(.studiumProblems)
+            },
+            { self.studiumProblemsVC.showTabForDemo(0) },
+            {
+                let shown = self.studiumProblemsVC.demoState
+                check("problems", shown.cards > 0 && shown.isTidy, "\(shown)")
+                check("events to pick", shown.suggestions > 0, "\(shown)")
+                snap("34-problems-light.png")
+                window.appearance = dark
+            },
+            {
+                snap("34b-problems-dark.png")
+                window.appearance = light
+                self.studiumProblemsVC.showTabForDemo(1)
+            },
+            {
+                check("hints", self.studiumProblemsVC.demoState.isTidy)
+                snap("34c-hints-light.png")
+                self.studiumProblemsVC.showTabForDemo(2)
+            },
+            {
+                check("hidden hints", self.studiumProblemsVC.demoState.isTidy)
+                snap("34d-hidden-light.png")
+                self.studiumProblemsVC.showTabForDemo(3)
+            },
+            {
+                check("manual", self.studiumProblemsVC.demoState.isTidy)
+                snap("34e-manual-light.png")
+                self.studiumProblemsVC.showTabForDemo(0)
+                self.state.selectDestination(.manage(.tags))
+            },
+            {
+                snap("35-management-light.png")
+                window.appearance = dark
+            },
+            {
+                snap("35b-management-dark.png")
+                window.appearance = light
+                self.state.selectDestination(.settings)
+                self.settingsVC.scrollToTop()
+            },
+            {
+                snap("36-settings-light.png")
+                window.appearance = dark
+            },
+            {
+                snap("36b-settings-dark.png")
+                window.appearance = light
+                self.state.selectDestination(.studiumSettings)
+            },
+            {
+                snap("36c-study-settings-light.png")
+                self.state.selectDestination(.allDocuments)
+                self.presentUploadDialog()
+            },
+            {
+                check("upload is a sheet", window.attachedSheet != nil)
+                capture(window.attachedSheet, "37-upload-light.png")
+                press(53, "\u{1b}", in: window.attachedSheet)
+            },
+            {
+                check("Escape closes the upload", window.attachedSheet == nil)
+                if let type = self.state.documentTypes.first?.id { self.state.toggleDocumentType(type) }
+                self.presentSaveViewDialog()
+            },
+            {
+                capture(window.attachedSheet, "37b-save-view-light.png")
+                window.attachedSheet?.appearance = dark
+            },
+            {
+                capture(window.attachedSheet, "37c-save-view-dark.png")
+                press(53, "\u{1b}", in: window.attachedSheet)
+                self.state.resetFilters()
+            },
+            {
+                check("Escape closes saving a view", window.attachedSheet == nil)
+                StudiumAssignSheetController(
+                    state: self.state, documentId: 1009, documentTitle: "LA2 Mitschrift Zusatztermin",
+                    documentCreated: StudiumLogic.toDateKey(Date()), correspondentId: self.state.correspondents.first?.id,
+                    currentEventId: nil, onCompleted: { _ in }
+                ).presentSheet(from: window)
+            },
+            {},
+            {
+                capture(window.attachedSheet, "37d-assign-light.png")
+                press(53, "\u{1b}", in: window.attachedSheet)
+            },
+            {
+                check("Escape closes the assignment", window.attachedSheet == nil)
+                ask(deletion)
+            },
+            {
+                Self.capture(["-o", "-l", String(window.windowNumber)], to: file("38-question-window-light.png"))
+                capture(dialog?.window, "38b-question-delete-light.png")
+                press(53, "\u{1b}", in: dialog?.window)
+            },
+            {
+                check("Escape leaves everything", answers == [.cancel] && window.attachedSheet == nil, "\(answers)")
+                ask(deletion)
+                dialog?.window?.appearance = dark
+            },
+            {
+                capture(dialog?.window, "38c-question-delete-dark.png")
+                press(36, "\r", in: dialog?.window)
+            },
+            {
+                check("Return confirms", answers == [.cancel, .confirm] && window.attachedSheet == nil, "\(answers)")
+                ask(saving)
+            },
+            {
+                capture(dialog?.window, "38d-question-save-light.png")
+                press(53, "\u{1b}", in: dialog?.window)
+                dialog = nil
+            },
+            {
+                FocusRing.isAlwaysShown = true
+                self.state.selectDestination(.studiumProblems)
+            },
+            {
+                window.selectNextKeyView(nil)
+                let ring = Self.focusable(in: self.studiumProblemsVC.view)
+                check("controls take the keyboard", ring.count >= 4, "\(ring.count)")
+                if let first = ring.first(where: { String(describing: type(of: $0)).contains("Segment") }) { window.makeFirstResponder(first) }
+            },
+            {
+                snap("39-focus-switch-light.png")
+                if let pill = Self.focusable(in: self.studiumProblemsVC.view).first(where: { $0 is PillTextButton }) {
+                    window.makeFirstResponder(pill)
+                }
+                window.appearance = dark
+            },
+            {
+                snap("39b-focus-pill-dark.png")
+                window.appearance = light
+                self.state.isAdvancedFilterOpen = true
+                self.state.selectDestination(.allDocuments)
+            },
+            {
+                if let panel = self.filterBar.advancedFilterPanel,
+                   let field = Self.focusable(in: panel).first(where: { $0 is NSTextField }) { window.makeFirstResponder(field) }
+            },
+            {
+                snap("39c-focus-field-light.png")
+                if let panel = self.filterBar.advancedFilterPanel,
+                   let choice = Self.focusable(in: panel).last(where: { $0 is NSButton }) { window.makeFirstResponder(choice) }
+            },
+            {
+                snap("39d-focus-choice-light.png")
+                self.state.isAdvancedFilterOpen = false
+                self.state.selectDestination(.dashboard)
+            },
+            {
+                if let card = self.dashboardVC.sections.first?.shownCards.first?.view { window.makeFirstResponder(card) }
+            },
+            {
+                snap("39e-focus-card-light.png")
+                window.makeFirstResponder(nil)
+                FocusRing.isAlwaysShown = false
+                window.setContentSize(NSSize(width: 960, height: 620))
+            }
+        ]
+
+        // Every page in the smallest window, one after the other.
+        let pages: [(name: String, show: () -> Void, isTidy: () -> Bool)] = [
+            ("home", { self.state.selectDestination(.dashboard) }, { true }),
+            ("grid", { self.state.displayMode = .grid; self.state.selectDestination(.allDocuments) }, { true }),
+            ("list", { self.state.displayMode = .list; self.state.selectDestination(.allDocuments) }, { true }),
+            ("calendar", {
+                self.state.selectDestination(.studiumCalendar)
+                self.studiumCalendarVC.showForDemo(.week)
+            }, { self.studiumCalendarVC.areEventsTidy && self.studiumCalendarVC.areColumnsAligned }),
+            ("calendar-month", { self.studiumCalendarVC.showForDemo(.month) }, { self.studiumCalendarVC.areEventsTidy }),
+            ("events", { self.state.selectDestination(.studiumEvents) }, { true }),
+            ("problems", { self.state.selectDestination(.studiumProblems) }, { self.studiumProblemsVC.demoState.isTidy }),
+            ("study-settings", { self.state.selectDestination(.studiumSettings) }, { true }),
+            ("management", { self.state.selectDestination(.manage(.tags)) }, { true }),
+            ("management-fields", { self.state.selectDestination(.manage(.customFields)) }, { true }),
+            ("settings", { self.state.selectDestination(.settings) }, { true }),
+            ("tasks", { self.state.selectDestination(.tasks) }, { true }),
+            ("trash", { self.state.selectDestination(.trash) }, { true })
+        ]
+        for (index, page) in pages.enumerated() {
+            steps.append(page.show)
+            steps.append {
+                checkWidth(page.name)
+                check("tidy \(page.name)", page.isTidy())
+                snap(String(format: "40-%02d-%@-960.png", index + 1, page.name))
+            }
+        }
+        steps += [
+            {
+                window.setContentSize(NSSize(width: 1060, height: 620))
+                self.state.displayMode = .grid
+                self.state.selectDestination(.allDocuments)
+                if let document = self.state.documents.first(where: { $0.id == 1002 }) { self.state.openDocumentDetail(document) }
+            },
+            {},
+            {
+                checkWidth("detail", 1060)
+                Self.capture(["-o", "-l", String(window.windowNumber)], to: file("40-14-detail-1060.png"))
+                self.state.closeDocumentDetail()
+            }
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                failures.forEach { print("Step 7 failed: \($0)") }
+                print("Step 7: \(failures.isEmpty ? "ok" : "WRONG")")
+                completion(failures.isEmpty)
+                return
+            }
+            steps[index]()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { run(index + 1) }
+        }
+        run(0)
+    }
+
+    private static func focusable(in view: NSView) -> [NSView] {
+        guard !view.isHidden else { return [] }
+        let own = view.acceptsFirstResponder && (view is NSControl) ? [view] : []
+        return own + view.subviews.flatMap { focusable(in: $0) }
+    }
+
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
@@ -1959,10 +2328,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                     self.captureStep3States(outputDirectory: outputDirectory, snap: snap) { step3Right in
                                                                         self.checkDetailPage(outputDirectory: outputDirectory, snap: snap) { step5Right in
                                                                             self.checkPDFEditor(outputDirectory: outputDirectory) { step4Right in
-                                                                                completion(
-                                                                                    ok && fits && isCurrent && isHomeRight && areRight && step2Right
-                                                                                        && step3Right && step5Right && step4Right
-                                                                                )
+                                                                                let isRight = ok && fits && isCurrent && isHomeRight && areRight
+                                                                                    && step2Right && step3Right && step5Right && step4Right
+                                                                                self.checkStep7(outputDirectory: outputDirectory, snap: snap) { step7Right in
+                                                                                    completion(isRight && step7Right)
+                                                                                }
                                                                             }
                                                                         }
                                                                     }
