@@ -35,8 +35,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         showsBorder: true
     )
 
-    private let brandIconBox = NSView()
-    private let brandIconView = NSImageView()
+    private let header = WindowDragView()
+    private var headerHeight: NSLayoutConstraint?
+    private var brandLeading: NSLayoutConstraint?
+    private var collapseButtonCenterY: NSLayoutConstraint?
+    /// False in full screen, where the window buttons leave the sidebar.
+    var showsWindowButtons = true {
+        didSet { updateCollapsedChrome() }
+    }
     private let brandTitleLabel = NSTextField(labelWithString: "Paperless")
     private let collapseButton = NSButton()
 
@@ -101,20 +107,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     private func setupHeader() {
-        let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
         glassContainer.addSubview(header)
-
-        brandIconBox.wantsLayer = true
-        brandIconBox.layer?.cornerRadius = 8
-        brandIconBox.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(brandIconBox)
-
-        let docIcon = VectorIcons.icon(.document, size: 15, template: true)
-        brandIconView.image = docIcon
-        brandIconView.contentTintColor = .white
-        brandIconView.translatesAutoresizingMaskIntoConstraints = false
-        brandIconBox.addSubview(brandIconView)
 
         brandTitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .bold)
         brandTitleLabel.textColor = RedesignTheme.textPrimary
@@ -136,20 +130,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             header.topAnchor.constraint(equalTo: glassContainer.topAnchor),
             header.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: 54),
-
-            brandIconBox.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
-            brandIconBox.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            brandIconBox.widthAnchor.constraint(equalToConstant: 28),
-            brandIconBox.heightAnchor.constraint(equalToConstant: 28),
-
-            brandIconView.centerXAnchor.constraint(equalTo: brandIconBox.centerXAnchor),
-            brandIconView.centerYAnchor.constraint(equalTo: brandIconBox.centerYAnchor),
-
-            brandTitleLabel.leadingAnchor.constraint(equalTo: brandIconBox.trailingAnchor, constant: 9),
-            brandTitleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-
-            collapseButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            brandTitleLabel.centerYAnchor.constraint(equalTo: header.topAnchor, constant: RedesignTheme.sidebarHeaderCenter),
             collapseButton.widthAnchor.constraint(equalToConstant: 28),
             collapseButton.heightAnchor.constraint(equalToConstant: 28)
         ])
@@ -158,6 +139,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             collapseButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14)
         ]
         collapsedConstraints.append(collapseButton.centerXAnchor.constraint(equalTo: header.centerXAnchor))
+
+        let height = header.heightAnchor.constraint(equalToConstant: 54)
+        let leading = brandTitleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16)
+        let buttonCenter = collapseButton.centerYAnchor.constraint(
+            equalTo: header.topAnchor, constant: RedesignTheme.sidebarHeaderCenter
+        )
+        NSLayoutConstraint.activate([height, leading, buttonCenter])
+        headerHeight = height
+        brandLeading = leading
+        collapseButtonCenterY = buttonCenter
 
         applyHeaderColors()
     }
@@ -191,7 +182,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         glassContainer.addSubview(footerDivider)
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: glassContainer.topAnchor, constant: 54),
+            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor, constant: 8),
             scrollView.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor, constant: -8),
             scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -4),
@@ -275,7 +266,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     private func applyHeaderColors() {
         let appearance = view.effectiveAppearance
-        brandIconBox.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
         footerDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         avatarView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: appearance)
         avatarView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
@@ -289,7 +279,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private func updateCollapsedChrome() {
         let collapsed = state.isSidebarCollapsed
         brandTitleLabel.isHidden = collapsed
-        brandIconBox.isHidden = collapsed
+        // The window buttons sit in the header: next to the title, or above the toggle when collapsed.
+        let stacked = collapsed && showsWindowButtons
+        headerHeight?.constant = stacked ? 88 : 54
+        collapseButtonCenterY?.constant = stacked ? 66 : RedesignTheme.sidebarHeaderCenter
+        brandLeading?.constant = showsWindowButtons ? 16 + InlineWindowButtons.groupWidth + 12 : 16
         userLabel.isHidden = collapsed
         serverSubLabel.isHidden = collapsed
         avatarView.isHidden = collapsed

@@ -7,6 +7,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let rootView = CanvasRootView()
     private let sidebarVC: SidebarViewController
     private var sidebarWidthConstraint: NSLayoutConstraint?
+    private var windowButtons: InlineWindowButtons?
 
     private let workspaceContainer = NSView()
     private let topBar: TopBarView
@@ -48,11 +49,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         let window = EscHandlingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1320, height: 840),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = "Paperless"
+        window.title = "Paperless" // still used by the Window menu, Dock and Mission Control
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.minSize = NSSize(width: 960, height: 620)
         window.center()
 
@@ -190,6 +193,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         setupLayout()
+        windowButtons = InlineWindowButtons(
+            window: window,
+            leading: windowButtonsLeading,
+            centerFromTop: RedesignTheme.shellGap + RedesignTheme.sidebarHeaderCenter
+        )
         setupGlobalDragIn()
         observeState()
         refreshAllUI()
@@ -389,7 +397,31 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
+        windowButtons?.apply()
         updateCompactModes()
+    }
+
+    /// Centred in the collapsed sidebar, aligned with the rows in the expanded one.
+    private var windowButtonsLeading: CGFloat {
+        let inset = state.isSidebarCollapsed
+            ? (RedesignTheme.sidebarCollapsedWidth - InlineWindowButtons.groupWidth) / 2
+            : 16
+        return RedesignTheme.shellGap + inset
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        windowButtons?.suspend()
+        sidebarVC.showsWindowButtons = false
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        sidebarVC.showsWindowButtons = true
+        windowButtons?.resume()
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        sidebarVC.showsWindowButtons = true
+        windowButtons?.resume()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -435,6 +467,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         sidebarWidthConstraint?.constant = state.isSidebarCollapsed
             ? RedesignTheme.sidebarCollapsedWidth
             : RedesignTheme.sidebarWidth
+        windowButtons?.leading = windowButtonsLeading
 
         updateCompactModes()
 
@@ -646,11 +679,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         func snap(_ filename: String) {
             window.layoutIfNeeded()
             rootView.layoutSubtreeIfNeeded()
-            guard let rep = rootView.bitmapImageRepForCachingDisplay(in: rootView.bounds) else { return }
-            rootView.cacheDisplay(in: rootView.bounds, to: rep)
+            // The frame view also contains the window buttons.
+            let target: NSView = rootView.superview ?? rootView
+            guard let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) else { return }
+            target.cacheDisplay(in: target.bounds, to: rep)
             if let png = rep.representation(using: .png, properties: [:]) {
-                let target = outputDirectory.appendingPathComponent(filename)
-                try? png.write(to: target, options: .atomic)
+                let file = outputDirectory.appendingPathComponent(filename)
+                try? png.write(to: file, options: .atomic)
             }
         }
 
@@ -747,6 +782,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                             self.state.selectDestination(.settings)
                                             self.refreshAllUI()
                                             snap("08d-settings-collapsed-dark.png")
+                                            snapComposited("08e-collapsed-composited.png")
                                             window.appearance = NSAppearance(named: .aqua)
                                             self.state.isSidebarCollapsed = false
 

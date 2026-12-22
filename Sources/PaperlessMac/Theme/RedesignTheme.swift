@@ -8,6 +8,8 @@ enum RedesignTheme {
     static let sidebarWidth: CGFloat = 232
     static let sidebarCollapsedWidth: CGFloat = 68
     static let shellGap: CGFloat = 12
+    /// Vertical centre of the sidebar's first line (window buttons, title), from the sidebar's top.
+    static let sidebarHeaderCenter: CGFloat = 27
     static let topbarHeight: CGFloat = 56
     static let inspectorWidth: CGFloat = 308
 
