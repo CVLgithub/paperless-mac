@@ -515,7 +515,8 @@ private final class FilterPillButton: NSView {
     private static var textWidths: [NSFont: [String: CGFloat]] = [:]
 
     private let dotView = NSView()
-    private let excludedIcon = NSImageView()
+    /// Few pills are ever excluded, so it is made when first needed.
+    private var excludedIcon: NSImageView?
     private let label = NSTextField(labelWithString: "")
     private var pill: FilterPill?
     private var isHovered = false
@@ -561,10 +562,6 @@ private final class FilterPillButton: NSView {
         dotView.layer?.cornerRadius = 2.5
         addSubview(dotView)
 
-        excludedIcon.image = VectorIcons.icon(.minusCircle, size: Self.excludedIconSize, template: true)
-        excludedIcon.contentTintColor = RedesignTheme.danger
-        addSubview(excludedIcon)
-
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
     }
@@ -577,9 +574,20 @@ private final class FilterPillButton: NSView {
         pill = new
         toolTip = new.hint
         dotView.isHidden = !Self.hasDot(new)
-        excludedIcon.isHidden = new.state != .excluded
+        showExcludedIcon(new.state == .excluded)
         applyColors()
         needsLayout = true
+    }
+
+    private func showExcludedIcon(_ isShown: Bool) {
+        if isShown, excludedIcon == nil {
+            let icon = NSImageView()
+            icon.image = VectorIcons.icon(.minusCircle, size: Self.excludedIconSize, template: true)
+            icon.contentTintColor = RedesignTheme.danger
+            addSubview(icon)
+            excludedIcon = icon
+        }
+        excludedIcon?.isHidden = !isShown
     }
 
     private var laidOutScale: CGFloat = 0
@@ -594,7 +602,7 @@ private final class FilterPillButton: NSView {
         laidOutScale = pixelsPerPoint
         guard let pill = pill else { return }
         dotView.frame = roundedToPixels(NSRect(x: 11, y: 10.5, width: 8, height: 8))
-        excludedIcon.frame = roundedToPixels(NSRect(
+        excludedIcon?.frame = roundedToPixels(NSRect(
             x: 11, y: (29 - Self.excludedIconSize) / 2, width: Self.excludedIconSize, height: Self.excludedIconSize
         ))
         let height = label.intrinsicContentSize.height
