@@ -570,11 +570,12 @@ final class DocumentCardItem: NSCollectionViewItem {
             typeBadgeLabel.place(NSRect(x: 7, y: (19 - size.height) / 2, width: width - 14, height: size.height))
         }
 
+        // Only as wide as its text: with the same line breaks, a new card width needs no redrawing.
         let titleWidth = max(0, bounds.width - 4)
         if titleLabel.preferredMaxLayoutWidth != titleWidth { titleLabel.preferredMaxLayoutWidth = titleWidth }
-        let titleHeight = titleLabel.intrinsicContentSize.height
-        let titleY = sheetFrame.minY - 8 - titleHeight
-        titleLabel.place(NSRect(x: 2, y: titleY, width: titleWidth, height: titleHeight))
+        let titleSize = titleLabel.intrinsicContentSize
+        let titleY = sheetFrame.minY - 8 - titleSize.height
+        titleLabel.place(NSRect(x: 2, y: titleY, width: min(titleSize.width, titleWidth), height: titleSize.height))
 
         let dateSize = dateLabel.intrinsicContentSize
         let dateY = titleY - 3 - dateSize.height
