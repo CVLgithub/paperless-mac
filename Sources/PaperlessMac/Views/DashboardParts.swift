@@ -68,8 +68,9 @@ final class DashboardFigureButton: PlainButton {
     private static let labelFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
     private static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .bold)
     private static let iconSize: CGFloat = 14
-    private static let padding: CGFloat = 12
-    private static let gap: CGFloat = 7
+    /// The first six fit into one row of a window with 1320 pt, as in the web interface.
+    private static let padding: CGFloat = 11
+    private static let gap: CGFloat = 6
 
     let kind: DashboardFigure.Kind
     private let icon = NSImageView()

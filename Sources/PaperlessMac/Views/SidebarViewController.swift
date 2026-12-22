@@ -631,7 +631,8 @@ private enum SidebarMetrics {
     static let cellInset: CGFloat = 3
     static let rowHeight: CGFloat = 36
     static let rowSpacing: CGFloat = 2
-    static let compactRowHeight: CGFloat = 30
+    /// Together with the spacing a rhythm of 30 pt.
+    static let compactRowHeight: CGFloat = 30 - rowSpacing
     /// Square around the 16 pt icon.
     static let iconField: CGFloat = 28
     static let iconFieldX: CGFloat = 9
@@ -807,7 +808,7 @@ private final class SidebarNavCellView: NSTableCellView {
     private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
     private static let regularFont = NSFont.systemFont(ofSize: 13, weight: .medium)
     private static let activeFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
-    private static let badgeSize: CGFloat = 9
+    private static let badgeSize: CGFloat = 6
 
     private let bgView = NSView()
     private let iconView = NSImageView()
@@ -816,7 +817,7 @@ private final class SidebarNavCellView: NSTableCellView {
     private let countLabel = NSTextField(labelWithString: "")
     /// Replaces the icon of views while the sidebar is collapsed (N1); created when it is needed.
     private var initialsView: SidebarInitialsView?
-    /// Replaces the number while the sidebar is collapsed. Its border sets it off from the icon.
+    /// Replaces the number while the sidebar is collapsed.
     private let badgeDot = NSView()
     private var row: NavRow?
     private var isActive = false
@@ -848,7 +849,6 @@ private final class SidebarNavCellView: NSTableCellView {
 
         badgeDot.wantsLayer = true
         badgeDot.layer?.cornerRadius = Self.badgeSize / 2
-        badgeDot.layer?.borderWidth = 1.5
         bgView.addSubview(badgeDot)
     }
 
@@ -862,7 +862,7 @@ private final class SidebarNavCellView: NSTableCellView {
     override func layout() {
         super.layout()
         guard let row = row else { return }
-        let ground = bounds.insetBy(dx: SidebarMetrics.cellInset, dy: row.isCompact ? 1 : 0)
+        let ground = bounds.insetBy(dx: SidebarMetrics.cellInset, dy: 0)
         bgView.frame = ground
         let middle = ground.height / 2
         func centered(x: CGFloat, width: CGFloat, height: CGFloat) -> NSRect {
@@ -1020,7 +1020,6 @@ private final class SidebarNavCellView: NSTableCellView {
         badgeDot.layer?.backgroundColor = RedesignTheme.resolveCGColor(
             isWarningBadge ? RedesignTheme.warning : RedesignTheme.accent, for: appearance
         )
-        badgeDot.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSidebarSolid, for: appearance)
         initialsView?.isActive = isActive
         if isActive {
             bgView.layer?.backgroundColor = RedesignTheme.resolveCGColor(

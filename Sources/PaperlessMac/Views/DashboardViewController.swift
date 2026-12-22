@@ -180,9 +180,10 @@ final class DashboardViewController: NSViewController {
         figures.shownButtons.forEach { $0.syncHoverWithMouse() }
     }
 
-    func scrollToEnd() {
+    /// For pictures and checks of the demo.
+    func scroll(toEnd isEnd: Bool) {
         view.layoutSubtreeIfNeeded()
-        page.scroll(NSPoint(x: 0, y: page.frame.height))
+        page.scroll(NSPoint(x: 0, y: isEnd ? page.frame.height : 0))
     }
 
     // MARK: - Refresh

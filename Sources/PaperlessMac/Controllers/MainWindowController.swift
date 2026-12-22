@@ -1078,7 +1078,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 bottom = section.frame.maxY
                 guard section.isNearby else { continue }
                 let cards = section.shownCards
-                check("columns \(name)", cards.count == columns, "\(cards.count) instead of \(columns)")
+                // The view of the demo has five documents.
+                let expected = section === dashboardVC.sections.last ? columns : min(columns, 5)
+                check("columns \(name)", cards.count == expected, "\(cards.count) instead of \(expected)")
+                guard expected == columns else { continue }
                 let right = cards.last?.view.frame.maxX ?? 0
                 check("row \(name)", right <= section.bounds.width && right > section.bounds.width - 6, "\(right) of \(section.bounds.width)")
             }
@@ -1095,7 +1098,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             {
                 checkLayout("1320", width: 1320, columns: 5)
                 cardsBefore = self.dashboardVC.sections.flatMap { $0.shownCards.map { $0.view } }
+                let rows = Set(self.dashboardVC.figures.shownButtons.prefix(6).map { $0.frame.minY })
+                check("first six figures in one row", rows.count == 1)
                 self.dashboardVC.sections.first?.setDemoHover(onCardAt: 1)
+            },
+            {
                 composited("22-home-hover-light-composited.png")
                 window.appearance = dark
             },
@@ -1109,7 +1116,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             {
                 checkLayout("960", width: 960, columns: 3)
                 snap("22d-home-960-light.png")
-                self.dashboardVC.scrollToEnd()
+                self.dashboardVC.scroll(toEnd: true)
             },
             {
                 checkLayout("960 end", width: 960, columns: 3)
@@ -1117,6 +1124,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 snap("22e-home-960-end-light.png")
                 window.setContentSize(NSSize(width: 1320, height: 840))
                 self.state.isSidebarCollapsed = true
+                self.dashboardVC.scroll(toEnd: false)
             },
             {
                 checkLayout("collapsed", width: 1320, columns: 6)
