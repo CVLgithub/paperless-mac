@@ -107,7 +107,7 @@ final class PreviewWindowController: NSWindowController, NSWindowDelegate, NSTex
         qos: .userInitiated
     )
 
-    private(set) var document: PaperlessDocument
+    private(set) var paperlessDocument: PaperlessDocument
     private let state: AppState
     private let onClosed: (Int) -> Void
 
@@ -163,7 +163,7 @@ final class PreviewWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
 
     init(document: PaperlessDocument, state: AppState, onClosed: @escaping (Int) -> Void) {
-        self.document = document
+        self.paperlessDocument = document
         self.state = state
         self.onClosed = onClosed
 
@@ -200,7 +200,7 @@ final class PreviewWindowController: NSWindowController, NSWindowDelegate, NSTex
     }
 
     func updateDocumentMetadata(_ updated: PaperlessDocument) {
-        document = updated
+        paperlessDocument = updated
         window?.title = updated.displayTitle
     }
 
@@ -270,7 +270,7 @@ final class PreviewWindowController: NSWindowController, NSWindowDelegate, NSTex
 
     func windowWillClose(_ notification: Notification) {
         clearResources()
-        onClosed(document.id)
+        onClosed(paperlessDocument.id)
     }
 
     // MARK: - UI Setup
@@ -586,7 +586,7 @@ final class PreviewWindowController: NSWindowController, NSWindowDelegate, NSTex
         statusLabel.stringValue = "Dokument wird geladen …"
         printButton.isEnabled = false
 
-        DragFileManager.shared.ensureLocalFile(for: document, state: state) { [weak self] result in
+        DragFileManager.shared.ensureLocalFile(for: paperlessDocument, state: state) { [weak self] result in
             guard let self = self, !self.isCleared, self.loadGeneration == generation else { return }
             switch result {
             case .failure(let error):
