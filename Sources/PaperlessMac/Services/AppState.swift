@@ -53,6 +53,15 @@ enum ManageSection: String, CaseIterable, Hashable {
         }
     }
 
+    /// Short enough for a search field.
+    var searchName: String {
+        switch self {
+        case .customFields: return "Felder"
+        case .savedViews: return "Ansichten"
+        default: return title
+        }
+    }
+
     var taxonomyKind: TaxonomyKind? {
         switch self {
         case .tags: return .tags
@@ -223,7 +232,10 @@ final class AppState {
 
     // Studium
     private(set) var studiumApiState: StudiumApiState = .unknown
-    private(set) var studiumProblemCount: Int = 0
+    /// Documents with a real problem and events that wait for their number, as on the page itself.
+    var studiumProblemCount: Int { studiumDocumentProblemCount + studiumPendingEventCount }
+    private var studiumDocumentProblemCount = 0
+    private var studiumPendingEventCount = 0
     private(set) var studiumBadgesByDocID: [Int: StudiumAssignmentBadge] = [:]
 
     // Toast feedback
@@ -695,7 +707,8 @@ final class AppState {
         isSelectionMode = false
         selectedDocumentIDs.removeAll()
         studiumApiState = .unknown
-        studiumProblemCount = 0
+        studiumDocumentProblemCount = 0
+        studiumPendingEventCount = 0
         studiumBadgesByDocID = [:]
         activeUploads = []
         resetFiltersInternal()
@@ -812,7 +825,8 @@ final class AppState {
         trashedDocuments = []
         trashedTotalCount = 0
         versionInboxItems = []
-        studiumProblemCount = 0
+        studiumDocumentProblemCount = 0
+        studiumPendingEventCount = 0
         studiumBadgesByDocID = [:]
         rebuildLookupTables()
         NotificationCenter.default.post(name: .paperlessSessionDidChange, object: self)
@@ -3219,7 +3233,8 @@ final class AppState {
         if isDemoMode {
             let problems = studiumDemoStore.problems()
             studiumApiState = studiumDemoStore.apiState
-            studiumProblemCount = StudiumLogic.countProblems(problems)
+            studiumDocumentProblemCount = StudiumLogic.countProblems(problems)
+            studiumPendingEventCount = studiumDemoStore.pendingEvents().count
             if dataChanged || lastStudiumProblems != problems {
                 studiumDataVersion += 1
                 lastStudiumProblems = problems
@@ -3240,6 +3255,7 @@ final class AppState {
             DispatchQueue.main.async {
                 guard let self = self, self.sessionEpoch.isCurrent(epoch) else { return }
                 let apiChanged = self.assign(\.studiumApiState, apiState)
+                self.fetchStudiumPendingEvents { _ in }
                 self.studiumClient.fetchProblems(completion: self.receive { state, result in
                     // The first answer is no change: a study page loads its data itself.
                     let isFirst = state.lastStudiumProblems == nil
@@ -3247,7 +3263,7 @@ final class AppState {
                     if case .success(let items) = result, items != state.lastStudiumProblems {
                         if !isFirst { isDifferent = true }
                         state.lastStudiumProblems = items
-                        state.studiumProblemCount = StudiumLogic.countProblems(items)
+                        state.studiumDocumentProblemCount = StudiumLogic.countProblems(items)
                     }
                     if isDifferent {
                         state.studiumDataVersion += 1
@@ -3365,7 +3381,11 @@ final class AppState {
             DispatchQueue.main.async { completion(.success(self.studiumDemoStore.pendingEvents())) }
             return
         }
-        studiumClient.fetchPendingEvents(completion: deliver(to: completion))
+        studiumClient.fetchPendingEvents(completion: deliver(to: completion) { state, events in
+            guard state.studiumPendingEventCount != events.count else { return }
+            state.studiumPendingEventCount = events.count
+            state.notifyChange([.studium, .counters])
+        })
     }
 
     func fetchStudiumDocumentAssignment(documentId: Int, completion: @escaping (Result<StudiumDocumentAssignment, PaperlessAPIError>) -> Void) {

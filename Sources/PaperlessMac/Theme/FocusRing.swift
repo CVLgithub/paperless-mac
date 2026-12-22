@@ -20,6 +20,8 @@ final class FocusRing {
         guard let layer = layer, rect.width > 0, rect.height > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        // AppKit cuts off what lies outside of a round shape; the ring has to be seen there.
+        if layer.masksToBounds { layer.masksToBounds = false }
         let ring = self.ring ?? makeRing()
         if ring.superlayer !== layer { layer.addSublayer(ring) }
         let outline = rect.insetBy(dx: -Self.width / 2, dy: -Self.width / 2)

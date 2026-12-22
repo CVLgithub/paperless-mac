@@ -97,6 +97,8 @@ final class GroupRowView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.cornerRadius = RedesignTheme.radiusMD
+        // Only the ground is round; the line at the sides runs through all rows.
+        layer?.masksToBounds = false
         borderLayer.fillColor = nil
         borderLayer.lineWidth = 1
         borderLayer.zPosition = 2

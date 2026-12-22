@@ -1946,6 +1946,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             {
                 snap("32e-calendar-month-light.png")
+                check("problem counts agree", self.state.studiumProblemCount == 3, "\(self.state.studiumProblemCount)")
                 self.state.selectDestination(.studiumEvents)
             },
             {
@@ -1988,6 +1989,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             {
                 snap("35-management-light.png")
+                Self.capture(["-o", "-l", String(window.windowNumber)], to: file("35c-management-light-composited.png"))
                 window.appearance = dark
             },
             {
@@ -2087,6 +2089,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 window.appearance = dark
             },
             {
+                check("focus on a pill", (window.firstResponder as? RingButton)?.hasKeyboardFocus == true, "\(String(describing: window.firstResponder))")
                 snap("39b-focus-pill-dark.png")
                 window.appearance = light
                 self.state.isAdvancedFilterOpen = true
@@ -2099,9 +2102,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             {
                 snap("39c-focus-field-light.png")
                 if let panel = self.filterBar.advancedFilterPanel,
-                   let choice = Self.focusable(in: panel).last(where: { $0 is NSButton }) { window.makeFirstResponder(choice) }
+                   let choice = Self.focusable(in: panel).last(where: { $0 is RingButton }) { window.makeFirstResponder(choice) }
             },
             {
+                check("focus on a choice", (window.firstResponder as? RingButton)?.hasKeyboardFocus == true, "\(String(describing: window.firstResponder))")
                 snap("39d-focus-choice-light.png")
                 self.state.isAdvancedFilterOpen = false
                 self.state.selectDestination(.dashboard)
@@ -2130,14 +2134,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             ("events", { self.state.selectDestination(.studiumEvents) }, { true }),
             ("problems", { self.state.selectDestination(.studiumProblems) }, { self.studiumProblemsVC.demoState.isTidy }),
             ("study-settings", { self.state.selectDestination(.studiumSettings) }, { true }),
-            ("management", { self.state.selectDestination(.manage(.tags)) }, { true }),
+            ("management", { self.state.selectDestination(.manage(.tags)) }, { self.managementVC.areSectionsTidy }),
             ("management-fields", { self.state.selectDestination(.manage(.customFields)) }, { true }),
             ("settings", { self.state.selectDestination(.settings) }, { true }),
             ("tasks", { self.state.selectDestination(.tasks) }, { true }),
             ("trash", { self.state.selectDestination(.trash) }, { true })
         ]
         for (index, page) in pages.enumerated() {
-            steps.append(page.show)
+            steps.append {
+                window.setContentSize(NSSize(width: 960, height: 620))
+                page.show()
+            }
             steps.append {
                 checkWidth(page.name)
                 check("tidy \(page.name)", page.isTidy())

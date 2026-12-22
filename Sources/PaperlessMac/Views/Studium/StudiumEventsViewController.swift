@@ -393,7 +393,8 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         filterCard.addSubview(rows)
         // As wide as in the web interface, narrower if the window is.
         let width = choicesRow.widthAnchor.constraint(equalToConstant: 804)
-        width.priority = .defaultHigh
+        // Below the priority with which the window keeps its size, or it would grow for this row.
+        width.priority = NSLayoutConstraint.Priority(490)
         NSLayoutConstraint.activate([
             rows.topAnchor.constraint(equalTo: filterCard.topAnchor, constant: DialogMetrics.narrow),
             rows.leadingAnchor.constraint(equalTo: filterCard.leadingAnchor, constant: DialogMetrics.wide),

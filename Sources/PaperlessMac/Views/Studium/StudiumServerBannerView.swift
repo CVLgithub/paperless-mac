@@ -312,6 +312,11 @@ final class StudiumChipView: NSView {
 
 /// Compact pill button for Studium toolbars, filters, and inline actions.
 final class StudiumActionPillButton: RingButton {
+    override class var cellClass: AnyClass? {
+        get { PillButtonCell.self }
+        set {}
+    }
+
     enum Style {
         case neutral
         case primary
@@ -342,7 +347,9 @@ final class StudiumActionPillButton: RingButton {
         layer?.borderWidth = 1
         font = NSFont.systemFont(ofSize: 12, weight: style == .primary || style == .activePill ? .semibold : .medium)
         if let icon = icon {
-            image = VectorIcons.icon(icon, size: 12, template: true)
+            image = title.isEmpty
+                ? VectorIcons.icon(icon, size: 12, template: true)
+                : Self.icon(icon, gap: 4)
             imagePosition = title.isEmpty ? .imageOnly : .imageLeading
             imageHugsTitle = true
         }
@@ -351,6 +358,17 @@ final class StudiumActionPillButton: RingButton {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) not supported")
+    }
+
+    /// AppKit puts text right behind the image, so the image brings the gap along.
+    private static func icon(_ name: VectorIcons.Name, gap: CGFloat) -> NSImage {
+        let icon = VectorIcons.icon(name, size: 12, template: true)
+        let image = NSImage(size: NSSize(width: 12 + gap, height: 12), flipped: false) { _ in
+            icon.draw(in: NSRect(x: 0, y: 0, width: 12, height: 12))
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     override var title: String {

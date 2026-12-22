@@ -180,8 +180,8 @@ final class SettingsViewController: NSViewController {
         )
         displayModeControl.update(
             segments: [
-                PillSegmentedControl<DisplayMode>.Segment(value: .grid, title: "Raster", icon: .grid),
-                PillSegmentedControl<DisplayMode>.Segment(value: .list, title: "Liste", icon: .list)
+                PillSegmentedControl<DisplayMode>.Segment(value: .grid, title: "Raster", icon: .grid, isIconLeading: true),
+                PillSegmentedControl<DisplayMode>.Segment(value: .list, title: "Liste", icon: .list, isIconLeading: true)
             ],
             selected: state.displayMode
         )

@@ -25,10 +25,15 @@ final class StudiumSettingsViewController: NSViewController {
     // Layout
     private let rootStack = NSStackView()
     private let serverBanner = StudiumServerBannerView()
-    private let titleLabel = NSTextField(labelWithString: "Studium-Einstellungen")
-    private let subtitleLabel = NSTextField(labelWithString: "Kalender-Synchronisation, Veranstaltungsreihen und vorlesungsfreie Zeiten")
-    private let spinner = NSProgressIndicator()
-    private let refreshButton = PillIconButton(icon: .refresh, title: nil)
+    private lazy var header = StudiumPageHeaderView(
+        title: "Studium-Einstellungen",
+        subtitle: NSTextField(labelWithString: "Kalender-Synchronisation, Veranstaltungsreihen und vorlesungsfreie Zeiten"),
+        controls: [
+            spinner,
+            StudiumPageHeaderView.makeButton(.refresh, toolTip: "Aktualisieren", target: self, action: #selector(refreshClicked))
+        ]
+    )
+    private let spinner = StudiumPageHeaderView.makeSpinner()
 
     private let scrollView = OverlayScrollView()
     private let documentContainer = StudiumFlippedView()
@@ -183,48 +188,8 @@ final class StudiumSettingsViewController: NSViewController {
         serverBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Header
-        let headerRow = NSView()
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        rootStack.addArrangedSubview(headerRow)
-        headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
-
-        titleLabel.setPageTitle("Studium-Einstellungen")
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(titleLabel)
-
-        subtitleLabel.font = RedesignTheme.fontMeta
-        subtitleLabel.textColor = RedesignTheme.textSecondary
-        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(subtitleLabel)
-
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-
-        refreshButton.toolTip = "Aktualisieren"
-        refreshButton.target = self
-        refreshButton.action = #selector(refreshClicked)
-
-        let rightControls = NSStackView(views: [spinner, refreshButton])
-        rightControls.orientation = .horizontal
-        rightControls.alignment = .centerY
-        rightControls.spacing = 6
-        rightControls.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(rightControls)
-
-        NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-
-            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            subtitleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            subtitleLabel.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
-
-            rightControls.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            rightControls.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            refreshButton.widthAnchor.constraint(equalToConstant: 30),
-            refreshButton.heightAnchor.constraint(equalToConstant: 30)
-        ])
+        rootStack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Scrollable 3 sections
         scrollView.drawsBackground = false

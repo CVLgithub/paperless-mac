@@ -89,8 +89,8 @@ final class CalendarEventTile: PlainButton {
         let title = StudiumLogic.eventTitle(event)
         let time = StudiumLogic.formatTimeRange(event)
         titleLabel.isSelectable = false
-        titleLabel.lineBreakMode = isOneOff && kind == .block ? .byWordWrapping : .byTruncatingTail
-        titleLabel.maximumNumberOfLines = isOneOff && kind == .block ? 2 : 1
+        titleLabel.lineBreakMode = kind == .block ? .byWordWrapping : .byTruncatingTail
+        titleLabel.maximumNumberOfLines = kind == .block ? 2 : 1
         titleLabel.cell?.truncatesLastVisibleLine = true
         switch kind {
         case .block:
@@ -178,8 +178,9 @@ final class CalendarEventTile: PlainButton {
             return
         }
         let timeHeight = ValueStyle.lineHeight(of: Self.timeFont)
-        let hasRoomForTwo = height >= 4 + 2 * oneLine
-        let lines: CGFloat = isOneOff && hasRoomForTwo && needsSecondLine(width: titleWidth) ? 2 : 1
+        // Numbered events are short; they only need it in a narrow window, and never instead of the time.
+        let hasRoomForTwo = height >= 4 + 2 * oneLine + (isOneOff ? 0 : 1 + timeHeight)
+        let lines: CGFloat = hasRoomForTwo && needsSecondLine(width: titleWidth) ? 2 : 1
         titleLabel.place(NSRect(x: left, y: 4, width: titleWidth, height: lines * oneLine))
         let timeTop = 4 + lines * oneLine + 1
         timeLabel.setIsHidden(timeTop + timeHeight > height)

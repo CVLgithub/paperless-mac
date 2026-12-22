@@ -733,6 +733,8 @@ final class StudiumCalendarViewController: NSViewController {
             docView.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
             docView.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
             docView.heightAnchor.constraint(greaterThanOrEqualToConstant: totalHeight),
+            // Few weeks in a tall window fill the whole card.
+            docView.heightAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.heightAnchor),
 
             weeksStack.topAnchor.constraint(equalTo: docView.topAnchor),
             weeksStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor),

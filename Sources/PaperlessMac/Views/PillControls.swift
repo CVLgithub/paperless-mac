@@ -3,6 +3,33 @@ import QuartzCore
 
 // MARK: - Shared Pill Buttons (G4)
 
+/// A disabled pill becomes paler as a whole. AppKit would fade its text and icon once more, until
+/// nobody can read them.
+final class PillButtonCell: NSButtonCell {
+    override init(textCell string: String) {
+        super.init(textCell: string)
+        imageDimsWhenDisabled = false
+    }
+
+    override init(imageCell image: NSImage?) {
+        super.init(imageCell: image)
+        imageDimsWhenDisabled = false
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        guard !isEnabled else { return super.drawTitle(title, withFrame: frame, in: controlView) }
+        let text = attributedTitle
+        let size = text.size()
+        let hasIcon = image != nil && imagePosition != .noImage
+        text.draw(at: NSPoint(
+            x: hasIcon ? frame.minX : frame.midX - size.width / 2, y: frame.midY - size.height / 2
+        ))
+        return frame
+    }
+}
+
 /// Colours of a button in one of the common styles.
 private struct ButtonLook {
     let fill: NSColor
@@ -54,6 +81,11 @@ private struct ButtonLook {
 
 /// Rounded pill or circular icon button in one of the common styles.
 final class PillIconButton: RingButton {
+    override class var cellClass: AnyClass? {
+        get { PillButtonCell.self }
+        set {}
+    }
+
     var style: RedesignTheme.ButtonStyle {
         didSet {
             if style != oldValue { applyColors() }
@@ -210,6 +242,11 @@ final class PillIconButton: RingButton {
 
 /// Rounded text pill in one of the common styles (G4).
 final class PillTextButton: RingButton {
+    override class var cellClass: AnyClass? {
+        get { PillButtonCell.self }
+        set {}
+    }
+
     var style: RedesignTheme.ButtonStyle {
         didSet {
             if style != oldValue { applyColors() }
@@ -769,6 +806,7 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
         let value: Value
         let title: String
         let icon: VectorIcons.Name?
+        let isIconLeading: Bool
         let count: Int?
         let isWarningCount: Bool
         let toolTip: String?
@@ -777,6 +815,7 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
             value: Value,
             title: String,
             icon: VectorIcons.Name? = nil,
+            isIconLeading: Bool = false,
             count: Int? = nil,
             isWarningCount: Bool = false,
             toolTip: String? = nil
@@ -784,6 +823,7 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
             self.value = value
             self.title = title
             self.icon = icon
+            self.isIconLeading = isIconLeading
             self.count = count
             self.isWarningCount = isWarningCount
             self.toolTip = toolTip
@@ -812,6 +852,8 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
         stack.alignment = .centerY
         stack.spacing = 2
         stack.edgeInsets = NSEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
+        // As wide as its entries, not as the page.
+        stack.setHuggingPriority(.defaultHigh, for: .horizontal)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
@@ -844,6 +886,7 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
                 btn.target = self
                 btn.action = #selector(segmentClicked(_:))
                 btn.isEnabled = isEnabled
+                btn.setContentHuggingPriority(.defaultHigh, for: .horizontal)
                 stack.addArrangedSubview(btn)
                 return btn
             }
@@ -854,6 +897,7 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
             buttons[index].configure(
                 title: segment.title,
                 icon: segment.icon,
+                isIconLeading: segment.isIconLeading,
                 count: segment.count,
                 isWarningCount: segment.isWarningCount,
                 isSelected: isSelected,
@@ -898,12 +942,13 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
     }
 }
 
-/// One entry: text, then a small icon, then the count in its own circle. All of it is placed by hand,
+/// One entry: text, then a small icon (or the icon first), then the count in its own circle. All of it is placed by hand,
 /// so the text and the count can never run into each other.
 private final class PillSegmentItemButton: PlainButton {
     private struct Config: Equatable {
         let title: String
         let icon: VectorIcons.Name?
+        let isIconLeading: Bool
         let count: Int?
         let isWarningCount: Bool
         let isSelected: Bool
@@ -940,6 +985,7 @@ private final class PillSegmentItemButton: PlainButton {
     func configure(
         title: String,
         icon: VectorIcons.Name?,
+        isIconLeading: Bool,
         count: Int?,
         isWarningCount: Bool,
         isSelected: Bool,
@@ -948,6 +994,7 @@ private final class PillSegmentItemButton: PlainButton {
         let next = Config(
             title: title,
             icon: icon,
+            isIconLeading: isIconLeading,
             count: count,
             isWarningCount: isWarningCount,
             isSelected: isSelected,
@@ -970,7 +1017,6 @@ private final class PillSegmentItemButton: PlainButton {
     private func showIcon(_ icon: VectorIcons.Name?) {
         if icon != nil, iconView == nil {
             let view = NSImageView()
-            view.contentTintColor = RedesignTheme.accentText
             addSubview(view)
             iconView = view
         }
@@ -1018,22 +1064,25 @@ private final class PillSegmentItemButton: PlainButton {
     var partFrames: [NSRect] {
         layoutSubtreeIfNeeded()
         return [label, iconView, countPill].compactMap { $0 }.filter { !$0.isHidden }.map { $0.frame }
+            .sorted { $0.minX < $1.minX }
     }
 
     override func layout() {
         super.layout()
         var x = Self.padding + max(0, (bounds.width - intrinsicContentSize.width) / 2)
         let height = ValueStyle.lineHeight(of: label.font ?? Self.font)
-        // Centred in the room for the wider weight.
-        let ownWidth = ValueStyle.width(of: label.stringValue, font: label.font ?? Self.font)
-        label.place(NSRect(x: x + (textWidth - ownWidth) / 2, y: (bounds.height - height) / 2, width: ownWidth, height: height))
-        x += textWidth + Self.gap
-        if config?.icon != nil {
+        func placeIcon() {
             iconView?.frame = roundedToPixels(NSRect(
                 x: x, y: (bounds.height - Self.iconSize) / 2, width: Self.iconSize, height: Self.iconSize
             ))
             x += Self.iconSize + Self.gap
         }
+        if config?.icon != nil, config?.isIconLeading == true { placeIcon() }
+        // Centred in the room for the wider weight.
+        let ownWidth = ValueStyle.width(of: label.stringValue, font: label.font ?? Self.font)
+        label.place(NSRect(x: x + (textWidth - ownWidth) / 2, y: (bounds.height - height) / 2, width: ownWidth, height: height))
+        x += textWidth + Self.gap
+        if config?.icon != nil, config?.isIconLeading == false { placeIcon() }
         if config?.count != nil {
             let size = NSSize(width: countWidth, height: Self.countHeight)
             countPill?.frame = roundedToPixels(NSRect(x: x, y: (bounds.height - size.height) / 2, width: size.width, height: size.height))
@@ -1068,6 +1117,8 @@ private final class PillSegmentItemButton: PlainButton {
             layer?.shadowOpacity = 0
             label.textColor = isHovered ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
         }
+        // In front it belongs to the text; behind it tells something of its own, such as the direction.
+        iconView?.contentTintColor = config.isIconLeading ? label.textColor : RedesignTheme.accentText
         countPill?.layer?.backgroundColor = RedesignTheme.resolveCGColor(
             config.isWarningCount ? RedesignTheme.warningSoft : RedesignTheme.textSecondary.faded(0.14), for: appearance
         )

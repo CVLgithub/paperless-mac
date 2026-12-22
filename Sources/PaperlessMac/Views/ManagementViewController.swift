@@ -23,8 +23,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private let titleLabel = NSTextField(labelWithString: "Verwaltung")
     private let subtitleLabel = NSTextField(labelWithString: "")
 
-    private let sectionScroll = OverlayScrollView()
-    private let sectionStack = NSStackView()
+    private let sectionRow = WrappingRowView(rowHeight: 30, spacing: 7)
     private var sectionPills: [(section: ManageSection, pill: ManagementSectionPill)] = []
 
     private let searchField = PillSearchField(placeholder: "Durchsuchen")
@@ -101,13 +100,14 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
 
         titleLabel.setPageTitle(section.title)
         for (pillSection, pill) in sectionPills { pill.isActivePill = pillSection == section }
+        sectionRow.placeViews()
 
         let isShareLinks = (section == .shareLinks)
         createButton.setIsHidden(isShareLinks)
         shareLinkHintLabel.setIsHidden(!isShareLinks)
         reloadShareLinksButton.setIsHidden(!isShareLinks)
 
-        let placeholder = "\(section.title) durchsuchen …"
+        let placeholder = "\(section.searchName) durchsuchen …"
         if shownPlaceholder != placeholder {
             shownPlaceholder = placeholder
             searchField.setPlaceholder(placeholder)
@@ -139,38 +139,10 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(subtitleLabel)
 
-        // Section switcher pills
-        sectionStack.orientation = .horizontal
-        sectionStack.alignment = .centerY
-        sectionStack.spacing = 7
-        sectionStack.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 8)
-        sectionStack.translatesAutoresizingMaskIntoConstraints = false
+        // Section switcher pills, in a second line if the window is too narrow
         setupSectionPills()
-
-        let pillDoc = ManagementFlippedView()
-        pillDoc.translatesAutoresizingMaskIntoConstraints = false
-        pillDoc.addSubview(sectionStack)
-        NSLayoutConstraint.activate([
-            sectionStack.leadingAnchor.constraint(equalTo: pillDoc.leadingAnchor),
-            sectionStack.trailingAnchor.constraint(equalTo: pillDoc.trailingAnchor),
-            sectionStack.topAnchor.constraint(equalTo: pillDoc.topAnchor),
-            sectionStack.bottomAnchor.constraint(equalTo: pillDoc.bottomAnchor),
-            sectionStack.heightAnchor.constraint(equalToConstant: 30)
-        ])
-
-        sectionScroll.documentView = pillDoc
-        sectionScroll.drawsBackground = false
-        sectionScroll.hasHorizontalScroller = false
-        sectionScroll.hasVerticalScroller = false
-        sectionScroll.borderType = .noBorder
-        sectionScroll.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(sectionScroll)
-
-        NSLayoutConstraint.activate([
-            pillDoc.leadingAnchor.constraint(equalTo: sectionScroll.contentView.leadingAnchor),
-            pillDoc.topAnchor.constraint(equalTo: sectionScroll.contentView.topAnchor),
-            pillDoc.heightAnchor.constraint(equalToConstant: 30)
-        ])
+        sectionRow.translatesAutoresizingMaskIntoConstraints = false
+        rootView.addSubview(sectionRow)
 
         // Toolbar row (Search + Create / ShareLinks Refresh)
         let toolbarStack = NSStackView()
@@ -252,12 +224,11 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             subtitleLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
 
-            sectionScroll.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 12),
-            sectionScroll.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
-            sectionScroll.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
-            sectionScroll.heightAnchor.constraint(equalToConstant: 32),
+            sectionRow.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 12),
+            sectionRow.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
+            sectionRow.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
 
-            toolbarStack.topAnchor.constraint(equalTo: sectionScroll.bottomAnchor, constant: 12),
+            toolbarStack.topAnchor.constraint(equalTo: sectionRow.bottomAnchor, constant: 14),
             toolbarStack.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
             toolbarStack.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
 
@@ -281,14 +252,20 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         ])
     }
 
+    /// For the check in CI.
+    var areSectionsTidy: Bool {
+        view.layoutSubtreeIfNeeded()
+        return sectionRow.isTidy
+    }
+
     private func setupSectionPills() {
         for section in ManageSection.allCases {
             let pill = ManagementSectionPill(title: section.title) { [weak self] in
                 self?.state.selectDestination(.manage(section))
             }
-            sectionStack.addArrangedSubview(pill)
             sectionPills.append((section, pill))
         }
+        sectionRow.show(sectionPills.map { $0.1 })
     }
 
     // MARK: - Data Preparation
@@ -1273,10 +1250,6 @@ private final class ManagementAppearanceView: NSView {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChanged?()
     }
-}
-
-private final class ManagementFlippedView: NSView {
-    override var isFlipped: Bool { true }
 }
 
 private final class ManagementSectionPill: RingButton {

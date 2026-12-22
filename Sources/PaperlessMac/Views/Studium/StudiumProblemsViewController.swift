@@ -260,7 +260,7 @@ final class StudiumProblemsViewController: NSViewController {
         documentContainer.addSubview(listStack)
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: rootStack.bottomAnchor, constant: 4),
+            scrollView.topAnchor.constraint(equalTo: rootStack.bottomAnchor, constant: 12),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20 - Self.shadowRoom),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: Self.shadowRoom - 20),
             scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8),
