@@ -718,7 +718,7 @@ private final class BulkActionButton: NSButton {
     var showsIconOnly = false {
         didSet {
             guard showsIconOnly != oldValue else { return }
-            imagePosition = showsIconOnly ? .imageOnly : .imageLeading
+            applyColors()
             invalidateIntrinsicContentSize()
         }
     }
@@ -759,6 +759,7 @@ private final class BulkActionButton: NSButton {
 
         if let title = title, !title.isEmpty {
             self.title = " \(title)"
+            setAccessibilityLabel(title)
             imagePosition = .imageLeading
             font = NSFont.systemFont(
                 ofSize: 12.5,
@@ -822,12 +823,15 @@ private final class BulkActionButton: NSButton {
             contentTintColor = RedesignTheme.textPrimary
             if let t = rawTitle {
                 attributedTitle = NSAttributedString(
-                    string: " \(t)",
+                    string: showsIconOnly ? "" : " \(t)",
                     attributes: [
                         .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
                         .foregroundColor: RedesignTheme.textPrimary
                     ]
                 )
+                // AppKit turns .imageOnly into .imageOverlaps whenever a title is assigned,
+                // so the position has to be set after the title.
+                imagePosition = showsIconOnly ? .imageOnly : .imageLeading
             }
 
         case .primary:
