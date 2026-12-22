@@ -100,7 +100,7 @@ final class StudiumSettingsViewController: NSViewController {
     func refresh() {
         updateBanner()
         loadGeneration += 1
-        let gen = loadGeneration
+        let gen = loadGeneration, version = state.studiumDataVersion
         spinner.startAnimation(nil)
 
         let group = DispatchGroup()
@@ -139,6 +139,8 @@ final class StudiumSettingsViewController: NSViewController {
 
         group.notify(queue: .main) { [weak self] in
             guard let self = self, gen == self.loadGeneration else { return }
+            // Something has changed since then; the page loads again right away.
+            guard version == self.state.studiumDataVersion else { return }
             self.spinner.stopAnimation(nil)
             if let err = firstError {
                 self.state.showToast(err, isError: true)
@@ -697,7 +699,6 @@ final class StudiumSettingsViewController: NSViewController {
             case .success(let updated):
                 self.syncState = updated
                 self.state.showToast("Kalender-Synchronisation abgeschlossen.")
-                self.refresh()
             case .failure(let err):
                 self.state.showToast(err.userMessage, isError: true)
                 self.renderSyncSection()
@@ -732,7 +733,6 @@ final class StudiumSettingsViewController: NSViewController {
                     switch result {
                     case .success:
                         self.state.showToast("Serie gespeichert.")
-                        self.refresh()
                     case .failure(let err):
                         self.state.showToast(err.userMessage, isError: true)
                     }
@@ -742,7 +742,6 @@ final class StudiumSettingsViewController: NSViewController {
                     switch result {
                     case .success:
                         self.state.showToast("Neue Serie angelegt.")
-                        self.refresh()
                     case .failure(let err):
                         self.state.showToast(err.userMessage, isError: true)
                     }
@@ -794,7 +793,6 @@ final class StudiumSettingsViewController: NSViewController {
                 switch result {
                 case .success:
                     self.state.showToast("Serie „\(series.name)“ gelöscht.")
-                    self.refresh()
                 case .failure(let err):
                     self.state.showToast(err.userMessage, isError: true)
                 }
@@ -840,7 +838,6 @@ final class StudiumSettingsViewController: NSViewController {
                     switch result {
                     case .success:
                         self.state.showToast("Vorlesungsfreie Zeit gespeichert.")
-                        self.refresh()
                     case .failure(let err):
                         self.state.showToast(err.userMessage, isError: true)
                     }
@@ -850,7 +847,6 @@ final class StudiumSettingsViewController: NSViewController {
                     switch result {
                     case .success:
                         self.state.showToast("Vorlesungsfreie Zeit hinzugefügt.")
-                        self.refresh()
                     case .failure(let err):
                         self.state.showToast(err.userMessage, isError: true)
                     }
@@ -909,7 +905,6 @@ final class StudiumSettingsViewController: NSViewController {
                 switch result {
                 case .success:
                     self.state.showToast("Zeitraum „\(period.label)“ gelöscht.")
-                    self.refresh()
                 case .failure(let err):
                     self.state.showToast(err.userMessage, isError: true)
                 }
@@ -964,12 +959,7 @@ final class StudiumSettingsViewController: NSViewController {
 
     private func updateBanner() {
         serverBanner.update(apiState: state.studiumApiState) { [weak self] in
-            guard let self = self else { return }
-            self.state.studiumClient.loadApiState(force: true) { _ in
-                DispatchQueue.main.async {
-                    self.refresh()
-                }
-            }
+            self?.state.reloadStudiumApiState { self?.refresh() }
         }
     }
 

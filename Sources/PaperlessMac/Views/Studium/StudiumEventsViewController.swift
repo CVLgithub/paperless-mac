@@ -147,7 +147,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
     func refresh() {
         updateBanner()
         loadGeneration += 1
-        let gen = loadGeneration
+        let gen = loadGeneration, version = state.studiumDataVersion
         spinner.startAnimation(nil)
 
         let group = DispatchGroup()
@@ -175,6 +175,8 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
 
         group.notify(queue: .main) { [weak self] in
             guard let self = self, gen == self.loadGeneration else { return }
+            // Something has changed since then; the page loads again right away.
+            guard version == self.state.studiumDataVersion else { return }
             self.spinner.stopAnimation(nil)
             if let err = errorMsg {
                 self.state.showToast(err, isError: true)
@@ -596,12 +598,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
 
     private func updateBanner() {
         serverBanner.update(apiState: state.studiumApiState) { [weak self] in
-            guard let self = self else { return }
-            self.state.studiumClient.loadApiState(force: true) { _ in
-                DispatchQueue.main.async {
-                    self.refresh()
-                }
-            }
+            self?.state.reloadStudiumApiState { self?.refresh() }
         }
     }
 

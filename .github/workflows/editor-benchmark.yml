@@ -9,7 +9,7 @@ on:
       - 'bench/**'
 
 env:
-  BASE: ''
+  BASE: '1966a4e191a60d906f6c017403a303adb8a76e70'
 
 concurrency:
   group: editor-benchmark-${{ github.ref }}

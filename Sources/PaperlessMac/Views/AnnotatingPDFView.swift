@@ -62,6 +62,8 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
     private var dragPageID: Int?
     private var dragStart: NSPoint = .zero // on the page
     private var inkPoints: [PDFPoint] = []
+    /// Preview of the line; new points are only added as long as the page stays where it is in the view.
+    private var inkPath: (path: CGMutablePath, count: Int, place: [NSPoint])?
 
     // Text field on the page
     private var textField: NSTextField?
@@ -217,6 +219,7 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
             dragPageID = pageID
             dragStart = point
             inkPoints = [PDFPoint(x: Double(point.x), y: Double(point.y))]
+            inkPath = nil
             updatePreview(at: point)
         }
     }
@@ -466,19 +469,16 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
     private func updatePreview(at point: NSPoint) {
         guard let page = dragPage else { return }
         let color = PDFAnnotationBuilder.nsColor(for: activeColor)
-        let path = CGMutablePath()
+        let path: CGPath?
         var fill: CGColor?
         var width = Self.inkWidth
         if activeTool == .ink {
-            for (index, inkPoint) in inkPoints.enumerated() {
-                let viewPoint = convert(NSPoint(x: inkPoint.x, y: inkPoint.y), from: page)
-                if index == 0 { path.move(to: viewPoint) } else { path.addLine(to: viewPoint) }
-            }
+            path = inkPreview(on: page)
         } else {
             let start = convert(dragStart, from: page), end = convert(point, from: page)
-            path.addRect(NSRect(
+            path = CGPath(rect: NSRect(
                 x: min(start.x, end.x), y: min(start.y, end.y), width: abs(end.x - start.x), height: abs(end.y - start.y)
-            ))
+            ), transform: nil)
             fill = color.withAlphaComponent(activeTool == .square ? 0.08 : 0.3).cgColor
             width = activeTool == .square ? Self.frameWidth : 0
         }
@@ -505,5 +505,21 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         dragPage = nil
         dragPageID = nil
         inkPoints = []
+        inkPath = nil
+    }
+
+    private func inkPreview(on page: PDFPage) -> CGPath? {
+        // Two points of the page tell whether it was scrolled, zoomed or turned.
+        let place = [convert(NSPoint.zero, from: page), convert(NSPoint(x: 1000, y: 1000), from: page)]
+        var ink = inkPath ?? (path: CGMutablePath(), count: 0, place: place)
+        if ink.place != place { ink = (path: CGMutablePath(), count: 0, place: place) }
+        for index in ink.count..<inkPoints.count {
+            let viewPoint = convert(NSPoint(x: inkPoints[index].x, y: inkPoints[index].y), from: page)
+            if index == 0 { ink.path.move(to: viewPoint) } else { ink.path.addLine(to: viewPoint) }
+        }
+        ink.count = inkPoints.count
+        inkPath = ink
+        // The layer has to get an own path, or it does not see the change.
+        return ink.path.copy()
     }
 }

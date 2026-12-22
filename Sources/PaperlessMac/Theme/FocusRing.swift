@@ -84,6 +84,11 @@ class RingButton: NSButton {
         return hasResigned
     }
 
+    /// For a button that takes the place of one with the focus and its ring.
+    func takeOverFocus(showsRing: Bool) {
+        if window?.makeFirstResponder(self) == true, showsRing { setKeyboardFocus(true) }
+    }
+
     private func setKeyboardFocus(_ hasFocus: Bool) {
         guard hasFocus != hasKeyboardFocus else { return }
         hasKeyboardFocus = hasFocus

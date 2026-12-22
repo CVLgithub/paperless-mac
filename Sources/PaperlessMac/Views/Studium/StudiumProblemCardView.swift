@@ -21,7 +21,16 @@ final class StudiumProblemCardView: NSView {
         var suggestions: [PillTextButton] = []
         /// Grey sentence at the end.
         var note: String?
+        /// First of the actions; it only opens something, so it can be used while the card is busy.
+        var openButton: NSButton?
         var actions: [NSButton] = []
+    }
+
+    /// Which part of a card has the keyboard focus.
+    struct FocusPosition {
+        /// Nothing for the title of the card.
+        let button: String?
+        let showsRing: Bool
     }
 
     private static let padding: CGFloat = 16
@@ -33,6 +42,7 @@ final class StudiumProblemCardView: NSView {
     private static let messageIcon: CGFloat = 13
 
     private let content: Content
+    private let actions: [NSButton]
     private let titleView: NSView
     private let metaLabel = NSTextField(wrappingLabelWithString: "")
     private var messageViews: [(icon: NSImageView, label: NSTextField)] = []
@@ -42,6 +52,7 @@ final class StudiumProblemCardView: NSView {
 
     init(_ content: Content) {
         self.content = content
+        actions = [content.openButton].compactMap { $0 } + content.actions
         if let onOpen = content.onOpen {
             titleView = ProblemsLinkButton(title: content.title, handler: onOpen)
         } else {
@@ -79,7 +90,7 @@ final class StudiumProblemCardView: NSView {
             addSubview(label)
         }
         content.suggestions.forEach(addSubview)
-        content.actions.forEach(addSubview)
+        actions.forEach(addSubview)
 
         let height = heightAnchor.constraint(equalToConstant: 80)
         height.isActive = true
@@ -88,6 +99,33 @@ final class StudiumProblemCardView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// An action is running: nothing else can be chosen until it has ended.
+    var isBusy = false {
+        didSet {
+            guard isBusy != oldValue else { return }
+            (content.suggestions + content.actions).forEach { $0.isEnabled = !isBusy }
+        }
+    }
+
+    /// Height until the first layout.
+    var startHeight: CGFloat = 80 {
+        didSet { if startHeight > 0 { heightConstraint?.constant = startHeight } }
+    }
+
+    // MARK: - Keyboard focus
+
+    var focusPosition: FocusPosition? {
+        guard let focused = window?.firstResponder as? NSView, focused.isDescendant(of: self) else { return nil }
+        guard let button = focused as? RingButton else { return nil }
+        return FocusPosition(button: button === titleView ? nil : button.title, showsRing: button.hasKeyboardFocus)
+    }
+
+    /// Takes over the focus from the card that was here before.
+    func restoreFocus(at position: FocusPosition) {
+        let target = position.button.map { title in (content.suggestions + actions).first { $0.title == title } } ?? titleView
+        (target as? RingButton)?.takeOverFocus(showsRing: position.showsRing)
+    }
 
     private func add(_ message: Message) {
         let color = message.isProblem ? RedesignTheme.danger : RedesignTheme.textSecondary
@@ -127,17 +165,17 @@ final class StudiumProblemCardView: NSView {
     /// Places everything and returns the height it takes.
     private func arrange(width: CGFloat) -> CGFloat {
         let left = Self.padding, right = width - Self.padding
-        let actions = placeActions(left: left, right: right)
-        let columnWidth = actions.minX - Self.columnGap - left
+        let actionArea = placeActions(left: left, right: right)
+        let columnWidth = actionArea.minX - Self.columnGap - left
         let isColumn = columnWidth >= Self.shortestColumn
 
         // The title always stays beside the actions, unless they fill the whole line.
         let isTitleBeside = columnWidth >= 150
-        var y = isTitleBeside ? Self.padding : actions.bottom + 10
+        var y = isTitleBeside ? Self.padding : actionArea.bottom + 10
         let titleWidth = isTitleBeside ? columnWidth : right - left
         y = placeHead(x: left, y: y, width: titleWidth)
 
-        if !isColumn { y = max(y, actions.bottom) }
+        if !isColumn { y = max(y, actionArea.bottom) }
         let bodyWidth = isColumn ? columnWidth : right - left
         for (icon, label) in messageViews {
             y += 9
@@ -163,20 +201,20 @@ final class StudiumProblemCardView: NSView {
             }
             y += frames.last?.maxY ?? 0
         }
-        return ceil(max(y, actions.bottom) + Self.padding)
+        return ceil(max(y, actionArea.bottom) + Self.padding)
     }
 
     private static let actionHeight: CGFloat = 32
 
     /// Right-aligned, in several lines if one is not enough.
     private func placeActions(left: CGFloat, right: CGFloat) -> (minX: CGFloat, bottom: CGFloat) {
-        guard !content.actions.isEmpty else { return (right + Self.columnGap, 0) }
-        let widths = content.actions.map { $0.intrinsicContentSize.width }
+        guard !actions.isEmpty else { return (right + Self.columnGap, 0) }
+        let widths = actions.map { $0.intrinsicContentSize.width }
         let frames = WrappingRows.frames(
             widths: widths, available: right - left, height: Self.actionHeight, spacing: Self.actionGap, lineSpacing: 8
         )
         var minX = right
-        for (button, frame) in zip(content.actions, frames) {
+        for (button, frame) in zip(actions, frames) {
             let lineEnd = frames.filter { $0.minY == frame.minY }.map { $0.maxX }.max() ?? frame.maxX
             let x = right - lineEnd + frame.minX
             minX = min(minX, x)
@@ -230,7 +268,7 @@ final class StudiumProblemCardView: NSView {
         layoutSubtreeIfNeeded()
         let messages = messageViews.map { $0.label }
         let parts: [NSView] = [titleView, metaLabel] + messages + [noteLabel].compactMap { $0 }
-            + content.suggestions + content.actions
+            + content.suggestions + actions
         let frames = parts.map { $0.alignmentRect(forFrame: $0.frame) }
         let isInside = frames.allSatisfy { $0.minX >= 0 && $0.maxX <= bounds.width && $0.maxY <= bounds.height }
         let areApart = frames.indices.allSatisfy { index in

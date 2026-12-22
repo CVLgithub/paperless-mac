@@ -141,13 +141,15 @@ final class StudiumCalendarViewController: NSViewController {
         let endKey = StudiumLogic.toDateKey(range.end)
 
         loadGeneration += 1
-        let gen = loadGeneration
+        let gen = loadGeneration, version = state.studiumDataVersion
         isLoading = true
         errorMessage = nil
         spinner.startAnimation(nil)
 
         state.fetchStudiumCalendar(start: startKey, end: endKey) { [weak self] result in
             guard let self = self, gen == self.loadGeneration else { return }
+            // Something has changed since then; the page loads again right away.
+            guard version == self.state.studiumDataVersion else { return }
             self.isLoading = false
             self.spinner.stopAnimation(nil)
 
@@ -327,12 +329,7 @@ final class StudiumCalendarViewController: NSViewController {
 
     private func updateBanner() {
         serverBanner.update(apiState: state.studiumApiState) { [weak self] in
-            guard let self = self else { return }
-            self.state.studiumClient.loadApiState(force: true) { _ in
-                DispatchQueue.main.async {
-                    self.refresh()
-                }
-            }
+            self?.state.reloadStudiumApiState { self?.refresh() }
         }
     }
 

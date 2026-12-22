@@ -124,10 +124,10 @@ final class PreviewWindowController: NSWindowController,
         label: "de.cvl.paperless-mac.preview-loader",
         qos: .userInitiated
     )
-    private static let searchQueue = DispatchQueue(
-        label: "de.cvl.paperless-mac.preview-search",
-        qos: .userInitiated
-    )
+    /// While typing goes on, the search waits.
+    private static let searchPause: TimeInterval = 0.2
+    /// With more matches than this, only those near the pages in view are highlighted.
+    private static let mostHighlights = 200
 
     private(set) var paperlessDocument: PaperlessDocument
     private let state: AppState
@@ -216,8 +216,14 @@ final class PreviewWindowController: NSWindowController,
     private var lockedPDFDocument: PDFDocument?
     private var heldFileURL: URL?
     private var loadGeneration: Int = 0
-    private var searchGeneration: Int = 0
+    private let textSearch = PDFTextSearch()
+    /// What is searched for next or right now; nothing once the matches are there.
+    private var openSearch: (query: String, jumps: Bool)?
+    private var searchTimer: DispatchWorkItem?
     private var searchMatches: [PDFSelection] = []
+    /// Only filled if there are many matches.
+    private var matchesByPage: [ObjectIdentifier: [PDFSelection]] = [:]
+    private var highlightedPages: Range<Int>?
     private var currentMatchIndex: Int = -1
     private var isCleared = false
 
@@ -244,7 +250,9 @@ final class PreviewWindowController: NSWindowController,
         cache.countLimit = 160
         return cache
     }()
-    private var runningPreviews: [PDFPageContent: Operation] = [:]
+    /// With the cell that asked last. After the list is filled anew, a page may already be in another
+    /// cell when its old one ends.
+    private var runningPreviews: [PDFPageContent: (operation: Operation, cell: ObjectIdentifier)] = [:]
     private var draggedIndices: [Int] = []
 
     var canPrint: Bool {
@@ -640,7 +648,9 @@ final class PreviewWindowController: NSWindowController,
             self?.performSearch(query)
         }
         searchField.onSubmit = { [weak self] _ in
-            self?.selectNextMatch()
+            guard let self = self else { return }
+            // Return does not wait for the end of the pause; before the matches are there, there is no next one.
+            if self.openSearch == nil { self.selectNextMatch() } else if self.searchTimer != nil { self.startSearch() }
         }
         searchField.onClear = { [weak self] in
             self?.clearSearch()
@@ -1186,6 +1196,9 @@ final class PreviewWindowController: NSWindowController,
             name: .PDFViewScaleChanged,
             object: pdfView
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(visiblePagesChanged), name: .PDFViewVisiblePagesChanged, object: pdfView
+        )
     }
 
     // MARK: - Edit Mode Lifecycle
@@ -1237,6 +1250,8 @@ final class PreviewWindowController: NSWindowController,
     /// Begins with the opened or just saved file, without any changes.
     private func startEditing(atPage index: Int) {
         guard let source = originalPDFDocument, let openedSource = openedSource else { return }
+        // It must not read the pages while they are copied; it goes on in the copy.
+        cancelSearch()
         cancelPreviews()
         previewCache.removeAllObjects()
         interruptedUpload = nil
@@ -1336,6 +1351,8 @@ final class PreviewWindowController: NSWindowController,
         guard let editorDocument = editorDocument, let snapshot = editorHistory?.current else { return }
         let position = pdfView.currentDestination
         let positionID = position?.page.flatMap { editorDocument.pageID(of: $0) }
+        let interrupted = openSearch
+        cancelSearch()
 
         if editorDocument.show(snapshot) {
             setViewerDocument(editorDocument.document) { document in
@@ -1348,6 +1365,7 @@ final class PreviewWindowController: NSWindowController,
         } else {
             pdfView.layoutDocumentView()
             pdfView.documentView?.needsDisplay = true
+            if let search = interrupted { performSearch(search.query, jumps: search.jumps) }
         }
         pdfView.updateSelectionFrame()
         updatePageAndZoomStatus()
@@ -1362,7 +1380,9 @@ final class PreviewWindowController: NSWindowController,
     private func setViewerDocument(_ document: PDFDocument?, destination: (PDFDocument) -> PDFDestination?) {
         guard let document = document, pdfView.document !== document else { return }
         let scale = pdfView.scaleFactor, isFitted = pdfView.autoScales
-        pdfView.highlightedSelections = nil
+        // Matches of the former document lead nowhere; the search below brings the new ones.
+        cancelSearch()
+        setMatches([])
         pdfView.document = document
         if isFitted { pdfView.autoScales = true } else { pdfView.scaleFactor = scale }
         if let destination = destination(document) { pdfView.go(to: destination) }
@@ -1779,12 +1799,16 @@ final class PreviewWindowController: NSWindowController,
     private func fillPreview(_ cell: PDFEditorThumbnailItem, at index: Int) {
         guard let snapshot = editorHistory?.current, snapshot.arrangement.pages.indices.contains(index) else { return }
         let content = snapshot.content(of: snapshot.arrangement.pages[index])
-        if let old = cell.content, old != content { runningPreviews.removeValue(forKey: old)?.cancel() }
+        if let old = cell.content, old != content { cancelPreview(of: old, for: cell) }
         let known = previewCache.object(forKey: PreviewKey(content))
         cell.configure(content, number: index + 1, image: known)
-        guard known == nil, runningPreviews[content] == nil else { return }
+        guard known == nil else { return }
+        guard runningPreviews[content] == nil else {
+            runningPreviews[content]?.cell = ObjectIdentifier(cell)
+            return
+        }
 
-        runningPreviews[content] = pageWorker?.renderThumbnail(of: content, size: Self.sidebarThumbSize) { [weak self] image in
+        let operation = pageWorker?.renderThumbnail(of: content, size: Self.sidebarThumbSize) { [weak self] image in
             guard let self = self else { return }
             self.runningPreviews[content] = nil
             guard let image = image else { return }
@@ -1794,10 +1818,16 @@ final class PreviewWindowController: NSWindowController,
                 visible.show(image)
             }
         }
+        runningPreviews[content] = operation.map { (operation: $0, cell: ObjectIdentifier(cell)) }
+    }
+
+    private func cancelPreview(of content: PDFPageContent, for cell: PDFEditorThumbnailItem) {
+        guard runningPreviews[content]?.cell == ObjectIdentifier(cell) else { return }
+        runningPreviews.removeValue(forKey: content)?.operation.cancel()
     }
 
     private func cancelPreviews() {
-        runningPreviews.values.forEach { $0.cancel() }
+        runningPreviews.values.forEach { $0.operation.cancel() }
         runningPreviews.removeAll()
     }
 
@@ -1824,8 +1854,7 @@ final class PreviewWindowController: NSWindowController,
     func collectionView(
         _ collectionView: NSCollectionView, didEndDisplaying item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath
     ) {
-        guard let content = (item as? PDFEditorThumbnailItem)?.content else { return }
-        runningPreviews.removeValue(forKey: content)?.cancel()
+        if let cell = item as? PDFEditorThumbnailItem, let content = cell.content { cancelPreview(of: content, for: cell) }
     }
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
@@ -1905,6 +1934,7 @@ final class PreviewWindowController: NSWindowController,
         openedSource = nil
         isEditablePDF = false
         lockedPDFDocument = nil
+        cancelSearch()
         passwordCard.isHidden = true
         pdfView.document = nil
         pdfView.isHidden = false
@@ -2020,7 +2050,7 @@ final class PreviewWindowController: NSWindowController,
     private func clearResources() {
         isCleared = true
         loadGeneration += 1
-        searchGeneration += 1
+        cancelSearch()
         cancelPreviews()
         previewCache.removeAllObjects()
         pdfView.editorDocument = nil
@@ -2030,10 +2060,9 @@ final class PreviewWindowController: NSWindowController,
         originalPDFDocument = nil
         openedSource = nil
         interruptedUpload = nil
-        searchMatches = []
+        setMatches([])
         currentMatchIndex = -1
         lockedPDFDocument = nil
-        pdfView.highlightedSelections = nil
         pdfView.clearSelection()
         pdfView.document = nil
         fallbackTextView.string = ""
@@ -2043,6 +2072,7 @@ final class PreviewWindowController: NSWindowController,
 
     // MARK: - Search
 
+    /// Begins after a short pause, so that fast typing makes one search and not one per letter.
     /// - Parameter jumps: `false` keeps the page in view, for searching again after a change.
     private func performSearch(_ rawQuery: String, jumps: Bool = true) {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2051,36 +2081,79 @@ final class PreviewWindowController: NSWindowController,
             return
         }
 
-        searchGeneration += 1
-        let generation = searchGeneration
-        Self.searchQueue.async { [weak self] in
-            let matches = pdfDoc.findString(query, withOptions: .caseInsensitive)
-            DispatchQueue.main.async {
-                guard let self = self, !self.isCleared, self.searchGeneration == generation else { return }
-                self.searchMatches = matches
-                self.pdfView.highlightedSelections = matches
-                if matches.isEmpty {
-                    self.currentMatchIndex = -1
-                    self.pdfView.clearSelection()
-                    self.matchCountLabel.setText("0 Treffer")
-                    self.matchCountLabel.setIsHidden(false)
-                    self.matchNavPill.setIsHidden(true)
-                } else {
-                    self.currentMatchIndex = jumps ? 0 : min(max(0, self.currentMatchIndex), matches.count - 1)
-                    self.showCurrentMatch(jumps: jumps)
-                }
+        cancelSearch()
+        openSearch = (query, jumps)
+        let timer = DispatchWorkItem { [weak self] in self?.startSearch() }
+        searchTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.searchPause, execute: timer)
+    }
+
+    private func startSearch() {
+        searchTimer?.cancel()
+        searchTimer = nil
+        guard let search = openSearch, let pdfDoc = pdfView.document else { return }
+        textSearch.start(search.query, in: pdfDoc) { [weak self] matches in
+            guard let self = self, !self.isCleared else { return }
+            self.openSearch = nil
+            self.setMatches(matches)
+            if matches.isEmpty {
+                self.currentMatchIndex = -1
+                self.pdfView.clearSelection()
+                self.matchCountLabel.setText("0 Treffer")
+                self.matchCountLabel.setIsHidden(false)
+                self.matchNavPill.setIsHidden(true)
+            } else {
+                self.currentMatchIndex = search.jumps ? 0 : min(max(0, self.currentMatchIndex), matches.count - 1)
+                self.showCurrentMatch(jumps: search.jumps)
             }
         }
     }
 
+    /// Ends a waiting or running search; the matches of the last one stay.
+    private func cancelSearch() {
+        searchTimer?.cancel()
+        searchTimer = nil
+        openSearch = nil
+        textSearch.cancel()
+    }
+
     private func clearSearch() {
-        searchGeneration += 1
-        searchMatches = []
+        cancelSearch()
+        setMatches([])
         currentMatchIndex = -1
-        pdfView.highlightedSelections = nil
         pdfView.clearSelection()
         matchCountLabel.setIsHidden(true)
         matchNavPill.setIsHidden(true)
+    }
+
+    private func setMatches(_ matches: [PDFSelection]) {
+        searchMatches = matches
+        matchesByPage = [:]
+        highlightedPages = nil
+        guard matches.count > Self.mostHighlights else {
+            pdfView.highlightedSelections = matches.isEmpty ? nil : matches
+            return
+        }
+        for match in matches {
+            if let page = match.pages.first { matchesByPage[ObjectIdentifier(page), default: []].append(match) }
+        }
+        highlightVisibleMatches()
+    }
+
+    @objc private func visiblePagesChanged() { highlightVisibleMatches() }
+
+    /// PDFKit goes through all highlighted matches for every page it draws.
+    private func highlightVisibleMatches() {
+        guard !matchesByPage.isEmpty, let document = pdfView.document else { return }
+        let visible = pdfView.visiblePages.map { document.index(for: $0) }.filter { $0 != NSNotFound }
+        guard let first = visible.min(), let last = visible.max() else { return }
+        // One page more on each side, which comes into view next.
+        let pages = max(0, first - 1)..<min(document.pageCount, last + 2)
+        guard pages != highlightedPages else { return }
+        highlightedPages = pages
+        pdfView.highlightedSelections = pages.flatMap { index in
+            document.page(at: index).flatMap { matchesByPage[ObjectIdentifier($0)] } ?? []
+        }
     }
 
     private func showCurrentMatch(jumps: Bool = true) {

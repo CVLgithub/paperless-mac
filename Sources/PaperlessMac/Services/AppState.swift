@@ -367,7 +367,8 @@ final class AppState {
     private var listGeneration = 0
     /// Incremented on every login/logout/demo switch; late responses of the previous session are dropped.
     private let sessionEpoch = SessionEpoch()
-    /// Incremented whenever Studium data may have changed; Studium pages reload when it differs.
+    /// Incremented whenever Studium data may have changed; the Studium page in view then loads again.
+    /// An answer to a request from before the change must not be shown any more.
     private(set) var studiumDataVersion = 0
     private var taskPollItem: DispatchWorkItem?
     private var loadMoreRetry = RetryDelay()
@@ -375,6 +376,7 @@ final class AppState {
     private var listMemory: [SidebarDestination: (documents: [PaperlessDocument], count: Int)] = [:]
     /// Documents whose study badge was already asked for.
     private var badgeRequestedIDs: Set<Int> = []
+    private var badgeGeneration = 0
     /// Documents on the dashboard that need not be on the current list.
     private var previewDocumentIDs: Set<Int> = []
     private var previewBadgesItem: DispatchWorkItem?
@@ -382,8 +384,12 @@ final class AppState {
     private var lastStudiumProblems: [StudiumProblemItem]?
     private let tasksGate = RefreshGate()
     private let versionInboxGate = RefreshGate()
-    private let studiumGate = RefreshGate()
-    private var studiumNeedsFullRefresh = false
+    private var isLoadingStudiumSummary = false
+    /// The study page in view began to load at the same time as the summary or later.
+    private var isStudiumPageUpToDate = false
+    /// The summary and the page "Probleme" need the same two lists.
+    private var studiumProblemsLoad = SharedLoad<Result<[StudiumProblemItem], PaperlessAPIError>>()
+    private var studiumPendingLoad = SharedLoad<Result<[StudiumEvent], PaperlessAPIError>>()
     private var tasksCompletions: [() -> Void] = []
     private var trashGeneration = 0
     private let uploadLimiter = JobLimiter(limit: 2)
@@ -452,6 +458,8 @@ final class AppState {
                     guard let self = self, !self.isDemoMode else { return }
                     guard self.studiumApiState != newState else { return }
                     self.studiumApiState = newState
+                    // A page that is already open may have left out what the server can do after all.
+                    self.studiumDataVersion += 1
                     NotificationCenter.default.post(name: .paperlessStudiumDidChange, object: self)
                     self.notifyChange(.studium)
                 }
@@ -779,15 +787,17 @@ final class AppState {
         listIdentity += 1
         tasksGate.reset()
         versionInboxGate.reset()
-        studiumGate.reset()
-        studiumNeedsFullRefresh = false
+        isLoadingStudiumSummary = false
+        isStudiumPageUpToDate = false
+        studiumProblemsLoad = SharedLoad()
+        studiumPendingLoad = SharedLoad()
         tasksCompletions = []
         isLoadingTasks = false
         isLoadingTrash = false
         isLoadingVersionInbox = false
         versionInboxError = nil
         listMemory = [:]
-        badgeRequestedIDs = []
+        forgetStudiumBadges()
         previewDocumentIDs = []
         previewBadgesItem?.cancel()
         previewBadgesItem = nil
@@ -1020,6 +1030,7 @@ final class AppState {
             sortField = .added
             sortReverse = true
         }
+        let isOtherPage = destination != newDestination || openDocument != nil
         destination = newDestination
         openDocument = nil
         isSelectionMode = false
@@ -1050,7 +1061,7 @@ final class AppState {
         case .manage, .settings:
             notifyChange()
         case .studiumCalendar, .studiumEvents, .studiumProblems, .studiumSettings:
-            refreshStudiumSummary()
+            refreshStudiumSummary(opensPage: isOtherPage)
             notifyChange()
         default:
             showRememberedDocuments()
@@ -1328,7 +1339,8 @@ final class AppState {
         isRestoringHistory = true
         defer { isRestoringHistory = false }
 
-        let listChanged = destination != snap.destination
+        let isOtherPage = destination != snap.destination
+        let listChanged = isOtherPage
             || searchText != snap.searchText
             || sortField != snap.sortField
             || sortReverse != snap.sortReverse
@@ -1386,7 +1398,7 @@ final class AppState {
             case .manage, .settings:
                 break
             case .studiumCalendar, .studiumEvents, .studiumProblems, .studiumSettings:
-                refreshStudiumSummary()
+                refreshStudiumSummary(opensPage: isOtherPage)
             default:
                 showRememberedDocuments()
                 reloadDocuments()
@@ -1408,14 +1420,14 @@ final class AppState {
             refreshVersionInbox()
             refreshStudiumSummary(dataChanged: true)
         } else {
-            badgeRequestedIDs = []
-            loadInitialServerData()
+            forgetStudiumBadges()
+            loadInitialServerData(isRefresh: true)
         }
     }
 
     // MARK: - Initial & Paginated Data Loading
 
-    private func loadInitialServerData() {
+    private func loadInitialServerData(isRefresh: Bool = false) {
         guard !isDemoMode, session != nil else { return }
 
         apiClient.fetchAllTags(completion: receive { $0.applyLookup(\.tags, $1) })
@@ -1439,7 +1451,7 @@ final class AppState {
             refreshDocuments()
         }
         refreshVersionInbox()
-        refreshStudiumSummary()
+        refreshStudiumSummary(dataChanged: isRefresh)
     }
 
     private func loadUiSettings() {
@@ -3227,9 +3239,12 @@ final class AppState {
 
     // MARK: - Studium API / Demo Bridge
 
-    /// - Parameter dataChanged: the app just changed study data, or the user asked for a refresh.
-    ///   Otherwise the study pages only load again if the answer differs from the last one.
-    func refreshStudiumSummary(dataChanged: Bool = false) {
+    /// - Parameters:
+    ///   - dataChanged: the app just changed study data, or the user asked for a refresh. The study
+    ///     page in view loads again right away. Otherwise that only happens if the answer differs
+    ///     from the last one.
+    ///   - opensPage: a study page is just being opened and loads its data itself.
+    func refreshStudiumSummary(dataChanged: Bool = false, opensPage: Bool = false) {
         if isDemoMode {
             let problems = studiumDemoStore.problems()
             studiumApiState = studiumDemoStore.apiState
@@ -3238,7 +3253,7 @@ final class AppState {
             if dataChanged || lastStudiumProblems != problems {
                 studiumDataVersion += 1
                 lastStudiumProblems = problems
-                badgeRequestedIDs = []
+                forgetStudiumBadges()
                 NotificationCenter.default.post(name: .paperlessStudiumDidChange, object: self)
             }
             loadStudiumBadgesForCurrentDocuments()
@@ -3246,38 +3261,65 @@ final class AppState {
             return
         }
         guard session != nil else { return }
-        if dataChanged { studiumNeedsFullRefresh = true }
-        guard studiumGate.begin() else { return }
-        let isFullRefresh = studiumNeedsFullRefresh
-        studiumNeedsFullRefresh = false
+        if dataChanged {
+            studiumDataVersion += 1
+            studiumProblemsLoad.invalidate()
+            studiumPendingLoad.invalidate()
+            forgetStudiumBadges()
+            notifyChange(.studium)
+        }
+        if dataChanged || opensPage { isStudiumPageUpToDate = true }
+        // The running one never ends with an answer from before a change.
+        guard !isLoadingStudiumSummary else { return }
+        isLoadingStudiumSummary = true
         let epoch = sessionEpoch.current
         studiumClient.loadApiState(force: false) { [weak self] apiState in
             DispatchQueue.main.async {
                 guard let self = self, self.sessionEpoch.isCurrent(epoch) else { return }
-                let apiChanged = self.assign(\.studiumApiState, apiState)
+                self.studiumApiState = apiState
                 self.fetchStudiumPendingEvents { _ in }
-                self.studiumClient.fetchProblems(completion: self.receive { state, result in
-                    // The first answer is no change: a study page loads its data itself.
-                    let isFirst = state.lastStudiumProblems == nil
-                    var isDifferent = isFullRefresh || (apiChanged && !isFirst)
-                    if case .success(let items) = result, items != state.lastStudiumProblems {
-                        if !isFirst { isDifferent = true }
-                        state.lastStudiumProblems = items
-                        state.studiumDocumentProblemCount = StudiumLogic.countProblems(items)
-                    }
-                    if isDifferent {
-                        state.studiumDataVersion += 1
-                        state.badgeRequestedIDs = []
-                    }
-                    if isDifferent || isFirst || apiChanged {
-                        NotificationCenter.default.post(name: .paperlessStudiumDidChange, object: state)
-                    }
-                    state.loadStudiumBadgesForCurrentDocuments()
-                    state.notifyChange([.studium, .counters])
-                    if state.studiumGate.finish() { state.refreshStudiumSummary() }
-                })
+                self.fetchStudiumProblems { [weak self] result in
+                    guard let self = self, self.sessionEpoch.isCurrent(epoch) else { return }
+                    self.isLoadingStudiumSummary = false
+                    self.applyStudiumSummary(result)
+                }
             }
         }
+    }
+
+    private func applyStudiumSummary(_ result: Result<[StudiumProblemItem], PaperlessAPIError>) {
+        let isPageUpToDate = isStudiumPageUpToDate
+        isStudiumPageUpToDate = false
+        if case .success(let items) = result, items != lastStudiumProblems {
+            // The first answer is no change: a study page loads its data itself.
+            let isFirst = lastStudiumProblems == nil
+            lastStudiumProblems = items
+            studiumDocumentProblemCount = StudiumLogic.countProblems(items)
+            if !isFirst {
+                forgetStudiumBadges()
+                if !isPageUpToDate { studiumDataVersion += 1 }
+            }
+            NotificationCenter.default.post(name: .paperlessStudiumDidChange, object: self)
+        }
+        loadStudiumBadgesForCurrentDocuments()
+        notifyChange([.studium, .counters])
+    }
+
+    /// Asks once more what the server can do. If that has changed, the page in view loads again by
+    /// itself; `whenUnchanged` is for the other case.
+    func reloadStudiumApiState(whenUnchanged: @escaping () -> Void) {
+        let version = studiumDataVersion
+        studiumClient.loadApiState(force: true) { [weak self] _ in
+            DispatchQueue.main.async {
+                if self?.studiumDataVersion == version { whenUnchanged() }
+            }
+        }
+    }
+
+    /// All badges are asked for again; what is still on its way no longer counts.
+    private func forgetStudiumBadges() {
+        badgeRequestedIDs = []
+        badgeGeneration += 1
     }
 
     /// Asks only for documents whose badge is not known yet.
@@ -3293,7 +3335,10 @@ final class AppState {
         }
         guard session != nil else { return }
         badgeRequestedIDs.formUnion(ids)
+        let generation = badgeGeneration
         studiumClient.fetchAssignments(documentIds: ids, completion: receive { state, result in
+            // All of them are asked for again since then.
+            guard state.badgeGeneration == generation else { return }
             switch result {
             case .success(let badges):
                 state.applyBadges(badges, requested: ids)
@@ -3381,10 +3426,15 @@ final class AppState {
             DispatchQueue.main.async { completion(.success(self.studiumDemoStore.pendingEvents())) }
             return
         }
-        studiumClient.fetchPendingEvents(completion: deliver(to: completion) { state, events in
-            guard state.studiumPendingEventCount != events.count else { return }
-            state.studiumPendingEventCount = events.count
-            state.notifyChange([.studium, .counters])
+        studiumPendingLoad.get({ [weak self] finish in
+            guard let self = self else { return finish(.failure(.cancelled)) }
+            self.studiumClient.fetchPendingEvents(completion: self.deliver(to: finish))
+        }, completion: { [weak self] result in
+            if let self = self, case .success(let events) = result, self.studiumPendingEventCount != events.count {
+                self.studiumPendingEventCount = events.count
+                self.notifyChange([.studium, .counters])
+            }
+            completion(result)
         })
     }
 
@@ -3479,7 +3529,10 @@ final class AppState {
             DispatchQueue.main.async { completion(.success(self.studiumDemoStore.problems())) }
             return
         }
-        studiumClient.fetchProblems(completion: deliver(to: completion))
+        studiumProblemsLoad.get({ [weak self] finish in
+            guard let self = self else { return finish(.failure(.cancelled)) }
+            self.studiumClient.fetchProblems(completion: self.deliver(to: finish))
+        }, completion: completion)
     }
 
     /// Events that can be offered for documents without one, by document; nothing if they could not be loaded.

@@ -143,10 +143,12 @@ enum PDFAnnotationBuilder {
 /// always start from the opened file.
 final class PDFPageWorker {
     /// Where the opened document comes from. It is read again here, never taken from the viewer.
+    /// Files are only mapped: their pages come from the disk as needed. The app never writes into a
+    /// file that is there, it only replaces it, so an open one keeps its content.
     enum Source {
         case file(URL)
         case data(Data)
-        /// Read page by page as needed, for previews of files that are never written.
+        /// For previews only.
         case mappedFile(URL, password: String?)
     }
 
@@ -165,7 +167,7 @@ final class PDFPageWorker {
         queue.addOperation { [weak self] in
             let document: PDFDocument?
             switch source {
-            case .file(let url): document = (try? Data(contentsOf: url)).flatMap { PDFDocument(data: $0) }
+            case .file(let url): document = (try? Data(contentsOf: url, options: .mappedIfSafe)).flatMap { PDFDocument(data: $0) }
             case .data(let data): document = PDFDocument(data: data)
             case .mappedFile(let url, let password):
                 document = (try? Data(contentsOf: url, options: .mappedIfSafe)).flatMap { PDFDocument(data: $0) }

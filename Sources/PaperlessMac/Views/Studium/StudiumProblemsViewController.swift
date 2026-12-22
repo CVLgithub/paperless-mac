@@ -40,19 +40,39 @@ final class StudiumProblemsViewController: NSViewController {
     private var busyEventIDs: Set<Int> = []
     private var loadGeneration: Int = 0
 
-    private struct ListContent: Equatable {
-        let tab: Tab
-        let isLevel2: Bool
-        let problems: [StudiumProblemItem]
-        let pending: [StudiumEvent]
-        let dismissed: [StudiumProblemItem]
-        let manual: [StudiumManualAssignment]
-        let suggestions: [Int: [StudiumEvent]]?
-        let haveSuggestionsFailed: Bool
-        let busyDocuments: Set<Int>
-        let busyEvents: Set<Int>
+    /// One line of the list with everything its look depends on.
+    private enum Row: Equatable {
+        case header(title: String, count: Int, isWarning: Bool)
+        case explanation(String)
+        case empty(title: String, subtitle: String)
+        case pending(StudiumEvent)
+        case problem(StudiumProblemItem, CardDisplayMode, Offer, isLevel2: Bool)
+        case manual(StudiumManualAssignment)
+
+        enum Key: Hashable {
+            case header(String), explanation, empty, event(Int), document(Int)
+        }
+
+        var key: Key {
+            switch self {
+            case .header(let title, _, _): return .header(title)
+            case .explanation: return .explanation
+            case .empty: return .empty
+            case .pending(let event): return .event(event.id)
+            case .problem(let item, _, _, _): return .document(item.document.id)
+            case .manual(let item): return .document(item.document.id)
+            }
+        }
     }
-    private var shownList: ListContent?
+
+    /// Events a card offers.
+    private enum Offer: Equatable {
+        case notNeeded, loading, failed
+        case events([StudiumEvent])
+    }
+
+    private var shownRows: [Row]?
+    private var rowViews: [NSView] = []
 
     // UI
     private let rootStack = NSStackView()
@@ -119,10 +139,11 @@ final class StudiumProblemsViewController: NSViewController {
         updateBanner()
     }
 
+    /// Runs by itself when the page opens and after every change of study data, so actions do not call it.
     func refresh() {
         updateBanner()
         loadGeneration += 1
-        let gen = loadGeneration
+        let gen = loadGeneration, version = state.studiumDataVersion
         spinner.startAnimation(nil)
 
         let isLevel2 = state.studiumApiState.isLevel2
@@ -172,6 +193,8 @@ final class StudiumProblemsViewController: NSViewController {
 
         group.notify(queue: .main) { [weak self] in
             guard let self = self, gen == self.loadGeneration else { return }
+            // Something has changed since then; the page loads again right away.
+            guard version == self.state.studiumDataVersion else { return }
             self.spinner.stopAnimation(nil)
             if let err = firstError {
                 self.state.showToast(err, isError: true)
@@ -311,134 +334,186 @@ final class StudiumProblemsViewController: NSViewController {
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
-    /// Builds the cards only if they would look different.
+    /// Builds only the cards that look different now. The others stay, and with them the place in the
+    /// list and the keyboard focus.
     private func rebuildList() {
-        let content = ListContent(
-            tab: activeTab,
-            isLevel2: state.studiumApiState.isLevel2,
-            problems: problemItems,
-            pending: pendingEvents,
-            dismissed: dismissedItems,
-            manual: manualItems,
-            suggestions: suggestions,
-            haveSuggestionsFailed: haveSuggestionsFailed,
-            busyDocuments: busyDocumentIDs,
-            busyEvents: busyEventIDs
-        )
-        guard content != shownList else { return }
-        shownList = content
+        let rows = makeRows()
+        if rows != shownRows { show(rows) }
+        for (row, view) in zip(rows, rowViews) { (view as? StudiumProblemCardView)?.isBusy = isBusy(row) }
+    }
 
-        for view in listStack.arrangedSubviews {
-            listStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
+    private func show(_ rows: [Row]) {
+        let plan = KeyedRowPlan(from: shownRows ?? [], to: rows) { $0.key }
+        let formerViews = rowViews
+        var focus: (card: StudiumProblemCardView, position: StudiumProblemCardView.FocusPosition)?
+        rowViews = zip(rows, plan.sources).map { row, source in
+            switch source {
+            case .kept(let index):
+                return formerViews[index]
+            case .built(let replaced):
+                let view = makeView(for: row)
+                if let card = view as? StudiumProblemCardView, let index = replaced,
+                   let former = formerViews[index] as? StudiumProblemCardView {
+                    // Cards find their height while they are laid out; until then the list must not get shorter.
+                    card.startHeight = former.bounds.height
+                    if let position = former.focusPosition { focus = (card, position) }
+                }
+                return view
+            }
         }
+        shownRows = rows
 
+        for index in plan.removed {
+            listStack.removeArrangedSubview(formerViews[index])
+            formerViews[index].removeFromSuperview()
+        }
+        for (index, view) in rowViews.enumerated() {
+            if index >= listStack.arrangedSubviews.count || listStack.arrangedSubviews[index] !== view {
+                let isNew = view.superview == nil
+                listStack.insertArrangedSubview(view, at: index)
+                if isNew { pinWidth(of: view, in: rows[index]) }
+            }
+            listStack.setCustomSpacing(spacing(after: index, in: rows), after: view)
+        }
+        if let focus = focus { focus.card.restoreFocus(at: focus.position) }
+    }
+
+    private func makeRows() -> [Row] {
         let isLevel2 = state.studiumApiState.isLevel2
         if activeTab.requiresLevel2 && !isLevel2 {
-            addEmptyStateCard(title: "Funktion erfordert Studium API Level 2", subtitle: StudiumConstants.outdatedMessage)
-            return
+            return [.empty(title: "Funktion erfordert Studium API Level 2", subtitle: StudiumConstants.outdatedMessage)]
         }
 
+        func rows<Item: Equatable>(_ groups: [StudiumProblemGroup<Item>], _ card: (Item) -> Row) -> [Row] {
+            groups.flatMap { group in
+                [.header(title: group.title, count: group.items.count, isWarning: false)] + group.items.map(card)
+            }
+        }
         let split = StudiumLogic.splitProblemItems(problemItems)
 
         switch activeTab {
         case .problems:
+            var result: [Row] = []
             if !pendingEvents.isEmpty {
-                addSectionHeader("Nachgetragene Termine", count: pendingEvents.count, isWarning: true, explanation: Self.pendingText)
-                pendingEvents.forEach { addCard(pendingEventCard($0)) }
+                result = [
+                    .header(title: "Nachgetragene Termine", count: pendingEvents.count, isWarning: true),
+                    .explanation(Self.pendingText)
+                ] + pendingEvents.map { .pending($0) }
             }
             let groups = StudiumLogic.groupProblemsByModule(split.problems)
             if groups.isEmpty && pendingEvents.isEmpty {
-                addEmptyStateCard(title: "Keine Probleme", subtitle: "Alle Mitschriften sind eindeutig einem Termin zugeordnet.")
+                return [.empty(title: "Keine Probleme", subtitle: "Alle Mitschriften sind eindeutig einem Termin zugeordnet.")]
             }
-            show(groups) { problemCard($0, mode: .problem) }
+            return result + rows(groups) { .problem($0, .problem, offer(for: $0), isLevel2: isLevel2) }
 
         case .hints:
             let groups = StudiumLogic.groupProblemsByModule(split.hints)
             if groups.isEmpty {
-                addEmptyStateCard(title: "Keine Hinweise", subtitle: "Derzeit gibt es keine Datums-, Duplikat- oder Titel-Hinweise.")
-            } else {
-                addExplanation("Hinweise sind keine Fehler, die Zuordnung ist trotzdem gültig.")
+                return [.empty(title: "Keine Hinweise", subtitle: "Derzeit gibt es keine Datums-, Duplikat- oder Titel-Hinweise.")]
             }
-            show(groups) { problemCard($0, mode: .hint) }
+            return [.explanation("Hinweise sind keine Fehler, die Zuordnung ist trotzdem gültig.")]
+                + rows(groups) { .problem($0, .hint, .notNeeded, isLevel2: isLevel2) }
 
         case .dismissed:
             let groups = StudiumLogic.groupProblemsByModule(dismissedItems)
             if groups.isEmpty {
-                addEmptyStateCard(title: "Keine ausgeblendeten Hinweise", subtitle: "Ausgeblendete Hinweise erscheinen hier und können jederzeit wieder eingeblendet werden.")
+                return [.empty(title: "Keine ausgeblendeten Hinweise", subtitle: "Ausgeblendete Hinweise erscheinen hier und können jederzeit wieder eingeblendet werden.")]
             }
-            show(groups) { problemCard($0, mode: .dismissed) }
+            return rows(groups) { .problem($0, .dismissed, .notNeeded, isLevel2: isLevel2) }
 
         case .manual:
             let groups = StudiumLogic.groupManualAssignmentsByModule(manualItems)
             if groups.isEmpty {
-                addEmptyStateCard(title: "Keine manuellen Zuordnungen", subtitle: "Dokumente, die du selbst einem Termin oder „Ohne Termin“ zugeordnet hast, erscheinen hier.")
+                return [.empty(title: "Keine manuellen Zuordnungen", subtitle: "Dokumente, die du selbst einem Termin oder „Ohne Termin“ zugeordnet hast, erscheinen hier.")]
             }
-            show(groups) { manualAssignmentCard($0) }
+            return rows(groups) { .manual($0) }
         }
     }
 
     private static let pendingText = "Diese vergangenen Termine stehen erst jetzt im Kalender, nach schon nummerierten Terminen "
         + "ihrer Veranstaltung. Wähle einmal, welche Nummer sie bekommen."
 
-    private func show<Item: Equatable>(_ groups: [StudiumProblemGroup<Item>], card: (Item) -> NSView) {
-        for group in groups {
-            addSectionHeader(group.title, count: group.items.count)
-            group.items.forEach { addCard(card($0)) }
+    private func offer(for item: StudiumProblemItem) -> Offer {
+        guard StudiumLogic.offersEvents(item.problem) else { return .notNeeded }
+        if let found = suggestions?[item.document.id], !found.isEmpty { return .events(found) }
+        if haveSuggestionsFailed { return .failed }
+        return suggestions == nil ? .loading : .events([])
+    }
+
+    private func isBusy(_ row: Row) -> Bool {
+        switch row {
+        case .pending(let event): return busyEventIDs.contains(event.id)
+        case .problem(let item, _, _, _): return busyDocumentIDs.contains(item.document.id)
+        case .manual(let item): return busyDocumentIDs.contains(item.document.id)
+        case .header, .explanation, .empty: return false
         }
     }
 
-    private func addCard(_ card: NSView) {
-        listStack.addArrangedSubview(card)
-        card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+    private func makeView(for row: Row) -> NSView {
+        switch row {
+        case .header(let title, let count, let isWarning): return sectionHeader(title, count: count, isWarning: isWarning)
+        case .explanation(let text): return explanationLabel(text)
+        case .empty(let title, let subtitle): return StudiumProblemCardView(.init(title: title, meta: subtitle))
+        case .pending(let event): return pendingEventCard(event)
+        case .problem(let item, let mode, let offer, let isLevel2):
+            return problemCard(item, mode: mode, offer: offer, isLevel2: isLevel2)
+        case .manual(let item): return manualAssignmentCard(item)
+        }
     }
 
-    private func addSectionHeader(_ title: String, count: Int, isWarning: Bool = false, explanation: String? = nil) {
-        // More room above a new group than between its cards.
-        if let last = listStack.arrangedSubviews.last { listStack.setCustomSpacing(26, after: last) }
+    private func pinWidth(of view: NSView, in row: Row) {
+        switch row {
+        case .header: break
+        case .explanation: view.widthAnchor.constraint(lessThanOrEqualTo: listStack.widthAnchor).isActive = true
+        case .empty, .pending, .problem, .manual: view.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+        }
+    }
 
+    /// More room above a new group than between its cards.
+    private func spacing(after index: Int, in rows: [Row]) -> CGFloat {
+        let next = index + 1 < rows.count ? rows[index + 1] : nil
+        if case .header? = next { return 26 }
+        switch rows[index] {
+        case .header:
+            if case .explanation? = next { return 4 }
+            return 9
+        case .explanation: return 9
+        case .empty, .pending, .problem, .manual: return NSStackView.useDefaultSpacing
+        }
+    }
+
+    private func sectionHeader(_ title: String, count: Int, isWarning: Bool) -> NSView {
         let label = NSTextField(labelWithString: "")
         label.setSectionTitle(title)
         let row = NSStackView(views: [label, StudiumChipView(text: "\(count)", tone: isWarning ? .warning : .neutral)])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 6
-        listStack.addArrangedSubview(row)
-        guard let explanation = explanation else { return listStack.setCustomSpacing(9, after: row) }
-        listStack.setCustomSpacing(4, after: row)
-        addExplanation(explanation)
+        return row
     }
 
-    private func addExplanation(_ text: String) {
+    private func explanationLabel(_ text: String) -> NSView {
         let label = NSTextField(wrappingLabelWithString: text)
         label.font = RedesignTheme.fontMeta
         label.textColor = RedesignTheme.textSecondary
         label.isSelectable = false
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        listStack.addArrangedSubview(label)
-        label.widthAnchor.constraint(lessThanOrEqualTo: listStack.widthAnchor).isActive = true
-        listStack.setCustomSpacing(9, after: label)
-    }
-
-    private func addEmptyStateCard(title: String, subtitle: String) {
-        addCard(StudiumProblemCardView(.init(title: title, meta: subtitle)))
+        return label
     }
 
     // MARK: - Cards
 
     private func button(
-        _ title: String, _ style: RedesignTheme.ButtonStyle = .neutral, isEnabled: Bool = true, toolTip: String? = nil,
+        _ title: String, _ style: RedesignTheme.ButtonStyle = .neutral, toolTip: String? = nil,
         onClick: @escaping () -> Void
     ) -> PillTextButton {
         let button = PillTextButton(title: title, style: style)
         button.onClick = onClick
-        button.isEnabled = isEnabled
         button.toolTip = toolTip
         return button
     }
 
     private func pendingEventCard(_ event: StudiumEvent) -> StudiumProblemCardView {
-        let isFree = !busyEventIDs.contains(event.id)
         let day = StudiumLogic.formatWeekdayDate(StudiumLogic.eventDate(event))
         let module = event.series?.correspondentName ?? StudiumConstants.noModuleLabel
         return StudiumProblemCardView(.init(
@@ -446,29 +521,30 @@ final class StudiumProblemsViewController: NSViewController {
             meta: "\(day), \(StudiumLogic.formatTimeRange(event)) · \(module)",
             actions: [
                 button(
-                    "Hinten anhängen", isEnabled: isFree,
+                    "Hinten anhängen",
                     toolTip: "Bekommt die nächste freie Nummer; die übrigen Nummern bleiben"
                 ) { [weak self] in self?.resolvePendingEvent(event, action: .append) },
                 button(
-                    "Einsortieren", .primary, isEnabled: isFree,
+                    "Einsortieren", .primary,
                     toolTip: "Bekommt seinen Platz nach Datum; spätere Termine rücken bis zur nächsten freien Nummer weiter"
                 ) { [weak self] in self?.resolvePendingEvent(event, action: .insert) }
             ]
         ))
     }
 
-    private enum CardDisplayMode {
+    private enum CardDisplayMode: Equatable {
         case problem
         case hint
         case dismissed
     }
 
-    private func problemCard(_ item: StudiumProblemItem, mode: CardDisplayMode) -> StudiumProblemCardView {
+    private func problemCard(
+        _ item: StudiumProblemItem, mode: CardDisplayMode, offer: Offer, isLevel2: Bool
+    ) -> StudiumProblemCardView {
         let id = item.document.id
-        let isFree = !busyDocumentIDs.contains(id)
         let hints = mode == .dismissed ? item.dismissedHints ?? [] : item.activeHints
-        let offered = suggestions?[id] ?? []
-        let offersEvents = mode == .problem && StudiumLogic.offersEvents(item.problem)
+        var offered: [StudiumEvent] = []
+        if case .events(let found) = offer { offered = found }
 
         var content = StudiumProblemCardView.Content(
             title: item.document.title,
@@ -479,29 +555,27 @@ final class StudiumProblemsViewController: NSViewController {
             content.messages.append(.init(text: problem.explanation, isProblem: true))
         }
         content.messages += hints.map { .init(text: $0.explanation, isProblem: false) }
-        if offersEvents {
+        if offer != .notNeeded {
             content.suggestions = offered.map { event in
                 let pill = PillTextButton(
                     title: StudiumLogic.suggestionTitle(event, for: item.problem),
                     note: StudiumLogic.suggestionNote(event, documentId: id), style: .neutral
                 )
-                pill.isEnabled = isFree
                 pill.toolTip = "Diesem Termin zuordnen"
                 pill.onClick = { [weak self] in self?.assign(item.document, to: event) }
                 return pill
             }
-            if offered.isEmpty, suggestions != nil, !haveSuggestionsFailed {
+            if offer == .events([]) {
                 content.note = item.problem == .ambiguous
                     ? "Kein passender Termin an diesem Tag."
                     : "Kein passender Termin \(StudiumLogic.dateCandidateWindowDays) Tage vor oder nach dem Datum."
             }
         }
 
-        content.actions.append(button("Dokument öffnen") { [weak self] in self?.onOpenDocumentID(id) })
-        if !hints.isEmpty, state.studiumApiState.isLevel2 {
+        content.openButton = button("Dokument öffnen") { [weak self] in self?.onOpenDocumentID(id) }
+        if !hints.isEmpty, isLevel2 {
             let title = mode == .dismissed ? "Wieder einblenden" : (hints.count == 1 ? "Hinweis ausblenden" : "Hinweise ausblenden")
             let change = PillTextButton(title: title, style: .neutral)
-            change.isEnabled = isFree
             change.onClick = { [weak self, weak change] in
                 self?.changeHints(hints, of: item, isDismissing: mode != .dismissed, from: change)
             }
@@ -509,18 +583,17 @@ final class StudiumProblemsViewController: NSViewController {
         }
         if mode != .dismissed, item.activeHints.contains(.titleNumber), item.event != nil {
             content.actions.append(button(
-                "Titel anpassen", isEnabled: isFree, toolTip: "Nummer im Titel an den Termin anpassen"
+                "Titel anpassen", toolTip: "Nummer im Titel an den Termin anpassen"
             ) { [weak self] in self?.renameDocument(id: id) })
         }
         if mode == .problem, item.problem != nil {
             content.actions.append(button(
-                "Ohne Termin lassen", isEnabled: isFree, toolTip: "Das Dokument bleibt ohne Termin, das Problem verschwindet"
+                "Ohne Termin lassen", toolTip: "Das Dokument bleibt ohne Termin, das Problem verschwindet"
             ) { [weak self] in self?.assign(item.document, to: nil) })
         }
         // Blue only if there is nothing else to click; while the events are loading that is not known.
-        let isLoadingEvents = offersEvents && suggestions == nil && !haveSuggestionsFailed
-        let isMainAction = mode != .dismissed && offered.isEmpty && !isLoadingEvents
-        content.actions.append(button("Termin wählen …", isMainAction ? .primary : .neutral, isEnabled: isFree) { [weak self] in
+        let isMainAction = mode != .dismissed && offered.isEmpty && offer != .loading
+        content.actions.append(button("Termin wählen …", isMainAction ? .primary : .neutral) { [weak self] in
             self?.chooseEvent(for: item.document, current: item.event)
         })
         return StudiumProblemCardView(content)
@@ -528,7 +601,6 @@ final class StudiumProblemsViewController: NSViewController {
 
     private func manualAssignmentCard(_ item: StudiumManualAssignment) -> StudiumProblemCardView {
         let id = item.document.id
-        let isFree = !busyDocumentIDs.contains(id)
         let manual = item.event.map { StudiumLogic.eventLongLabel($0) } ?? "Ohne Termin"
         var content = StudiumProblemCardView.Content(
             title: item.document.title,
@@ -540,12 +612,12 @@ final class StudiumProblemsViewController: NSViewController {
             ]
         )
         if item.same { content.titleChip = StudiumChipView(text: "Identisch", tone: .success, icon: .check) }
+        content.openButton = button("Dokument öffnen") { [weak self] in self?.onOpenDocumentID(id) }
         content.actions = [
-            button("Dokument öffnen") { [weak self] in self?.onOpenDocumentID(id) },
-            button("Termin wählen …", isEnabled: isFree) { [weak self] in
+            button("Termin wählen …") { [weak self] in
                 self?.chooseEvent(for: item.document, current: item.event)
             },
-            button("Zurück auf Automatisch", .primary, isEnabled: isFree) { [weak self] in
+            button("Zurück auf Automatisch", .primary) { [weak self] in
                 self?.resetManualAssignment(documentId: id)
             }
         ]
@@ -582,12 +654,7 @@ final class StudiumProblemsViewController: NSViewController {
 
     private func updateBanner() {
         serverBanner.update(apiState: state.studiumApiState) { [weak self] in
-            guard let self = self else { return }
-            self.state.studiumClient.loadApiState(force: true) { _ in
-                DispatchQueue.main.async {
-                    self.refresh()
-                }
-            }
+            self?.state.reloadStudiumApiState { self?.refresh() }
         }
     }
 
@@ -599,9 +666,7 @@ final class StudiumProblemsViewController: NSViewController {
             documentCreated: document.created,
             correspondentId: current?.series?.correspondent ?? correspondentID(named: document.correspondentName),
             currentEventId: current?.id
-        ) { [weak self] _ in
-            self?.refresh()
-        }
+        ) { _ in }
         sheet.presentSheet(from: view.window)
     }
 
@@ -617,7 +682,6 @@ final class StudiumProblemsViewController: NSViewController {
                 self.state.showToast(
                     event.map { "Zugeordnet: \(StudiumLogic.eventTitle($0))" } ?? "Das Dokument bleibt ohne Termin."
                 )
-                self.refresh()
             case .failure(let err):
                 self.state.showToast(err.userMessage, isError: true)
                 self.rebuildList()
@@ -669,7 +733,6 @@ final class StudiumProblemsViewController: NSViewController {
             switch result {
             case .success:
                 self.state.showToast("Dokumenttitel angepasst.")
-                self.refresh()
             case .failure(let err):
                 self.state.showToast(err.userMessage, isError: true)
                 self.rebuildList()
@@ -692,7 +755,6 @@ final class StudiumProblemsViewController: NSViewController {
             switch result {
             case .success:
                 self.state.showToast("Hinweis ausgeblendet.")
-                self.refresh()
             case .failure(let err):
                 self.state.showToast(err.userMessage, isError: true)
                 self.rebuildList()
@@ -712,7 +774,6 @@ final class StudiumProblemsViewController: NSViewController {
             switch result {
             case .success:
                 self.state.showToast("Hinweis wieder eingeblendet.")
-                self.refresh()
             case .failure(let err):
                 self.state.showToast(err.userMessage, isError: true)
                 self.rebuildList()
@@ -730,7 +791,6 @@ final class StudiumProblemsViewController: NSViewController {
             switch result {
             case .success:
                 self.state.showToast("Zuordnung auf Automatisch zurückgesetzt.")
-                self.refresh()
             case .failure(let err):
                 self.state.showToast(err.userMessage, isError: true)
                 self.rebuildList()
@@ -748,7 +808,6 @@ final class StudiumProblemsViewController: NSViewController {
             switch result {
             case .success:
                 self.state.showToast("Terminnummer aktualisiert.")
-                self.refresh()
             case .failure(let err):
                 self.state.showToast(err.userMessage, isError: true)
                 self.rebuildList()
