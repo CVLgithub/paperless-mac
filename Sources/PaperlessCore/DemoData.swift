@@ -1047,8 +1047,11 @@ public final class DemoStore {
     private var nextTaskId: Int
     private var nextShareLinkId: Int
 
-    public init(referenceDate: Date = Date()) {
-        let seed = DemoDataset.make(referenceDate: referenceDate)
+    public convenience init(referenceDate: Date = Date()) {
+        self.init(seed: DemoDataset.make(referenceDate: referenceDate))
+    }
+
+    public init(seed: DemoDataset) {
         self._tags = seed.tags
         self._correspondents = seed.correspondents
         self._documentTypes = seed.documentTypes
@@ -1111,7 +1114,7 @@ public final class DemoStore {
             ]
         )
 
-        self.nextDocumentId = 2100
+        self.nextDocumentId = max(2100, (seed.documents.map { $0.id }.max() ?? 0) + 1)
         self.nextNoteId = 100
         self.nextVersionId = 3000
         self.nextHistoryId = 9500

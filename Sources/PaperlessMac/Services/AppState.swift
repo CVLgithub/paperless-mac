@@ -476,14 +476,14 @@ final class AppState {
         loadInitialServerData()
     }
 
-    func activateDemoMode() {
+    func activateDemoMode(dataset: DemoDataset? = nil) {
         activeListTask?.cancel()
         studiumClient.resetApiState()
         clearLoadedData()
         isDemoMode = true
         session = nil
         DragFileManager.shared.setCacheNamespace("demo")
-        demoStore = DemoStore()
+        demoStore = dataset.map { DemoStore(seed: $0) } ?? DemoStore()
         studiumDemoStore = StudiumDemoStore()
         displayUsername = "Demo-Ansicht"
         syncFromDemoStore()

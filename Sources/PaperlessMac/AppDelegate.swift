@@ -4,12 +4,20 @@ import PaperlessCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let state = AppState()
     private var mainWindowController: MainWindowController?
+    private var benchmarkRunner: BenchmarkRunner?
     private var glassMenuItem: NSMenuItem?
     private var gridMenuItem: NSMenuItem?
     private var listMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
+
+        // Headless CI performance mode: `PaperlessMac --benchmark /path/to/result.json`
+        if let resultPath = argumentValue(after: "--benchmark") {
+            benchmarkRunner = BenchmarkRunner(outputURL: URL(fileURLWithPath: resultPath))
+            benchmarkRunner?.start()
+            return
+        }
 
         let controller = MainWindowController(state: state)
         mainWindowController = controller
@@ -55,8 +63,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func screenshotOutputArgument() -> String? {
+        return argumentValue(after: "--render-demo-screenshots")
+    }
+
+    private func argumentValue(after flag: String) -> String? {
         let args = CommandLine.arguments
-        guard let idx = args.firstIndex(of: "--render-demo-screenshots"),
+        guard let idx = args.firstIndex(of: flag),
               idx + 1 < args.count else {
             return nil
         }

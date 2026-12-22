@@ -1,0 +1,54 @@
+name: UI Benchmark
+
+# Push to `bench/**` to measure. Every branch except `bench/baseline` is compared with
+# `bench/baseline` on the same runner, in alternating rounds.
+on:
+  push:
+    branches:
+      - 'bench/**'
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: head
+      - uses: actions/checkout@v4
+        if: github.ref_name != 'bench/baseline'
+        with:
+          path: base
+          ref: bench/baseline
+      - name: Build release binaries
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          for dir in base head; do
+            [[ -d "$dir" ]] || continue
+            (cd "$dir" && swift build -c release --product PaperlessMac)
+          done
+      - name: Measure (fictional data only)
+        run: |
+          mkdir -p results/base results/head
+          for round in 1 2 3 4 5; do
+            for dir in base head; do
+              [[ -d "$dir" ]] || continue
+              "$dir/.build/release/PaperlessMac" --benchmark "$PWD/results/$dir/round-$round.json"
+            done
+          done
+          if [[ -d base ]]; then
+            python3 head/scripts/benchmark_report.py results/base results/head | tee results/report.md
+          else
+            python3 head/scripts/benchmark_report.py results/head | tee results/report.md
+          fi
+          cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results
+          path: results
+          retention-days: 30
