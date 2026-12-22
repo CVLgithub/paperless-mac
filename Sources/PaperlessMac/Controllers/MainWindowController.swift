@@ -1052,12 +1052,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         func click(_ view: NSView) {
             let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
             guard let down = mouseEvent(.leftMouseDown, at: point), let up = mouseEvent(.leftMouseUp, at: point) else { return }
-            NSApp.postEvent(up, atStart: false)
+            // Buttons wait for the second event themselves.
+            if view is NSButton { NSApp.postEvent(up, atStart: false) }
             window.sendEvent(down)
-            // Buttons take the second event themselves; for all others it is still waiting.
-            if let waiting = window.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) {
-                window.sendEvent(waiting)
-            }
+            if !(view is NSButton) { window.sendEvent(up) }
         }
         func pill(_ kind: DashboardFigure.Kind) -> DashboardFigureButton? {
             dashboardVC.figures.shownButtons.first { $0.kind == kind }
@@ -1161,7 +1159,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             {
                 let card = self.dashboardVC.sections.first?.shownCards.first
                 if let view = card?.view { click(view) }
-                check("a click opens the document", card != nil && self.state.openDocument?.id == card?.shownDocumentID)
+                check("a click opens the document", card != nil && self.state.openDocument?.id == card?.shownDocumentID, "\(self.state.openDocument?.id ?? 0)")
                 self.state.closeDocumentDetail()
                 self.state.selectDestination(.allDocuments)
             }

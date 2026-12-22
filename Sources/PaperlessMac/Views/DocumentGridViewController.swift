@@ -1182,6 +1182,9 @@ private final class CardRootView: NSView {
         if onClick != nil { addCursorRect(bounds, cursor: .pointingHand) }
     }
 
+    /// Like every other button, also while another app is in front.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { onClick != nil }
+
     override func mouseUp(with event: NSEvent) {
         guard let onClick = onClick else { return super.mouseUp(with: event) }
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }
