@@ -23,37 +23,39 @@ Ohne sichtbare Designänderung sind nach dieser Analyse bei den häufigsten Akti
 
 Ziele gelten auf demselben CI-Rechner.
 
-„Vorher“ und „Nachher“ stammen aus demselben Vergleichslauf (51086474279, Commit `6e1f94c`). Beide Versionen liefen abwechselnd auf demselben Rechner. Die Ausgangswerte weichen deshalb leicht von der ersten Messung ab, aus der die Ziele abgeleitet sind.
+„Vorher“ und „Nachher“ stammen aus demselben Vergleichslauf (51090585287, Commit `60c7edf`). Beide Versionen liefen abwechselnd auf demselben Rechner. Die Ausgangswerte weichen deshalb leicht von der ersten Messung ab, aus der die Ziele abgeleitet sind.
 
 | Aktion | Vorher (ms) | Nachher (ms) | Ziel (ms) | Erreicht |
 |---|---:|---:|---:|---|
-| Statuswechsel ohne Änderung, Raster | 116,8 | 0,5 | ≤ 3 | ja |
-| Statuswechsel ohne Änderung, Liste | 110,3 | 0,1 | ≤ 3 | ja |
-| Statuswechsel ohne Änderung, Detail | 22,8 | 0,2 | ≤ 3 | ja |
-| Dokument auswählen, Raster | 112,2 | 0,4 | ≤ 10 | ja |
-| Dokument auswählen, Liste | 118,2 | 0,3 | ≤ 10 | ja |
-| Raster ↔ Liste | 117,9 | 1,3 | ≤ 40 | ja |
-| Dashboard ↔ Dokumente | 191,1 | 11,7 | ≤ 60 | ja |
-| Studium-Kalender ↔ Dokumente | 204,5 | 5,1 | ≤ 80 | ja |
-| Suchergebnis anzeigen | 203,8 | 36,6 | ≤ 60 | ja |
-| Sidebar ein-/ausklappen | 135,3 | 12,7 | ≤ 40 | ja |
-| Dokument öffnen | 93,8 | 33,3 | ≤ 45 | ja |
-| Fenstergröße ändern, Raster | 20,0 | 16,4 | ≤ 14 | **nein**, siehe unten |
-| Fenstergröße ändern, Detail | 20,4 | 12,3 | ≤ 14 | ja |
-| Scrollen Raster, p95 je Bild | 13,2 | 6,5 | ≤ 8 | ja |
-| Scrollen Liste, p95 je Bild | 9,3 | 7,4 | ≤ 8 | ja |
-| Start: Fenster mit 400 Dokumenten | 611 | 133 | ≤ 250 | ja |
+| Statuswechsel ohne Änderung, Raster | 120,8 | 0,4 | ≤ 3 | ja |
+| Statuswechsel ohne Änderung, Liste | 119,3 | 0,2 | ≤ 3 | ja |
+| Statuswechsel ohne Änderung, Detail | 22,1 | 0,1 | ≤ 3 | ja |
+| Dokument auswählen, Raster | 120,4 | 0,5 | ≤ 10 | ja |
+| Dokument auswählen, Liste | 117,6 | 0,4 | ≤ 10 | ja |
+| Raster ↔ Liste | 128,3 | 1,6 | ≤ 40 | ja |
+| Dashboard ↔ Dokumente | 200,9 | 13,3 | ≤ 60 | ja |
+| Studium-Kalender ↔ Dokumente | 194,3 | 4,3 | ≤ 80 | ja |
+| Suchergebnis anzeigen | 201,6 | 38,4 | ≤ 60 | ja |
+| Sidebar ein-/ausklappen | 134,6 | 13,0 | ≤ 40 | ja |
+| Dokument öffnen | 89,3 | 28,7 | ≤ 45 | ja |
+| Fenstergröße ändern, Raster | 22,1 | 16,3 | ≤ 14 | **nein**, siehe unten |
+| Fenstergröße ändern, Detail | 20,2 | 11,8 | ≤ 14 | ja |
+| Scrollen Raster, p95 je Bild | 15,5 | 5,9 | ≤ 8 | ja |
+| Scrollen Liste, p95 je Bild | 9,1 | 5,4 | ≤ 8 | ja |
+| Start: Fenster mit 400 Dokumenten | 609 | 145 | ≤ 250 | ja |
 
 | Kennzahl | Vorher | Nachher | Ziel | Erreicht |
 |---|---:|---:|---:|---|
 | Views nach dem Start | 2174 | 444 | ≤ 1000 | ja |
-| Speicherbedarf nach dem Durchlauf | 322 MB | 206 MB | ≤ 220 MB | ja |
+| Speicherbedarf nach dem Durchlauf | 315 MB | 231 MB | ≤ 220 MB | **nicht sicher**, siehe Streuung |
 | Fokus im Inspector übersteht ein Update | nein | ja | ja | ja |
 | Tastaturauswahl im Raster übersteht ein Update | nein | ja | ja | ja |
 
 **Fenstergröße ändern, Raster:** Die Rechenzeit fiel in den Vergleichsläufen von rund 19 auf 5–6 ms. Der Rest ist Warten auf den nächsten Bildtakt (16,7 ms bei 60 Hz). Ein Stack-Profil zeigt die Stelle: Ändert sich die Kartenbreite, ändert sich bei gekürzten Titeln der sichtbare Text. `NSTextLayer` zeichnet ihn neu und wartet in `CABackingStoreSynchronize`, bis der Fensterserver den alten Puffer freigibt. In den Messdaten sind alle Titel gekürzt. Titel, die in die Karte passen, werden nicht mehr neu gezeichnet. Umgehen ließe sich das Warten nur mit selbst gerenderten Textbildern; das würde die Textdarstellung ändern, ohne dass mehr Bilder auf dem Schirm ankämen.
 
-**Streuung:** Die CI-Rechner sind unterschiedlich schnell. Über die Läufe lag das Raster-Scrollen (p95) zwischen 4,5 und 8,7 ms, das Listen-Scrollen zwischen 4,0 und 7,8 ms, der Speicherbedarf zwischen 188 und 263 MB. Der höchste Speicherwert entstand vor der letzten Änderung am Vorschau-Cache; einzelne Runden liegen auch danach noch bei bis zu 245 MB.
+**Anteil der Demo-Daten:** Ein Teil des Gewinns bei Suche, Dashboard und Start stammt aus schnelleren Demo-Daten und fällt mit einem echten Server nicht an. `DemoData.swift` durchsucht Texte jetzt byteweise, liest Sortierwerte nur einmal je Dokument und merkt sich die Statistik. Diese Arbeit erledigt sonst der Server. `DemoPDFGenerator.swift` behält nur noch 24 erzeugte PDFs, das senkt einen Teil des gemessenen Speicherbedarfs. Wie groß diese Anteile sind, wurde nicht einzeln gemessen. Statuswechsel, Auswahl, Scrollen, Sidebar und Fenstergröße hängen nicht davon ab.
+
+**Streuung:** Die CI-Rechner sind unterschiedlich schnell. Über die Läufe lag das Raster-Scrollen (p95) zwischen 4,5 und 8,7 ms, das Listen-Scrollen zwischen 4,0 und 7,8 ms, der Speicherbedarf zwischen 188 und 263 MB. Der höchste Speicherwert entstand vor der letzten Änderung am Vorschau-Cache. Seitdem pendeln die einzelnen Runden zwischen 188 und 249 MB (Lauf 51086474279: 193–245, Median 206; Lauf 51090585287: 188–249, Median 231). Der Bereich ist in beiden Läufen gleich, das Ziel von 220 MB wird aber nicht in jeder Runde erreicht.
 
 ## 4. Befunde: Performance der Oberfläche
 
@@ -130,7 +132,16 @@ B1 (Vorschaubilder im WebP-Format auf Catalina nicht darstellbar) ist auf dem ge
 
 ## 9. Stand der Umsetzung
 
-Branch `feat/performance-catalina`, Code-Stand `6e1f94c`. CI-Lauf 51086464865 grün (88 Tests), Benchmark-Lauf 51086474279.
+Branch `feat/performance-catalina`, Code-Stand `60c7edf`. CI-Lauf 51090575978 grün (94 Tests), Benchmark-Lauf 51090585287. Bei Suche, Dashboard und Start enthält der Gewinn einen Anteil aus den Demo-Daten (siehe Abschnitt 3).
+
+**Nachprüfung, Runde 1**
+
+| Nr. | Befund | Umsetzung | Status |
+|---|---|---|---|
+| 1 | Der PDF-Cache konnte Dateien löschen, die gerade geladen, angezeigt oder kopiert wurden | Jeder Treffer frischt das Nutzungsdatum auf. Dateien, die laden, im Viewer offen sind oder in den letzten 10 Minuten benutzt wurden, bleiben auch über dem Limit. Export, Ziehen und „Im Finder“ laden eine fehlende Datei neu | umgesetzt, Cache-Regeln mit Tests; das Neuladen im Viewer ist nur im Code geprüft |
+| 2 | Leere Ordner blieben im DragCache liegen | Der Cache entfernt ganze Dokument-Ordner und räumt leere mit auf. Ordner mit laufendem Download bleiben | umgesetzt, mit Test |
+| 3 | Breite klassische Scrollbalken bei angeschlossener Maus | `OverlayScrollView` in eigener Datei, überall statt `NSScrollView`. Der Beobachter nur für die klassischen Balken ist entfernt | umgesetzt |
+| 4 | Studium-Seiten leerten sich bei Ladefehlern | Was nicht lädt, behält den letzten Stand. Bei Anmeldung, Abmeldung und Demowechsel leeren sich alle vier Studium-Seiten sofort, auch verdeckte | umgesetzt, nur im Code geprüft |
 
 **Neue Prüfungen in der CI**
 
@@ -140,11 +151,11 @@ Branch `feat/performance-catalina`, Code-Stand `6e1f94c`. CI-Lauf 51086464865 gr
 
 **Screenshots**
 
-Verglichen wurden alle 16 Demo-Bilder mit Lauf 51065995856 (`feat/thumbs-settings-sidebar`, `6082f27`).
+Verglichen wurden alle 16 Demo-Bilder mit Lauf 51065995856 (`feat/thumbs-settings-sidebar`, `6082f27`), die neuen stammen aus Lauf 51090575978.
 
 - Sidebar: Der Inhalt sitzt in der CI 10 px tiefer, sonst ist er pixelgleich. Ab macOS 11 gibt das System Tabellen einen eigenen Rand; der Zweig, der ihn aufhob, war der tote Code aus B16. Unter Catalina gibt es diesen Rand nicht.
-- Alles außerhalb der Sidebar: 9 Bilder pixelgleich, 6 mit höchstens 195 abweichenden Pixeln an den runden Ecken der Vorschaubilder.
-- Bild 08b2: Der eingeblendete Scrollbalken der Einstellungen ist beim Fotografieren schon wieder ausgeblendet. Der Code dafür ist unverändert.
+- Alles außerhalb der Sidebar: 7 Bilder sind gleich, eines davon mit 12 abweichenden Pixeln an runden Ecken.
+- Die übrigen 9 Bilder (Dashboard, Raster, Liste, Detail, Kalender) zeigen statt des breiten klassischen Balkens den schmalen, der sich in Ruhe ausblendet. Der Inhalt nutzt den frei gewordenen Platz, Karten und Zeilen sind deshalb etwas breiter. Die Spaltenzahl im Raster ist gleich. Der Scrollbalken im PDF-Bereich gehört der `PDFView` des Systems und blieb unverändert.
 
 **Nicht geprüft**
 
