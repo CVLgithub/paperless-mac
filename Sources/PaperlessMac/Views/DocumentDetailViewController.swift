@@ -445,7 +445,7 @@ final class DocumentDetailViewController: NSViewController,
     }
 
     func saveCurrentDocument() {
-        saveChanges(openNextAfter: false)
+        saveCurrentDocument(openNextAfter: false)
     }
 
     @objc private func documentFileDidChange(_ notification: Notification) {

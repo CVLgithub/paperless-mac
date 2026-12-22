@@ -511,8 +511,8 @@ final class PreviewWindowController: NSWindowController,
     }
 
     /// Widerrufen and Wiederholen the way the menu calls them.
-    func undoForDemo() { window?.tryToPerform(Selector(("undo:")), with: nil) }
-    func redoForDemo() { window?.tryToPerform(Selector(("redo:")), with: nil) }
+    func undoForDemo() { window?.tryToPerform(#selector(PreviewWindow.undo(_:)), with: nil) }
+    func redoForDemo() { window?.tryToPerform(#selector(PreviewWindow.redo(_:)), with: nil) }
 
     func saveVersionForDemo(completion: @escaping (Bool) -> Void) {
         saveAsNewVersion(completion: completion)
