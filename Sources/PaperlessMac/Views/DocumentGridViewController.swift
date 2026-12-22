@@ -325,7 +325,7 @@ final class DocumentGridViewController: NSViewController,
         didEndDisplaying item: NSCollectionViewItem,
         forRepresentedObjectAt indexPath: IndexPath
     ) {
-        (item as? DocumentCardItem)?.stopLoading()
+        (item as? DocumentCardItem)?.releaseThumbnail()
     }
 
     func collectionView(
@@ -598,11 +598,12 @@ final class DocumentCardItem: NSCollectionViewItem {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        stopLoading()
+        thumbnail.cancel()
     }
 
-    func stopLoading() {
-        thumbnail.cancel()
+    /// Out of sight: cards wait in a pool and would keep their pictures in graphics memory.
+    func releaseThumbnail() {
+        thumbnail.release()
     }
 
     /// Cheap if the card already shows the document like this.

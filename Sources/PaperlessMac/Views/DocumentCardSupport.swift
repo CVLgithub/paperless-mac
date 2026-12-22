@@ -74,6 +74,13 @@ final class DocumentThumbnailLoader {
         isLoading = false
     }
 
+    /// Also lets go of the picture. The memory cache still has it, unless it is long out of sight.
+    func release() {
+        cancel()
+        key = nil
+        if hasImage { setImage(nil) }
+    }
+
     private func setImage(_ image: NSImage?) {
         hasImage = image != nil
         show(image)

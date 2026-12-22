@@ -69,7 +69,9 @@ final class ThumbnailCache {
 
     init() {
         memoryCache.countLimit = 200
-        memoryCache.totalCostLimit = 48 * 1024 * 1024
+        // A shown picture exists three times: the bitmap, the copy of Core Animation and the
+        // texture in graphics memory. The limit is for the bitmap alone.
+        memoryCache.totalCostLimit = 30 * 1024 * 1024
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
