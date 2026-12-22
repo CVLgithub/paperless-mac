@@ -65,30 +65,21 @@ final class BulkActionBarView: NSView {
         glassSurface.isGlassEnabled = state.isGlassEnabled
 
         let count = state.selectedDocumentIDs.count
-        countLabel.stringValue = "\(count) ausgewählt"
-
-        selectAllButton.attributedTitle = NSAttributedString(
-            string: "Alle auswählen",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
-                .foregroundColor: RedesignTheme.accent
-            ]
-        )
-        selectAllButton.isEnabled = !isBusy && !state.documents.isEmpty
+        countLabel.setText("\(count) ausgewählt")
 
         let hasSelection = count > 0 && !isBusy
-        let canMerge = count >= 2 && !isBusy
+        for button in [
+            tagsButton, correspondentButton, documentTypeButton, storagePathButton, moreButton, trashButton
+        ] {
+            setEnabled(button, hasSelection)
+        }
+        setEnabled(mergeButton, count >= 2 && !isBusy)
+        setEnabled(closeButton, !isBusy)
+        setEnabled(selectAllButton, !isBusy && !state.documents.isEmpty)
+    }
 
-        tagsButton.isEnabled = hasSelection
-        correspondentButton.isEnabled = hasSelection
-        documentTypeButton.isEnabled = hasSelection
-        storagePathButton.isEnabled = hasSelection
-        mergeButton.isEnabled = canMerge
-        moreButton.isEnabled = hasSelection
-        trashButton.isEnabled = hasSelection
-        closeButton.isEnabled = !isBusy
-
-        applyColors()
+    private func setEnabled(_ button: NSButton, _ isEnabled: Bool) {
+        if button.isEnabled != isEnabled { button.isEnabled = isEnabled }
     }
 
     // MARK: - Setup & Appearance
@@ -123,6 +114,13 @@ final class BulkActionBarView: NSView {
         summaryStack.addArrangedSubview(countLabel)
 
         selectAllButton.isBordered = false
+        selectAllButton.attributedTitle = NSAttributedString(
+            string: "Alle auswählen",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+                .foregroundColor: RedesignTheme.accent
+            ]
+        )
         selectAllButton.target = self
         selectAllButton.action = #selector(selectAllClicked)
         summaryStack.addArrangedSubview(selectAllButton)
@@ -850,7 +848,7 @@ private final class BulkActionButton: NSButton {
 
         case .danger:
             let bg = activeHover
-                ? RedesignTheme.danger.withAlphaComponent(0.18)
+                ? RedesignTheme.danger.faded(0.18)
                 : RedesignTheme.dangerSoft
             layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)

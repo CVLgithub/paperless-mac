@@ -13,9 +13,16 @@ final class PDFPageEditorSheetController: NSWindowController,
     private let sourceDocument: PaperlessDocument
     private let state: AppState
     private let onSaved: () -> Void
-    private let workingPDF: PDFDocument
+    private let worker: PDFPageWorker
+    private var arrangement: PageArrangement
 
-    private var thumbnailCache: [String: NSImage] = [:]
+    private static let thumbnailSize = NSSize(width: 240, height: 320)
+    private let thumbnailCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 150
+        return cache
+    }()
+    private var runningThumbnails: [PageArrangement.Page: Operation] = [:]
     private var isSaving: Bool = false
 
     private let headerTitleLabel = NSTextField(labelWithString: "PDF-Seiten bearbeiten")
@@ -51,18 +58,11 @@ final class PDFPageEditorSheetController: NSWindowController,
         self.state = state
         self.onSaved = onSaved
 
-        // Create an isolated working copy so cancelling never mutates the viewer's PDFDocument.
-        if let rawData = pdfDocument.dataRepresentation(), let copy = PDFDocument(data: rawData) {
-            self.workingPDF = copy
-        } else {
-            let fallback = PDFDocument()
-            for idx in 0..<pdfDocument.pageCount {
-                if let page = pdfDocument.page(at: idx), let copied = page.copy() as? PDFPage {
-                    fallback.insert(copied, at: fallback.pageCount)
-                }
-            }
-            self.workingPDF = fallback
-        }
+        // An isolated working copy, so cancelling never mutates the viewer's PDFDocument.
+        worker = PDFPageWorker(copying: pdfDocument)
+        arrangement = PageArrangement(rotations: (0..<pdfDocument.pageCount).map {
+            pdfDocument.page(at: $0)?.rotation ?? 0
+        })
 
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 760, height: 580),
@@ -277,7 +277,7 @@ final class PDFPageEditorSheetController: NSWindowController,
         applyColors()
         collectionView.reloadData()
 
-        if workingPDF.pageCount > 0 {
+        if arrangement.pages.count > 0 {
             let first = Set([IndexPath(item: 0, section: 0)])
             collectionView.selectItems(at: first, scrollPosition: [])
         }
@@ -299,18 +299,18 @@ final class PDFPageEditorSheetController: NSWindowController,
     private var selectedPageIndices: [Int] {
         collectionView.selectionIndexPaths
             .map { $0.item }
-            .filter { $0 >= 0 && $0 < workingPDF.pageCount }
+            .filter { $0 >= 0 && $0 < arrangement.pages.count }
             .sorted()
     }
 
     private func updateToolbarAndHeader() {
-        let count = workingPDF.pageCount
+        let count = arrangement.pages.count
         let selected = selectedPageIndices
         let hasSelection = !selected.isEmpty
 
         let pageWord = count == 1 ? "1 Seite" : "\(count) Seiten"
         let selWord = selected.isEmpty ? "Keine ausgewählt" : "\(selected.count) ausgewählt"
-        headerSubtitleLabel.stringValue = "\(sourceDocument.displayTitle) · \(pageWord) · \(selWord)"
+        headerSubtitleLabel.setText("\(sourceDocument.displayTitle) · \(pageWord) · \(selWord)")
 
         rotateLeftButton.isEnabled = !isSaving && hasSelection
         rotateRightButton.isEnabled = !isSaving && hasSelection
@@ -328,19 +328,27 @@ final class PDFPageEditorSheetController: NSWindowController,
         }
     }
 
-    private func thumbnailImage(for page: PDFPage) -> NSImage {
-        let key = "\(ObjectIdentifier(page))_\(page.rotation)"
-        if let cached = thumbnailCache[key] {
-            return cached
+    /// Shows the preview at once if it is known; otherwise the cell gets it later.
+    private func fill(_ cell: PDFPageThumbnailItem, at index: Int) {
+        let page = arrangement.pages[index]
+        let key = "\(page.id)|\(page.rotation)" as NSString
+        let thumbnail = thumbnailCache.object(forKey: key)
+        cell.configure(page: page, pageNumber: index + 1, thumbnail: thumbnail)
+        guard thumbnail == nil, runningThumbnails[page] == nil else { return }
+        runningThumbnails[page] = worker.renderThumbnail(of: page, size: Self.thumbnailSize) { [weak self] image in
+            guard let self = self else { return }
+            self.runningThumbnails[page] = nil
+            guard let image = image else { return }
+            self.thumbnailCache.setObject(image, forKey: key)
+            for case let cell as PDFPageThumbnailItem in self.collectionView.visibleItems() where cell.page == page {
+                cell.show(image)
+            }
         }
-        let img = page.thumbnail(of: NSSize(width: 240, height: 320), for: .mediaBox)
-        thumbnailCache[key] = img
-        return img
     }
 
     private func reloadPreservingSelection(_ newIndices: [Int]) {
         collectionView.reloadData()
-        let valid = newIndices.filter { $0 >= 0 && $0 < workingPDF.pageCount }
+        let valid = newIndices.filter { $0 >= 0 && $0 < arrangement.pages.count }
         let indexPaths = Set(valid.map { IndexPath(item: $0, section: 0) })
         if !indexPaths.isEmpty {
             collectionView.selectItems(at: indexPaths, scrollPosition: [])
@@ -361,56 +369,29 @@ final class PDFPageEditorSheetController: NSWindowController,
     private func rotateSelectedPages(by delta: Int) {
         let indices = selectedPageIndices
         guard !indices.isEmpty else { return }
-        for idx in indices {
-            if let page = workingPDF.page(at: idx) {
-                page.rotation = ((page.rotation + delta) % 360 + 360) % 360
-            }
+        arrangement.rotate(indices, by: delta)
+        for index in indices {
+            if let cell = collectionView.item(at: index) as? PDFPageThumbnailItem { fill(cell, at: index) }
         }
-        reloadPreservingSelection(indices)
+        updateToolbarAndHeader()
     }
 
     @objc private func moveLeftClicked() {
-        let indices = selectedPageIndices
-        guard let first = indices.first, first > 0 else { return }
-
-        var newSelection: [Int] = []
-        for idx in indices {
-            guard let page = workingPDF.page(at: idx) else { continue }
-            workingPDF.removePage(at: idx)
-            workingPDF.insert(page, at: idx - 1)
-            newSelection.append(idx - 1)
-        }
-        reloadPreservingSelection(newSelection)
+        reloadPreservingSelection(arrangement.moveLeft(selectedPageIndices))
     }
 
     @objc private func moveRightClicked() {
-        let indices = selectedPageIndices
-        guard let last = indices.last, last < workingPDF.pageCount - 1 else { return }
-
-        var newSelection: [Int] = []
-        for idx in indices.reversed() {
-            guard let page = workingPDF.page(at: idx) else { continue }
-            workingPDF.removePage(at: idx)
-            workingPDF.insert(page, at: idx + 1)
-            newSelection.append(idx + 1)
-        }
-        reloadPreservingSelection(newSelection.sorted())
+        reloadPreservingSelection(arrangement.moveRight(selectedPageIndices))
     }
 
     @objc private func deleteSelectedPagesClicked() {
         let indices = selectedPageIndices
         guard !indices.isEmpty else { return }
-        guard workingPDF.pageCount - indices.count >= 1 else {
+        guard let nextIndex = arrangement.delete(indices) else {
             NSSound.beep()
-            statusLabel.stringValue = "Mindestens eine Seite muss erhalten bleiben."
-            statusLabel.textColor = RedesignTheme.danger
+            showError("Mindestens eine Seite muss erhalten bleiben.")
             return
         }
-
-        for idx in indices.reversed() {
-            workingPDF.removePage(at: idx)
-        }
-        let nextIndex = min(indices.first ?? 0, max(0, workingPDF.pageCount - 1))
         statusLabel.stringValue = ""
         reloadPreservingSelection([nextIndex])
     }
@@ -422,14 +403,10 @@ final class PDFPageEditorSheetController: NSWindowController,
     }
 
     @objc private func saveAsNewVersionClicked() {
-        guard !isSaving else { return }
-        guard let data = workingPDF.dataRepresentation(), !data.isEmpty else {
-            statusLabel.stringValue = "PDF-Daten konnten nicht erzeugt werden."
-            statusLabel.textColor = RedesignTheme.danger
-            return
-        }
+        makePDF(message: "Neue Version wird gespeichert …") { [weak self] in self?.uploadNewVersion($0) }
+    }
 
-        setSaving(true, message: "Neue Version wird gespeichert …")
+    private func uploadNewVersion(_ data: Data) {
         let trimmedLabel = versionLabelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let labelToSend: String? = trimmedLabel.isEmpty ? "Seiten bearbeitet" : trimmedLabel
         let fileName = FilenameBuilder.suggestedFilename(for: sourceDocument)
@@ -449,22 +426,17 @@ final class PDFPageEditorSheetController: NSWindowController,
                 self.onSaved()
                 self.dismissSheet()
             case .failure(let error):
-                self.statusLabel.stringValue = error.userMessage
-                self.statusLabel.textColor = RedesignTheme.danger
+                self.showError(error.userMessage)
                 self.state.showToast(error.userMessage, isError: true)
             }
         }
     }
 
     @objc private func saveAsNewDocumentClicked() {
-        guard !isSaving else { return }
-        guard let data = workingPDF.dataRepresentation(), !data.isEmpty else {
-            statusLabel.stringValue = "PDF-Daten konnten nicht erzeugt werden."
-            statusLabel.textColor = RedesignTheme.danger
-            return
-        }
+        makePDF(message: "Neues Dokument wird hochgeladen …") { [weak self] in self?.uploadNewDocument($0) }
+    }
 
-        setSaving(true, message: "Neues Dokument wird hochgeladen …")
+    private func uploadNewDocument(_ data: Data) {
         let trimmedLabel = versionLabelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let suffix = trimmedLabel.isEmpty ? "bearbeitet" : trimmedLabel
         let newTitle = "\(sourceDocument.displayTitle) (\(suffix))"
@@ -494,11 +466,30 @@ final class PDFPageEditorSheetController: NSWindowController,
                 self.onSaved()
                 self.dismissSheet()
             case .failure(let error):
-                self.statusLabel.stringValue = error.userMessage
-                self.statusLabel.textColor = RedesignTheme.danger
+                self.showError(error.userMessage)
                 self.state.showToast(error.userMessage, isError: true)
             }
         }
+    }
+
+    /// Editing is blocked from here until the upload has ended.
+    private func makePDF(message: String, completion: @escaping (Data) -> Void) {
+        guard !isSaving else { return }
+        setSaving(true, message: message)
+        worker.makeData(for: arrangement) { [weak self] data in
+            guard let self = self else { return }
+            if let data = data {
+                completion(data)
+            } else {
+                self.setSaving(false, message: "")
+                self.showError("PDF-Daten konnten nicht erzeugt werden.")
+            }
+        }
+    }
+
+    private func showError(_ message: String) {
+        statusLabel.stringValue = message
+        statusLabel.textColor = RedesignTheme.danger
     }
 
     private func setSaving(_ saving: Bool, message: String) {
@@ -531,7 +522,7 @@ final class PDFPageEditorSheetController: NSWindowController,
     }
 
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
-        return workingPDF.pageCount
+        return arrangement.pages.count
     }
 
     func collectionView(
@@ -539,13 +530,8 @@ final class PDFPageEditorSheetController: NSWindowController,
         itemForRepresentedObjectAt indexPath: IndexPath
     ) -> NSCollectionViewItem {
         let item = collectionView.makeItem(withIdentifier: Self.pageItemID, for: indexPath)
-        if let cell = item as? PDFPageThumbnailItem, let page = workingPDF.page(at: indexPath.item) {
-            let thumb = thumbnailImage(for: page)
-            cell.configure(
-                pageNumber: indexPath.item + 1,
-                rotation: page.rotation,
-                thumbnail: thumb
-            )
+        if let cell = item as? PDFPageThumbnailItem, arrangement.pages.indices.contains(indexPath.item) {
+            fill(cell, at: indexPath.item)
         }
         return item
     }
@@ -554,6 +540,21 @@ final class PDFPageEditorSheetController: NSWindowController,
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
         updateToolbarAndHeader()
+    }
+
+    /// Previews of pages that were only scrolled past are not worth the wait for the others.
+    func collectionView(
+        _ collectionView: NSCollectionView,
+        didEndDisplaying item: NSCollectionViewItem,
+        forRepresentedObjectAt indexPath: IndexPath
+    ) {
+        guard let page = (item as? PDFPageThumbnailItem)?.page else { return }
+        // After a reload the page may be back on screen in another cell.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let isVisible = self.collectionView.visibleItems().contains { ($0 as? PDFPageThumbnailItem)?.page == page }
+            if !isVisible { self.runningThumbnails.removeValue(forKey: page)?.cancel() }
+        }
     }
 
     func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
@@ -634,13 +635,21 @@ private final class PDFPageThumbnailItem: NSCollectionViewItem {
         }
     }
 
-    func configure(pageNumber: Int, rotation: Int, thumbnail: NSImage) {
-        thumbImageView.image = thumbnail
-        pageLabel.stringValue = "Seite \(pageNumber)"
-        let normalizedRot = ((rotation % 360) + 360) % 360
-        rotationBadge.stringValue = normalizedRot == 0 ? "" : "\(normalizedRot)°"
+    private(set) var page: PageArrangement.Page?
+
+    func configure(page: PageArrangement.Page, pageNumber: Int, thumbnail: NSImage?) {
+        // While a turned page is drawn, the cell keeps the picture it has.
+        if thumbnail != nil || self.page?.id != page.id { thumbImageView.image = thumbnail }
+        self.page = page
+        pageLabel.setText("Seite \(pageNumber)")
+        let normalizedRot = ((page.rotation % 360) + 360) % 360
+        rotationBadge.setText(normalizedRot == 0 ? "" : "\(normalizedRot)°")
         cardView.isSelectedCard = isSelected
         applyThumbColors()
+    }
+
+    func show(_ thumbnail: NSImage) {
+        thumbImageView.image = thumbnail
     }
 
     private func applyThumbColors() {
@@ -653,7 +662,7 @@ private final class PDFPageThumbnailItem: NSCollectionViewItem {
 
 private final class PageCardView: NSView {
     var isSelectedCard: Bool = false {
-        didSet { applyColors() }
+        didSet { if isSelectedCard != oldValue { applyColors() } }
     }
 
     override init(frame frameRect: NSRect) {

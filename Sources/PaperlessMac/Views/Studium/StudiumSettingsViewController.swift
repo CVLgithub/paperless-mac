@@ -14,6 +14,14 @@ final class StudiumSettingsViewController: NSViewController {
     private var isSyncing: Bool = false
     private var loadGeneration: Int = 0
 
+    private struct SeriesRow: Equatable {
+        let series: StudiumSeries
+        let moduleName: String?
+    }
+    private var shownUnmapped: [StudiumUnmappedEvent] = []
+    private var shownSeries: [SeriesRow]?
+    private var shownPeriods: [StudiumLectureFreePeriod]?
+
     // Layout
     private let rootStack = NSStackView()
     private let serverBanner = StudiumServerBannerView()
@@ -422,14 +430,13 @@ final class StudiumSettingsViewController: NSViewController {
     // MARK: - Rendering Sections
 
     private func renderSyncSection() {
-        clearStack(unmappedStack)
+        showUnmappedEvents(syncState?.unmapped ?? [])
+        syncNowButton.isEnabled = !isSyncing
 
         guard let sync = syncState else {
             syncStatusChip.configure(text: "Unbekannt", tone: .neutral)
-            syncFactsLabel.stringValue = "Synchronisationsstatus wird geladen …"
-            syncErrorBox.isHidden = true
-            unmappedHeading.isHidden = true
-            syncNowButton.isEnabled = !isSyncing
+            syncFactsLabel.setText("Synchronisationsstatus wird geladen …")
+            syncErrorBox.setIsHidden(true)
             return
         }
 
@@ -437,31 +444,27 @@ final class StudiumSettingsViewController: NSViewController {
             text: sync.enabled ? "Aktiviert" : "Deaktiviert",
             tone: sync.enabled ? .success : .neutral
         )
-        syncNowButton.isEnabled = !isSyncing
         syncNowButton.title = isSyncing ? "Synchronisiere …" : "Jetzt synchronisieren"
 
         let lastSuccessText = formatTimestamp(sync.lastSuccess)
         let lastAttemptText = formatTimestamp(sync.lastAttempt)
-        syncFactsLabel.stringValue = "Termine im Kalender: \(sync.eventCount) · Letzter Erfolg: \(lastSuccessText) · Letzter Versuch: \(lastAttemptText)"
+        syncFactsLabel.setText("Termine im Kalender: \(sync.eventCount) · Letzter Erfolg: \(lastSuccessText) · Letzter Versuch: \(lastAttemptText)")
 
         let errTrimmed = sync.lastError.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !errTrimmed.isEmpty {
-            syncErrorBox.isHidden = false
-            syncErrorLabel.stringValue = "Letzter Fehler: \(errTrimmed)"
-        } else {
-            syncErrorBox.isHidden = true
-        }
+        if !errTrimmed.isEmpty { syncErrorLabel.setText("Letzter Fehler: \(errTrimmed)") }
+        syncErrorBox.setIsHidden(errTrimmed.isEmpty)
+    }
 
-        if sync.unmapped.isEmpty {
-            unmappedHeading.isHidden = true
-        } else {
-            unmappedHeading.isHidden = false
-            unmappedHeading.stringValue = "Unzugeordnete Kalendereinträge (\(sync.unmapped.count))"
-            for entry in sync.unmapped {
-                let row = makeUnmappedRow(entry)
-                unmappedStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: unmappedStack.widthAnchor).isActive = true
-            }
+    private func showUnmappedEvents(_ entries: [StudiumUnmappedEvent]) {
+        guard entries != shownUnmapped else { return }
+        shownUnmapped = entries
+        clearStack(unmappedStack)
+        unmappedHeading.setIsHidden(entries.isEmpty)
+        unmappedHeading.setText("Unzugeordnete Kalendereinträge (\(entries.count))")
+        for entry in entries {
+            let row = makeUnmappedRow(entry)
+            unmappedStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: unmappedStack.widthAnchor).isActive = true
         }
     }
 
@@ -506,6 +509,11 @@ final class StudiumSettingsViewController: NSViewController {
     }
 
     private func renderSeriesSection() {
+        let content = seriesList.map {
+            SeriesRow(series: $0, moduleName: state.correspondentName(for: $0.correspondent))
+        }
+        guard content != shownSeries else { return }
+        shownSeries = content
         clearStack(seriesListStack)
 
         if seriesList.isEmpty {
@@ -615,6 +623,8 @@ final class StudiumSettingsViewController: NSViewController {
     }
 
     private func renderPeriodsSection() {
+        guard lectureFreePeriods != shownPeriods else { return }
+        shownPeriods = lectureFreePeriods
         clearStack(periodsListStack)
 
         if lectureFreePeriods.isEmpty {
@@ -1014,11 +1024,15 @@ final class StudiumSettingsViewController: NSViewController {
     private func formatTimestamp(_ raw: String?) -> String {
         guard let raw = raw, !raw.isEmpty else { return "Noch nie" }
         guard let date = DateFormatting.parsePaperlessDate(raw) else { return raw }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "de_DE")
-        df.dateFormat = "dd.MM.yyyy, HH:mm"
-        return df.string(from: date)
+        return Self.timestampFormatter.string(from: date)
     }
+
+    private static let timestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.dateFormat = "dd.MM.yyyy, HH:mm"
+        return formatter
+    }()
 
     private func clearStack(_ stack: NSStackView) {
         for view in stack.arrangedSubviews {
@@ -1726,10 +1740,10 @@ private final class SettingsClosureButton: NSButton {
         switch style {
         case .accentSoft:
             bg = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
-            border = RedesignTheme.accent.withAlphaComponent(0.28)
+            border = RedesignTheme.accent.faded(0.28)
             fg = RedesignTheme.accent
         case .danger:
-            bg = isHovered ? RedesignTheme.danger.withAlphaComponent(0.20) : RedesignTheme.dangerSoft
+            bg = isHovered ? RedesignTheme.danger.faded(0.20) : RedesignTheme.dangerSoft
             border = RedesignTheme.dangerBorder
             fg = RedesignTheme.danger
         default:

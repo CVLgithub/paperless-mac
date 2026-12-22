@@ -26,6 +26,14 @@ final class VersionInboxPopoverController: NSViewController {
     private let stateSubtitleLabel = NSTextField(wrappingLabelWithString: "")
     private let retryButton = PillTextButton(title: "Erneut versuchen", primary: false)
 
+    private struct Content: Equatable {
+        let items: [VersionInboxItem]
+        let isLoading: Bool
+        let error: String?
+    }
+
+    private var shown: Content?
+
     init(state: AppState, onOpenDocumentID: @escaping (Int) -> Void) {
         self.state = state
         self.onOpenDocumentID = onOpenDocumentID
@@ -47,37 +55,32 @@ final class VersionInboxPopoverController: NSViewController {
         setupBody(in: root)
         setupStateOverlay(in: root)
 
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(stateDidChange),
-            name: .paperlessStateDidChange,
-            object: state
-        )
-
         refresh()
     }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
+    /// Called by the top bar whenever the inbox may have changed.
     func refresh() {
         guard isViewLoaded else { return }
+        let content = Content(
+            items: state.versionInboxItems,
+            isLoading: state.isLoadingVersionInbox,
+            error: state.versionInboxError
+        )
+        guard content != shown else { return }
+        let hasNewRows = content.items != shown?.items
+        shown = content
 
-        let items = state.versionInboxItems
+        let items = content.items
         let unreadCount = state.unreadVersionInboxCount
-        let isLoading = state.isLoadingVersionInbox
-        let errorMsg = state.versionInboxError
+        let isLoading = content.isLoading
+        let errorMsg = content.error
 
         unreadPill.isHidden = (unreadCount == 0)
         unreadPillLabel.stringValue = "\(unreadCount) neu"
         markAllButton.isHidden = (unreadCount == 0)
         refreshButton.isEnabled = !isLoading
 
-        for sub in listStack.arrangedSubviews {
-            listStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
+        if hasNewRows { showRows(items) }
 
         if isLoading && items.isEmpty {
             scrollView.isHidden = true
@@ -114,25 +117,29 @@ final class VersionInboxPopoverController: NSViewController {
             stateSpinner.stopAnimation(nil)
             stateContainer.isHidden = true
             scrollView.isHidden = false
-
-            for item in items {
-                let row = VersionInboxRowView(
-                    item: item,
-                    onOpen: { [weak self] in
-                        self?.state.markVersionInboxRead(documentId: item.documentId)
-                        self?.onOpenDocumentID(item.documentId)
-                    },
-                    onMarkRead: { [weak self] in
-                        self?.state.markVersionInboxRead(documentId: item.documentId)
-                    }
-                )
-                row.translatesAutoresizingMaskIntoConstraints = false
-                listStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
-            }
         }
+    }
 
-        applyColors()
+    private func showRows(_ items: [VersionInboxItem]) {
+        for sub in listStack.arrangedSubviews {
+            listStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        for item in items {
+            let row = VersionInboxRowView(
+                item: item,
+                onOpen: { [weak self] in
+                    self?.state.markVersionInboxRead(documentId: item.documentId)
+                    self?.onOpenDocumentID(item.documentId)
+                },
+                onMarkRead: { [weak self] in
+                    self?.state.markVersionInboxRead(documentId: item.documentId)
+                }
+            )
+            row.translatesAutoresizingMaskIntoConstraints = false
+            listStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
+        }
     }
 
     // MARK: - Setup
@@ -320,10 +327,6 @@ final class VersionInboxPopoverController: NSViewController {
     }
 
     // MARK: - Actions
-
-    @objc private func stateDidChange() {
-        refresh()
-    }
 
     @objc private func markAllClicked() {
         state.markAllVersionInboxRead()
@@ -515,7 +518,7 @@ private final class VersionInboxRowView: NSView {
         if isHovered {
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceHover, for: appearance)
         } else if item.unread {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.08), for: appearance)
+            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.08), for: appearance)
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
         }

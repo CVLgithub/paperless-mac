@@ -192,23 +192,23 @@ final class SettingsViewController: NSViewController {
             accountRow.update(title: "Nicht verbunden", subtitle: "Melde dich an deinem Paperless-Server an")
         }
         connectButton.setTitle(connected ? "Server wechseln…" : "Verbinden…")
-        logoutButton.isHidden = !connected
-        webRow.isHidden = !connected
-        demoRow.isHidden = state.isDemoMode
+        logoutButton.setIsHidden(!connected)
+        webRow.setIsHidden(!connected)
+        demoRow.setIsHidden(state.isDemoMode)
 
         var visibleAreas = 0
         for (area, row) in webAreaRows {
             let allowed = area.isAllowed(in: state)
-            row.isHidden = !allowed
+            row.setIsHidden(!allowed)
             row.isEnabled = connected
             if allowed { visibleAreas += 1 }
         }
         if !connected {
-            webHint.stringValue = "Verfügbar, sobald du mit einem Server verbunden bist."
+            webHint.setText("Verfügbar, sobald du mit einem Server verbunden bist.")
         } else if visibleAreas == 0 {
-            webHint.stringValue = "Dein Konto hat keine Rechte für die Server-Verwaltung."
+            webHint.setText("Dein Konto hat keine Rechte für die Server-Verwaltung.")
         } else {
-            webHint.stringValue = "Diese Bereiche öffnen sich im Browser."
+            webHint.setText("Diese Bereiche öffnen sich im Browser.")
         }
     }
 
@@ -342,8 +342,9 @@ final class SettingsViewController: NSViewController {
     func updateStorage() {
         storageGeneration += 1
         let generation = storageGeneration
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        DispatchQueue.global(qos: .utility).async { [weak self, state] in
             let bytes = ThumbnailCache.shared.diskUsage() + DragFileManager.shared.diskUsage()
+                + state.snapshotDiskUsage()
             let text = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
             DispatchQueue.main.async {
                 guard let self = self, generation == self.storageGeneration else { return }
@@ -369,6 +370,7 @@ final class SettingsViewController: NSViewController {
     @objc private func clearCacheClicked() {
         ThumbnailCache.shared.clearAll()
         DragFileManager.shared.clearCache()
+        state.removeSnapshots()
         updateStorage()
         state.showToast("Zwischenspeicher geleert.")
     }
@@ -386,7 +388,9 @@ private final class SettingsRowView: NSView {
     }
 
     var isEnabled = true {
-        didSet { alphaValue = isEnabled ? 1 : 0.45 }
+        didSet {
+            if isEnabled != oldValue { alphaValue = isEnabled ? 1 : 0.45 }
+        }
     }
 
     var showsSeparator = false {
@@ -467,9 +471,9 @@ private final class SettingsRowView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func update(title: String, subtitle: String) {
-        titleLabel.stringValue = title
-        subtitleLabel.stringValue = subtitle
-        subtitleLabel.isHidden = subtitle.isEmpty
+        titleLabel.setText(title)
+        subtitleLabel.setText(subtitle)
+        subtitleLabel.setIsHidden(subtitle.isEmpty)
     }
 
     func setAccessories(_ views: [NSView]) {

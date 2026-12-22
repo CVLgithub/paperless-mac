@@ -738,9 +738,10 @@ public struct DemoDataset {
             let tagByID = Dictionary(uniqueKeysWithValues: tags.map { ($0.id, $0.name.lowercased()) })
             let pathByID = Dictionary(uniqueKeysWithValues: storagePaths.map { ($0.id, $0.name.lowercased()) })
 
+            let needle = Array(trimmed.utf8)
             result = result.filter { doc in
-                if doc.displayTitle.lowercased().contains(trimmed) { return true }
-                if (doc.content ?? "").lowercased().contains(trimmed) { return true }
+                if doc.displayTitle.lowercased().containsBytes(needle) { return true }
+                if (doc.content ?? "").lowercased().containsBytes(needle) { return true }
                 if let cid = doc.correspondent, (corrByID[cid] ?? "").contains(trimmed) { return true }
                 if let tid = doc.documentType, (typeByID[tid] ?? "").contains(trimmed) { return true }
                 if let spid = doc.storagePath, (pathByID[spid] ?? "").contains(trimmed) { return true }
@@ -750,26 +751,30 @@ public struct DemoDataset {
             }
         }
 
-        result.sort { lhs, rhs in
-            let ascending: Bool
-            switch sortField {
-            case "title":
-                ascending = lhs.displayTitle.localizedCaseInsensitiveCompare(rhs.displayTitle) == .orderedAscending
-            case "added":
-                let l = DateFormatting.parsePaperlessDate(lhs.added) ?? .distantPast
-                let r = DateFormatting.parsePaperlessDate(rhs.added) ?? .distantPast
-                ascending = l < r
-            case "archive_serial_number":
-                ascending = (lhs.archiveSerialNumber ?? Int.max) < (rhs.archiveSerialNumber ?? Int.max)
-            default:
-                let l = DateFormatting.parsePaperlessDate(lhs.effectiveCreatedDateString) ?? .distantPast
-                let r = DateFormatting.parsePaperlessDate(rhs.effectiveCreatedDateString) ?? .distantPast
-                ascending = l < r
-            }
-            return sortReverse ? !ascending : ascending
-        }
+        return sorted(result, by: sortField, reverse: sortReverse)
+    }
 
-        return result
+    /// Reads every sort value once instead of once per comparison.
+    private func sorted(_ documents: [PaperlessDocument], by sortField: String, reverse: Bool) -> [PaperlessDocument] {
+        func order<Key>(
+            _ key: (PaperlessDocument) -> Key,
+            _ isAscending: @escaping (Key, Key) -> Bool
+        ) -> [PaperlessDocument] {
+            let keys = documents.map(key)
+            return documents.indices
+                .sorted { reverse ? !isAscending(keys[$0], keys[$1]) : isAscending(keys[$0], keys[$1]) }
+                .map { documents[$0] }
+        }
+        switch sortField {
+        case "title":
+            return order({ $0.displayTitle }, { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
+        case "added":
+            return order({ DateFormatting.parsePaperlessDate($0.added) ?? .distantPast }, { $0 < $1 })
+        case "archive_serial_number":
+            return order({ $0.archiveSerialNumber ?? Int.max }, { $0 < $1 })
+        default:
+            return order({ DateFormatting.parsePaperlessDate($0.effectiveCreatedDateString) ?? .distantPast }, { $0 < $1 })
+        }
     }
 
     private func applyFilterRules(_ rules: [FilterRule], to input: [PaperlessDocument]) -> [PaperlessDocument] {
@@ -1026,14 +1031,16 @@ public struct DemoDataset {
 public final class DemoStore {
     private let lock = NSLock()
 
-    private var _tags: [Tag]
-    private var _correspondents: [Correspondent]
-    private var _documentTypes: [DocumentType]
-    private var _storagePaths: [StoragePath]
+    /// Counting every character of all documents takes too long for each reload.
+    private var cachedStatistics: Statistics?
+    private var _tags: [Tag] { didSet { cachedStatistics = nil } }
+    private var _correspondents: [Correspondent] { didSet { cachedStatistics = nil } }
+    private var _documentTypes: [DocumentType] { didSet { cachedStatistics = nil } }
+    private var _storagePaths: [StoragePath] { didSet { cachedStatistics = nil } }
     private var _customFields: [CustomField]
     private var _savedViews: [SavedView]
-    private var _documents: [PaperlessDocument]
-    private var _trashedDocuments: [PaperlessDocument]
+    private var _documents: [PaperlessDocument] { didSet { cachedStatistics = nil } }
+    private var _trashedDocuments: [PaperlessDocument] { didSet { cachedStatistics = nil } }
     private var _tasks: [PaperlessTask]
     private var _shareLinks: [ShareLink]
     private var _historyByDocId: [Int: [AuditLogEntry]]
@@ -1175,6 +1182,7 @@ public final class DemoStore {
 
     public func statistics() -> Statistics {
         synced {
+            if let known = cachedStatistics { return known }
             let inboxCount = _documents.filter { ($0.tags ?? []).contains(inboxTagID) }.count
             let maxASN = (_documents + _trashedDocuments).compactMap { $0.archiveSerialNumber }.max()
             let totalChars = _documents.reduce(0) { $0 + ($1.content?.count ?? 0) }
@@ -1187,7 +1195,7 @@ public final class DemoStore {
                 .sorted { $0.key < $1.key }
                 .map { FileTypeCount(mimeType: $0.key, mimeTypeCount: $0.value) }
 
-            return Statistics(
+            let statistics = Statistics(
                 documentsTotal: _documents.count,
                 documentsInbox: inboxCount,
                 inboxTag: inboxTagID,
@@ -1200,6 +1208,8 @@ public final class DemoStore {
                 currentAsn: maxASN,
                 documentFileTypeCounts: fileTypeCounts
             )
+            cachedStatistics = statistics
+            return statistics
         }
     }
 
@@ -2749,5 +2759,17 @@ public final class DemoStore {
         let allowed = CharacterSet.alphanumerics
         let parts = lower.components(separatedBy: allowed.inverted).filter { !$0.isEmpty }
         return parts.joined(separator: "-")
+    }
+}
+
+private extension String {
+    /// Plain byte search; much faster than comparing characters in long texts.
+    func containsBytes(_ needle: [UInt8]) -> Bool {
+        guard !needle.isEmpty else { return true }
+        var text = self
+        return text.withUTF8 { bytes in
+            guard let start = bytes.baseAddress else { return false }
+            return memmem(start, bytes.count, needle, needle.count) != nil
+        }
     }
 }

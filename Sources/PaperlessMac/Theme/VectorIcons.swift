@@ -64,7 +64,25 @@ enum VectorIcons {
         case pages
     }
 
+    private struct CacheKey: Hashable {
+        let name: Name
+        let size: CGFloat
+        let template: Bool
+    }
+
+    private static var cache: [CacheKey: NSImage] = [:]
+
+    /// The same icon is always the same image object; callers must not change it.
     static func icon(_ name: Name, size: CGFloat = 15, template: Bool = true) -> NSImage {
+        guard Thread.isMainThread else { return draw(name, size: size, template: template) }
+        let key = CacheKey(name: name, size: size, template: template)
+        if let known = cache[key] { return known }
+        let image = draw(name, size: size, template: template)
+        cache[key] = image
+        return image
+    }
+
+    private static func draw(_ name: Name, size: CGFloat, template: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
             NSColor.labelColor.setStroke()
             NSColor.labelColor.setFill()

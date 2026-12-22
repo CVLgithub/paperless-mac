@@ -34,6 +34,9 @@ final class DashboardViewController: NSViewController {
     private var savedViewSections: [Int: DashboardSavedViewSectionView] = [:]
     private var previewCache: [Int: [PaperlessDocument]] = [:]
     private var loadedPreviewContextKey: String = ""
+    private var loadedViewsKey: String = ""
+    /// The previews were asked for together with the document list, so its arrival is no news.
+    private var previewsBelongToRunningLoad = false
     private var previewLoadGeneration: Int = 0
     private var emptySavedViewsCard: DashboardEmptyViewsCard?
 
@@ -239,7 +242,7 @@ final class DashboardViewController: NSViewController {
         let viewsText = dashboardViews.count == 1
             ? "1 Ansicht auf der Startseite"
             : "\(formatNumber(dashboardViews.count)) Ansichten auf der Startseite"
-        subtitleLabel.stringValue = "\(docText) · \(viewsText)"
+        subtitleLabel.setText("\(docText) · \(viewsText)")
 
         totalDocsCard.configure(value: formatNumber(totalDocs), highlighted: false)
         inboxCard.configure(value: formatNumber(inboxTotal), highlighted: inboxTotal > 0)
@@ -247,10 +250,10 @@ final class DashboardViewController: NSViewController {
         correspondentsCard.configure(value: formatNumber(correspondentCount), highlighted: false)
 
         if inboxTotal > 0 {
-            inboxBannerCard.isHidden = false
+            inboxBannerCard.setIsHidden(false)
             inboxBannerCard.configure(count: inboxTotal)
         } else {
-            inboxBannerCard.isHidden = true
+            inboxBannerCard.setIsHidden(true)
         }
 
         rebuildSavedViews(dashboardViews)
@@ -312,12 +315,14 @@ final class DashboardViewController: NSViewController {
 
         let docSignature = state.documents.prefix(6).map { "\($0.id):\($0.modified ?? "")" }.joined(separator: ",")
         let viewsSignature = views.map { "\($0.id):\($0.name):\($0.filterRules.count):\($0.sortField ?? ""):\($0.sortReverse)" }.joined(separator: "|")
-        let contextKey = "\(state.isDemoMode)|\(state.session?.serverURL ?? "")|\(state.totalCount)|\(state.inboxCount)|\(docSignature)|\(viewsSignature)"
-        let needsFetch = (contextKey != loadedPreviewContextKey)
-        if needsFetch {
-            loadedPreviewContextKey = contextKey
-            previewLoadGeneration += 1
-        }
+        let viewsKey = "\(state.isDemoMode)|\(state.session?.serverURL ?? "")|\(viewsSignature)"
+        let contextKey = "\(viewsKey)|\(state.totalCount)|\(state.inboxCount)|\(docSignature)"
+        let isCovered = previewsBelongToRunningLoad && viewsKey == loadedViewsKey
+        let needsFetch = contextKey != loadedPreviewContextKey && !isCovered
+        if needsFetch { previewLoadGeneration += 1 }
+        if needsFetch || !state.isLoading { previewsBelongToRunningLoad = state.isLoading }
+        loadedPreviewContextKey = contextKey
+        loadedViewsKey = viewsKey
         let generation = previewLoadGeneration
 
         for view in views {
@@ -433,7 +438,8 @@ private final class DashboardKPICardView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(value: String, highlighted: Bool) {
-        valueLabel.stringValue = value
+        valueLabel.setText(value)
+        guard highlighted != isHighlighted else { return }
         isHighlighted = highlighted
         applyColors()
     }
@@ -481,7 +487,7 @@ private final class DashboardKPICardView: NSView {
                 for: appearance
             )
             layer?.borderColor = RedesignTheme.resolveCGColor(
-                RedesignTheme.accent.withAlphaComponent(0.32),
+                RedesignTheme.accent.faded(0.32),
                 for: appearance
             )
             iconBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
@@ -575,9 +581,9 @@ private final class DashboardInboxBannerCard: NSView {
 
     func configure(count: Int) {
         if count == 1 {
-            detailLabel.stringValue = "1 Dokument wartet im Posteingang auf Prüfung."
+            detailLabel.setText("1 Dokument wartet im Posteingang auf Prüfung.")
         } else {
-            detailLabel.stringValue = "\(count) Dokumente warten im Posteingang auf Prüfung."
+            detailLabel.setText("\(count) Dokumente warten im Posteingang auf Prüfung.")
         }
     }
 
@@ -593,7 +599,7 @@ private final class DashboardInboxBannerCard: NSView {
     private func applyColors() {
         let appearance = effectiveAppearance
         layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.28), for: appearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.28), for: appearance)
         iconBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
     }
 }
@@ -719,7 +725,7 @@ private final class DashboardSavedViewSectionView: NSView {
 
     private let stripScroll = NSScrollView()
     private let stripDocView = DashboardFlippedView()
-    private let cardsStack = NSStackView()
+    private let cardsStack = DashboardCardStackView()
     private let statusLabel = NSTextField(labelWithString: "")
     private var stripHeightConstraint: NSLayoutConstraint?
 
@@ -786,9 +792,6 @@ private final class DashboardSavedViewSectionView: NSView {
         stripDocView.translatesAutoresizingMaskIntoConstraints = false
         stripScroll.documentView = stripDocView
 
-        cardsStack.orientation = .horizontal
-        cardsStack.alignment = .top
-        cardsStack.spacing = 14
         cardsStack.translatesAutoresizingMaskIntoConstraints = false
         stripDocView.addSubview(cardsStack)
 
@@ -854,49 +857,21 @@ private final class DashboardSavedViewSectionView: NSView {
     }
 
     func configure(savedView: SavedView, documents: [PaperlessDocument], state: AppState, isLoading: Bool) {
-        titleLabel.stringValue = savedView.name
-
-        for sub in cardsStack.arrangedSubviews {
-            cardsStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
+        titleLabel.setText(savedView.name)
+        let message = isLoading
+            ? "Vorschau wird geladen …"
+            : (documents.isEmpty ? "Keine Dokumente in dieser Ansicht." : nil)
+        if let message = message {
+            statusLabel.setText(message)
+        } else {
+            countLabel.setText("\(documents.count)")
         }
-
-        if isLoading {
-            countPill.isHidden = true
-            statusLabel.stringValue = "Vorschau wird geladen …"
-            statusLabel.isHidden = false
-            stripScroll.isHidden = true
-            stripHeightConstraint?.constant = 36
-            return
-        }
-
-        if documents.isEmpty {
-            countPill.isHidden = true
-            statusLabel.stringValue = "Keine Dokumente in dieser Ansicht."
-            statusLabel.isHidden = false
-            stripScroll.isHidden = true
-            stripHeightConstraint?.constant = 36
-            return
-        }
-
-        countLabel.stringValue = "\(documents.count)"
-        countPill.isHidden = false
-        statusLabel.isHidden = true
-        stripScroll.isHidden = false
-        stripHeightConstraint?.constant = 256
-
-        for doc in documents.prefix(6) {
-            let card = DashboardDocumentPreviewCard()
-            card.configure(document: doc, state: state) { [weak self] in
-                self?.onOpenDocument(doc)
-            }
-            card.translatesAutoresizingMaskIntoConstraints = false
-            cardsStack.addArrangedSubview(card)
-            NSLayoutConstraint.activate([
-                card.widthAnchor.constraint(equalToConstant: 156),
-                card.heightAnchor.constraint(equalToConstant: 248)
-            ])
-        }
+        let hasCards = message == nil
+        countPill.setIsHidden(!hasCards)
+        statusLabel.setIsHidden(hasCards)
+        stripScroll.setIsHidden(!hasCards)
+        stripHeightConstraint?.constant = hasCards ? 256 : 36
+        cardsStack.show(hasCards ? documents : [], state: state, onOpen: onOpenDocument)
     }
 
     @objc private func showAllClicked() {
@@ -926,7 +901,7 @@ private final class DashboardRecentSectionView: NSView {
 
     private let stripScroll = NSScrollView()
     private let stripDocView = DashboardFlippedView()
-    private let cardsStack = NSStackView()
+    private let cardsStack = DashboardCardStackView()
     private let emptyLabel = NSTextField(labelWithString: "Noch keine Dokumente geladen.")
     private var stripHeightConstraint: NSLayoutConstraint?
 
@@ -974,9 +949,6 @@ private final class DashboardRecentSectionView: NSView {
         stripDocView.translatesAutoresizingMaskIntoConstraints = false
         stripScroll.documentView = stripDocView
 
-        cardsStack.orientation = .horizontal
-        cardsStack.alignment = .top
-        cardsStack.spacing = 14
         cardsStack.translatesAutoresizingMaskIntoConstraints = false
         stripDocView.addSubview(cardsStack)
 
@@ -1033,42 +1005,16 @@ private final class DashboardRecentSectionView: NSView {
     }
 
     func configure(documents: [PaperlessDocument], state: AppState, isLoading: Bool) {
-        for sub in cardsStack.arrangedSubviews {
-            cardsStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
-
-        if isLoading {
-            emptyLabel.stringValue = "Dokumente werden geladen …"
-            emptyLabel.isHidden = false
-            stripScroll.isHidden = true
-            stripHeightConstraint?.constant = 36
-            return
-        }
-
-        if documents.isEmpty {
-            emptyLabel.stringValue = "Noch keine Dokumente vorhanden."
-            emptyLabel.isHidden = false
-            stripScroll.isHidden = true
-            stripHeightConstraint?.constant = 36
-            return
-        }
-
-        emptyLabel.isHidden = true
-        stripScroll.isHidden = false
-        stripHeightConstraint?.constant = 256
-
-        for doc in documents.prefix(6) {
-            let card = DashboardDocumentPreviewCard()
-            card.configure(document: doc, state: state) { [weak self] in
-                self?.onOpenDocument?(doc)
-            }
-            card.translatesAutoresizingMaskIntoConstraints = false
-            cardsStack.addArrangedSubview(card)
-            NSLayoutConstraint.activate([
-                card.widthAnchor.constraint(equalToConstant: 156),
-                card.heightAnchor.constraint(equalToConstant: 248)
-            ])
+        let message = isLoading
+            ? "Dokumente werden geladen …"
+            : (documents.isEmpty ? "Noch keine Dokumente vorhanden." : nil)
+        if let message = message { emptyLabel.setText(message) }
+        let hasCards = message == nil
+        emptyLabel.setIsHidden(hasCards)
+        stripScroll.setIsHidden(!hasCards)
+        stripHeightConstraint?.constant = hasCards ? 256 : 36
+        cardsStack.show(hasCards ? documents : [], state: state) { [weak self] doc in
+            self?.onOpenDocument?(doc)
         }
     }
 
@@ -1087,6 +1033,42 @@ private final class DashboardRecentSectionView: NSView {
     }
 }
 
+/// One row of preview cards. Cards are kept and only show another document.
+private final class DashboardCardStackView: NSStackView {
+    private var cards: [DashboardDocumentPreviewCard] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        orientation = .horizontal
+        alignment = .top
+        spacing = 14
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ documents: [PaperlessDocument], state: AppState, onOpen: @escaping (PaperlessDocument) -> Void) {
+        let shown = documents.prefix(6)
+        while cards.count > shown.count {
+            let card = cards.removeLast()
+            removeArrangedSubview(card)
+            card.removeFromSuperview()
+        }
+        while cards.count < shown.count {
+            let card = DashboardDocumentPreviewCard()
+            card.translatesAutoresizingMaskIntoConstraints = false
+            cards.append(card)
+            addArrangedSubview(card)
+            NSLayoutConstraint.activate([
+                card.widthAnchor.constraint(equalToConstant: 156),
+                card.heightAnchor.constraint(equalToConstant: 248)
+            ])
+        }
+        for (card, document) in zip(cards, shown) {
+            card.configure(document: document, state: state) { onOpen(document) }
+        }
+    }
+}
+
 /// Compact document preview card for Dashboard shelves (zero NSVisualEffectView).
 private final class DashboardDocumentPreviewCard: NSView {
     private let sheetView = NSView()
@@ -1096,8 +1078,20 @@ private final class DashboardDocumentPreviewCard: NSView {
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let metaLabel = NSTextField(labelWithString: "")
 
-    private var documentID: Int?
-    private var thumbnailToken: ThumbnailToken?
+    private struct Content: Equatable {
+        let documentID: Int
+        let title: String
+        let meta: String
+        let pages: String?
+        let thumbnailKey: String
+    }
+
+    private static let thumbnailSize: CGFloat = 320
+    private var shown: Content?
+    private lazy var thumbnail = DocumentThumbnailLoader(maxPixelSize: Self.thumbnailSize) { [weak self] image in
+        self?.thumbView.image = image
+        self?.applyColors()
+    }
     private var onOpen: (() -> Void)?
     private var isHovered = false
     private var tracking: NSTrackingArea?
@@ -1174,51 +1168,30 @@ private final class DashboardDocumentPreviewCard: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
-        thumbnailToken?.cancel()
+        if shown != nil { thumbnail.cancel() }
     }
 
     func configure(document: PaperlessDocument, state: AppState, onOpen: @escaping () -> Void) {
-        thumbnailToken?.cancel()
-        self.documentID = document.id
         self.onOpen = onOpen
 
-        titleLabel.stringValue = document.displayTitle
-        let dateStr = DateFormatting.formatMediumGermanDate(document.effectiveCreatedDateString)
-        if let corr = state.correspondentName(for: document.correspondent), !corr.isEmpty {
-            metaLabel.stringValue = "\(corr) · \(dateStr)"
-        } else {
-            metaLabel.stringValue = dateStr
+        let date = DateFormatting.formatMediumGermanDate(document.effectiveCreatedDateString)
+        let correspondent = state.correspondentName(for: document.correspondent) ?? ""
+        let content = Content(
+            documentID: document.id,
+            title: document.displayTitle,
+            meta: correspondent.isEmpty ? date : "\(correspondent) · \(date)",
+            pages: document.pageCount.flatMap { $0 > 0 ? "\($0) S." : nil },
+            thumbnailKey: ThumbnailCache.shared.key(for: document, maxPixelSize: Self.thumbnailSize)
+        )
+        let isSameDocument = content.documentID == shown?.documentID
+        if content != shown {
+            shown = content
+            titleLabel.setText(content.title)
+            metaLabel.setText(content.meta)
+            pageBadge.setIsHidden(content.pages == nil)
+            pageLabel.setText(content.pages ?? "")
         }
-
-        if let pages = document.pageCount, pages > 0 {
-            pageBadge.isHidden = false
-            pageLabel.stringValue = "\(pages) S."
-        } else {
-            pageBadge.isHidden = true
-        }
-
-        thumbView.image = nil
-        applyColors()
-
-        let expectedID = document.id
-        let demoCtx: (correspondent: String?, docType: String?, tags: [String])? = state.isDemoMode
-            ? (
-                correspondent: state.correspondentName(for: document.correspondent),
-                docType: state.documentTypeName(for: document.documentType),
-                tags: state.tagNames(for: document.tags ?? [])
-            )
-            : nil
-
-        thumbnailToken = ThumbnailCache.shared.loadThumbnail(
-            for: document,
-            maxPixelSize: 320,
-            apiClient: state.apiClient,
-            demoContext: demoCtx
-        ) { [weak self] image in
-            guard let self = self, self.documentID == expectedID else { return }
-            self.thumbView.image = image
-            self.applyColors()
-        }
+        thumbnail.load(document, key: content.thumbnailKey, isSameDocument: isSameDocument, state: state)
     }
 
     override func updateTrackingAreas() {

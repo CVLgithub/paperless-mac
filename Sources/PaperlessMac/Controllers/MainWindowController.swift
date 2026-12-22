@@ -11,28 +11,89 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let workspaceContainer = NSView()
     private let topBar: TopBarView
 
-    // Content Views
-    private let dashboardVC: DashboardViewController
-    private let listWorkspace = NSView()
-    private let filterBar: FilterBarView
-    private let gridVC: DocumentGridViewController
-    private let listVC: DocumentListViewController
-    private let bulkActionBar: BulkActionBarView
-    private let detailVC: DocumentDetailViewController
-    private let tasksVC: TasksViewController
-    private let trashVC: TrashViewController
-    private let managementVC: ManagementViewController
+    // Pages are built when they are opened for the first time.
+    private lazy var dashboardVC = DashboardViewController(
+        state: state,
+        onOpenDocument: { [weak self] doc in self?.state.openDocumentDetail(doc) },
+        onNavigate: { [weak self] dest in self?.state.selectDestination(dest) }
+    )
+    private lazy var filterBar = FilterBarView(
+        state: state,
+        onRequestSaveView: { [weak self] in self?.presentSaveViewDialog() }
+    )
+    private lazy var gridVC = DocumentGridViewController(
+        state: state,
+        onOpenDocument: { [weak self] doc in self?.state.openDocumentDetail(doc) },
+        onExportDocument: { [weak self] doc in self?.exportDocument(doc) }
+    )
+    private lazy var listVC = DocumentListViewController(
+        state: state,
+        onOpenDocument: { [weak self] doc in self?.state.openDocumentDetail(doc) },
+        onExportDocument: { [weak self] doc in self?.exportDocument(doc) }
+    )
+    private lazy var bulkActionBar = BulkActionBarView(
+        state: state,
+        hostWindowProvider: { [weak self] in self?.window }
+    )
+    private lazy var detailVC = DocumentDetailViewController(
+        state: state,
+        onExportDocument: { [weak self] in
+            if let doc = self?.state.openDocument { self?.exportDocument(doc) }
+        },
+        studiumSectionBuilder: { [state = self.state, weak self] doc in
+            StudiumDocumentEventView(
+                state: state,
+                document: doc,
+                hostWindowProvider: { self?.window }
+            )
+        }
+    )
+    private lazy var tasksVC = TasksViewController(
+        state: state,
+        onOpenDocumentID: { [weak self] docID in self?.state.openDocumentDetail(byID: docID) }
+    )
+    private lazy var trashVC = TrashViewController(state: state)
+    private lazy var managementVC = ManagementViewController(
+        state: state,
+        onOpenDocumentID: { [weak self] docID in self?.state.openDocumentDetail(byID: docID) }
+    )
+    private lazy var studiumCalendarVC = StudiumCalendarViewController(
+        state: state,
+        onOpenDocumentID: { [weak self] docID in self?.state.openDocumentDetail(byID: docID) },
+        onOpenSettings: { [weak self] in self?.state.selectDestination(.studiumSettings) }
+    )
+    private lazy var studiumEventsVC = StudiumEventsViewController(
+        state: state,
+        onOpenDocumentID: { [weak self] docID in self?.state.openDocumentDetail(byID: docID) },
+        onOpenSettings: { [weak self] in self?.state.selectDestination(.studiumSettings) }
+    )
+    private lazy var studiumProblemsVC = StudiumProblemsViewController(
+        state: state,
+        onOpenDocumentID: { [weak self] docID in self?.state.openDocumentDetail(byID: docID) },
+        onOpenSettings: { [weak self] in self?.state.selectDestination(.studiumSettings) }
+    )
+    private lazy var studiumSettingsVC = StudiumSettingsViewController(state: state)
+    private lazy var settingsVC = SettingsViewController(
+        state: state,
+        onConnectRequest: { [weak self] in self?.presentLoginSheet(showsCancel: true) },
+        onLogoutRequest: { [weak self] in self?.handleLogout() }
+    )
 
-    // Studium Views
-    private let studiumCalendarVC: StudiumCalendarViewController
-    private let studiumEventsVC: StudiumEventsViewController
-    private let studiumProblemsVC: StudiumProblemsViewController
-    private let studiumSettingsVC: StudiumSettingsViewController
-    private let settingsVC: SettingsViewController
+    private enum Page {
+        case dashboard, documents, detail, tasks, trash, management
+        case studiumCalendar, studiumEvents, studiumProblems, studiumSettings, settings
+    }
+
+    private var pageViews: [Page: NSView] = [:]
+    private var shownPage: Page?
+    private let listWorkspace = NSView()
+    private var documentViews: [DisplayMode: NSView] = [:]
+    private var bulkBarPresenter: FadingPresenter?
 
     // Overlays & Banners
     private let fileDropOverlay = FileDropOverlayView()
     private let toastBanner = ToastBannerView()
+    private lazy var toastPresenter = FadingPresenter(toastBanner, travel: -8)
 
     // Active Modal Sheet Controllers
     private var activeLoginController: LoginWindowController?
@@ -57,21 +118,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.center()
 
         var openLoginClosure: (() -> Void)?
-        var logoutClosure: (() -> Void)?
         var exportCurrentClosure: (() -> Void)?
-        var exportSpecificClosure: ((PaperlessDocument) -> Void)?
         var uploadRequestClosure: (([URL]) -> Void)?
         var printCurrentClosure: (() -> Void)?
-        var saveViewClosure: (() -> Void)?
-        var hostWindowClosure: (() -> NSWindow?)?
 
         self.sidebarVC = SidebarViewController(state: state)
-
-        self.settingsVC = SettingsViewController(
-            state: state,
-            onConnectRequest: { openLoginClosure?() },
-            onLogoutRequest: { logoutClosure?() }
-        )
 
         self.topBar = TopBarView(
             state: state,
@@ -80,78 +131,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             onUploadRequest: { uploadRequestClosure?([]) },
             onPrintDocument: { printCurrentClosure?() }
         )
-
-        self.dashboardVC = DashboardViewController(
-            state: state,
-            onOpenDocument: { doc in state.openDocumentDetail(doc) },
-            onNavigate: { dest in state.selectDestination(dest) }
-        )
-
-        self.filterBar = FilterBarView(
-            state: state,
-            onRequestSaveView: { saveViewClosure?() }
-        )
-
-        self.gridVC = DocumentGridViewController(
-            state: state,
-            onOpenDocument: { doc in state.openDocumentDetail(doc) },
-            onExportDocument: { doc in exportSpecificClosure?(doc) }
-        )
-
-        self.listVC = DocumentListViewController(
-            state: state,
-            onOpenDocument: { doc in state.openDocumentDetail(doc) },
-            onExportDocument: { doc in exportSpecificClosure?(doc) }
-        )
-
-        self.bulkActionBar = BulkActionBarView(
-            state: state,
-            hostWindowProvider: { hostWindowClosure?() }
-        )
-
-        self.detailVC = DocumentDetailViewController(
-            state: state,
-            onExportDocument: { exportCurrentClosure?() },
-            studiumSectionBuilder: { doc in
-                StudiumDocumentEventView(
-                    state: state,
-                    document: doc,
-                    hostWindowProvider: { hostWindowClosure?() }
-                )
-            }
-        )
-
-        self.tasksVC = TasksViewController(
-            state: state,
-            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) }
-        )
-
-        self.trashVC = TrashViewController(state: state)
-
-        self.managementVC = ManagementViewController(
-            state: state,
-            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) }
-        )
-
-        self.studiumCalendarVC = StudiumCalendarViewController(
-            state: state,
-            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) },
-            onOpenSettings: { state.selectDestination(.studiumSettings) }
-        )
-
-        self.studiumEventsVC = StudiumEventsViewController(
-            state: state,
-            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) },
-            onOpenSettings: { state.selectDestination(.studiumSettings) }
-        )
-
-        self.studiumProblemsVC = StudiumProblemsViewController(
-            state: state,
-            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) },
-            onOpenSettings: { state.selectDestination(.studiumSettings) }
-        )
-
-        self.studiumSettingsVC = StudiumSettingsViewController(state: state)
 
         super.init(window: window)
         window.delegate = self
@@ -168,16 +147,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             return false
         }
 
-        hostWindowClosure = { [weak self] in self?.window }
         openLoginClosure = { [weak self] in self?.presentLoginSheet(showsCancel: true) }
-        logoutClosure = { [weak self] in self?.handleLogout() }
         exportCurrentClosure = { [weak self] in
             if let doc = self?.state.openDocument {
                 self?.exportDocument(doc)
             }
-        }
-        exportSpecificClosure = { [weak self] doc in
-            self?.exportDocument(doc)
         }
         uploadRequestClosure = { [weak self] urls in
             self?.presentUploadDialog(initialURLs: urls)
@@ -185,14 +159,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         printCurrentClosure = { [weak self] in
             self?.printCurrentDocument()
         }
-        saveViewClosure = { [weak self] in
-            self?.presentSaveViewDialog()
-        }
 
         setupLayout()
         setupGlobalDragIn()
         observeState()
-        refreshAllUI()
+        // The first page follows with the first state change: login, saved session and demo all cause one.
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -215,50 +186,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         topBar.translatesAutoresizingMaskIntoConstraints = false
         workspaceContainer.addSubview(topBar)
-
-        // Document List Workspace (FilterBar + Grid/List + Floating BulkBar)
-        listWorkspace.translatesAutoresizingMaskIntoConstraints = false
-        workspaceContainer.addSubview(listWorkspace)
-
-        filterBar.translatesAutoresizingMaskIntoConstraints = false
-        listWorkspace.addSubview(filterBar)
-
-        let gridView = gridVC.view
-        gridView.translatesAutoresizingMaskIntoConstraints = false
-        listWorkspace.addSubview(gridView)
-
-        let listView = listVC.view
-        listView.translatesAutoresizingMaskIntoConstraints = false
-        listWorkspace.addSubview(listView)
-
-        bulkActionBar.isHidden = true
-        bulkActionBar.translatesAutoresizingMaskIntoConstraints = false
-        listWorkspace.addSubview(bulkActionBar)
-
-        // Attach all secondary & full-page workspaces pinned below topBar
-        let pageViews: [NSView] = [
-            dashboardVC.view,
-            detailVC.view,
-            tasksVC.view,
-            trashVC.view,
-            managementVC.view,
-            studiumCalendarVC.view,
-            studiumEventsVC.view,
-            studiumProblemsVC.view,
-            studiumSettingsVC.view,
-            settingsVC.view
-        ]
-        for pv in pageViews {
-            pv.isHidden = true
-            pv.translatesAutoresizingMaskIntoConstraints = false
-            workspaceContainer.addSubview(pv)
-            NSLayoutConstraint.activate([
-                pv.topAnchor.constraint(equalTo: topBar.bottomAnchor),
-                pv.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor),
-                pv.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
-                pv.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor)
-            ])
-        }
 
         // Global Drag-In Overlay (covers entire window above everything)
         fileDropOverlay.isHidden = true
@@ -291,29 +218,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             topBar.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
             topBar.heightAnchor.constraint(equalToConstant: RedesignTheme.topbarHeight),
 
-            listWorkspace.topAnchor.constraint(equalTo: topBar.bottomAnchor),
-            listWorkspace.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor),
-            listWorkspace.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
-            listWorkspace.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor),
-
-            filterBar.topAnchor.constraint(equalTo: listWorkspace.topAnchor),
-            filterBar.leadingAnchor.constraint(equalTo: listWorkspace.leadingAnchor),
-            filterBar.trailingAnchor.constraint(equalTo: listWorkspace.trailingAnchor),
-
-            gridView.topAnchor.constraint(equalTo: filterBar.bottomAnchor),
-            gridView.leadingAnchor.constraint(equalTo: listWorkspace.leadingAnchor),
-            gridView.trailingAnchor.constraint(equalTo: listWorkspace.trailingAnchor),
-            gridView.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor),
-
-            listView.topAnchor.constraint(equalTo: filterBar.bottomAnchor),
-            listView.leadingAnchor.constraint(equalTo: listWorkspace.leadingAnchor),
-            listView.trailingAnchor.constraint(equalTo: listWorkspace.trailingAnchor),
-            listView.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor),
-
-            bulkActionBar.centerXAnchor.constraint(equalTo: listWorkspace.centerXAnchor),
-            bulkActionBar.leadingAnchor.constraint(greaterThanOrEqualTo: listWorkspace.leadingAnchor, constant: 12),
-            bulkActionBar.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor, constant: -16),
-
             fileDropOverlay.topAnchor.constraint(equalTo: rootView.topAnchor),
             fileDropOverlay.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
             fileDropOverlay.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
@@ -323,6 +227,114 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             toastBanner.leadingAnchor.constraint(greaterThanOrEqualTo: workspaceContainer.leadingAnchor, constant: 16),
             toastBanner.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 10)
         ])
+    }
+
+    // MARK: - Pages
+
+    private var currentPage: Page {
+        if state.openDocument != nil { return .detail }
+        switch state.destination {
+        case .dashboard: return .dashboard
+        case .allDocuments, .inbox, .savedView, .tag, .correspondent, .documentType: return .documents
+        case .tasks: return .tasks
+        case .trash: return .trash
+        case .manage: return .management
+        case .studiumCalendar: return .studiumCalendar
+        case .studiumEvents: return .studiumEvents
+        case .studiumProblems: return .studiumProblems
+        case .studiumSettings: return .studiumSettings
+        case .settings: return .settings
+        }
+    }
+
+    private func makeView(for page: Page) -> NSView {
+        switch page {
+        case .dashboard: return dashboardVC.view
+        case .documents: return makeListWorkspace()
+        case .detail: return detailVC.view
+        case .tasks: return tasksVC.view
+        case .trash: return trashVC.view
+        case .management: return managementVC.view
+        case .studiumCalendar: return studiumCalendarVC.view
+        case .studiumEvents: return studiumEventsVC.view
+        case .studiumProblems: return studiumProblemsVC.view
+        case .studiumSettings: return studiumSettingsVC.view
+        case .settings: return settingsVC.view
+        }
+    }
+
+    /// Only a real page change touches visibility: hiding a view takes the focus from its fields.
+    private func show(_ page: Page) {
+        guard page != shownPage else { return }
+        if let old = shownPage { pageViews[old]?.isHidden = true }
+        shownPage = page
+        if let view = pageViews[page] {
+            view.isHidden = false
+            return
+        }
+        let view = makeView(for: page)
+        pageViews[page] = view
+        view.isHidden = false
+        view.translatesAutoresizingMaskIntoConstraints = false
+        workspaceContainer.addSubview(view, positioned: .below, relativeTo: toastBanner)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor)
+        ])
+    }
+
+    /// Filter bar on top of grid or list, with the floating bulk bar.
+    private func makeListWorkspace() -> NSView {
+        filterBar.translatesAutoresizingMaskIntoConstraints = false
+        listWorkspace.addSubview(filterBar)
+        NSLayoutConstraint.activate([
+            filterBar.topAnchor.constraint(equalTo: listWorkspace.topAnchor),
+            filterBar.leadingAnchor.constraint(equalTo: listWorkspace.leadingAnchor),
+            filterBar.trailingAnchor.constraint(equalTo: listWorkspace.trailingAnchor)
+        ])
+        return listWorkspace
+    }
+
+    private func showDocumentView(_ mode: DisplayMode) {
+        for (other, view) in documentViews where other != mode { view.setIsHidden(true) }
+        if let view = documentViews[mode] {
+            view.setIsHidden(false)
+            return
+        }
+        let view = mode == .grid ? gridVC.view : listVC.view
+        documentViews[mode] = view
+        view.translatesAutoresizingMaskIntoConstraints = false
+        listWorkspace.addSubview(view, positioned: .above, relativeTo: filterBar)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: filterBar.bottomAnchor),
+            view.leadingAnchor.constraint(equalTo: listWorkspace.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: listWorkspace.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor)
+        ])
+    }
+
+    private func refreshBulkBar() {
+        guard state.isSelectionMode && !state.selectedDocumentIDs.isEmpty else {
+            bulkBarPresenter?.setVisible(false)
+            return
+        }
+        if bulkBarPresenter == nil {
+            bulkActionBar.isHidden = true
+            bulkActionBar.translatesAutoresizingMaskIntoConstraints = false
+            listWorkspace.addSubview(bulkActionBar)
+            NSLayoutConstraint.activate([
+                bulkActionBar.centerXAnchor.constraint(equalTo: listWorkspace.centerXAnchor),
+                bulkActionBar.leadingAnchor.constraint(greaterThanOrEqualTo: listWorkspace.leadingAnchor, constant: 12),
+                bulkActionBar.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor, constant: -16)
+            ])
+            bulkBarPresenter = FadingPresenter(bulkActionBar, travel: 8)
+            updateCompactModes()
+        }
+        bulkActionBar.updateGlass(state.isGlassEnabled)
+        bulkActionBar.refresh()
+        bulkBarPresenter?.setVisible(true)
     }
 
     private func setupGlobalDragIn() {
@@ -367,15 +379,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
-    @objc private func stateDidChange() {
-        refreshAllUI()
+    @objc private func stateDidChange(_ notification: Notification) {
+        refresh(notification.stateChange)
     }
 
     @objc private func toastDidChange() {
         if let msg = state.toastMessage, !msg.isEmpty {
             toastBanner.show(message: msg, isError: state.toastIsError)
+            toastPresenter.setVisible(true)
         } else {
-            toastBanner.isHidden = true
+            toastPresenter.setVisible(false)
         }
     }
 
@@ -383,8 +396,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let enabled = state.isGlassEnabled
         sidebarVC.updateGlass(enabled)
         topBar.updateGlass(enabled)
-        detailVC.updateGlass(enabled)
-        bulkActionBar.updateGlass(enabled)
+        if pageViews[.detail] != nil { detailVC.updateGlass(enabled) }
+        if bulkBarPresenter != nil { bulkActionBar.updateGlass(enabled) }
         fileDropOverlay.updateGlass(enabled)
     }
 
@@ -397,7 +410,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func confirmDiscardingChanges() -> Bool {
-        return state.openDocument == nil || detailVC.confirmDiscardingChanges()
+        return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
 
     private func updateCompactModes() {
@@ -405,7 +418,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let width = (window?.contentView?.bounds.width ?? 0) - sidebar - 2 * RedesignTheme.shellGap
         guard width > 0 else { return }
         topBar.updateCompactMode(availableWidth: width)
-        bulkActionBar.updateCompactMode(availableWidth: width)
+        if bulkBarPresenter != nil { bulkActionBar.updateCompactMode(availableWidth: width) }
     }
 
     @objc private func sessionUnauthorized() {
@@ -431,95 +444,106 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// Shows the current state right now, without waiting for the next pass of the run loop.
     func refreshAllUI() {
-        sidebarWidthConstraint?.constant = state.isSidebarCollapsed
-            ? RedesignTheme.sidebarCollapsedWidth
-            : RedesignTheme.sidebarWidth
+        state.flushPendingChanges()
+        refresh(.all)
+    }
 
+    // Changes a part of the window does not show. Everything else reaches it.
+    private static let sidebarIgnores: StateChange = [
+        .documents, .selection, .listStatus, .filters, .badges, .uploads, .versionInbox
+    ]
+    private static let topBarIgnores: StateChange = [.badges, .selection, .trash, .counters, .studium]
+    private static let documentsIgnore: StateChange = [.tasks, .uploads, .trash, .versionInbox, .counters, .studium]
+    private static let detailIgnores: StateChange = [
+        .selection, .listStatus, .badges, .counters, .tasks, .uploads, .trash, .versionInbox
+    ]
+    private static let otherPagesIgnore: StateChange = [.selection, .badges, .uploads, .versionInbox]
+
+    private func refresh(_ change: StateChange) {
+        let formerSidebarWidth = updateSidebarWidth()
         updateCompactModes()
 
-        let inDetail = (state.openDocument != nil)
-        if !inDetail { detailVC.resetIfClosed() }
+        let page = currentPage
+        let isNewPage = page != shownPage
+        if page != .detail, pageViews[.detail] != nil { detailVC.resetIfClosed() }
+        show(page)
 
-        let studiumKey = inDetail ? nil : "\(state.destination)|\(state.studiumDataVersion)"
-        let studiumNeedsLoad = (studiumKey != shownStudiumKey)
-        shownStudiumKey = studiumKey
+        if isNewPage || !Self.sidebarIgnores.isSuperset(of: change) { sidebarVC.refresh() }
+        if isNewPage || !Self.topBarIgnores.isSuperset(of: change) { topBar.refresh() }
 
-        let settingsWereHidden = settingsVC.view.isHidden
+        // A page that was hidden has missed changes.
+        func concerns(_ ignored: StateChange) -> Bool { isNewPage || !ignored.isSuperset(of: change) }
 
-        // Hide all workspaces first
-        dashboardVC.view.isHidden = true
-        listWorkspace.isHidden = true
-        detailVC.view.isHidden = true
-        tasksVC.view.isHidden = true
-        trashVC.view.isHidden = true
-        managementVC.view.isHidden = true
-        studiumCalendarVC.view.isHidden = true
-        studiumEventsVC.view.isHidden = true
-        studiumProblemsVC.view.isHidden = true
-        studiumSettingsVC.view.isHidden = true
-        settingsVC.view.isHidden = (inDetail || state.destination != .settings)
-
-        sidebarVC.refresh()
-        topBar.refresh()
-
-        if inDetail {
-            detailVC.view.isHidden = false
-            detailVC.refresh()
-        } else {
-            switch state.destination {
-            case .dashboard:
-                dashboardVC.view.isHidden = false
-                dashboardVC.refresh()
-            case .allDocuments, .inbox, .savedView, .tag, .correspondent, .documentType:
-                listWorkspace.isHidden = false
-                let showGrid = (state.displayMode == .grid)
-                gridVC.view.isHidden = !showGrid
-                listVC.view.isHidden = showGrid
-                filterBar.refresh()
-                if showGrid {
-                    gridVC.refresh()
-                } else {
-                    listVC.refresh()
-                }
-                let showBulk = state.isSelectionMode && !state.selectedDocumentIDs.isEmpty
-                bulkActionBar.isHidden = !showBulk
-                if showBulk {
-                    bulkActionBar.updateGlass(state.isGlassEnabled)
-                    bulkActionBar.refresh()
-                }
-            case .tasks:
-                tasksVC.view.isHidden = false
-                tasksVC.refresh()
-            case .trash:
-                trashVC.view.isHidden = false
-                trashVC.refresh()
-            case .manage:
-                managementVC.view.isHidden = false
-                managementVC.refresh()
-            case .studiumCalendar:
-                studiumCalendarVC.view.isHidden = false
-                if studiumNeedsLoad { studiumCalendarVC.refresh() }
-            case .studiumEvents:
-                studiumEventsVC.view.isHidden = false
-                if studiumNeedsLoad { studiumEventsVC.refresh() }
-            case .studiumProblems:
-                studiumProblemsVC.view.isHidden = false
-                if studiumNeedsLoad { studiumProblemsVC.refresh() }
-            case .studiumSettings:
-                studiumSettingsVC.view.isHidden = false
-                if studiumNeedsLoad { studiumSettingsVC.refresh() }
-            case .settings:
-                settingsVC.refresh()
-                if settingsWereHidden { settingsVC.updateStorage() }
-            }
+        switch page {
+        case .detail:
+            if concerns(Self.detailIgnores) { detailVC.refresh() }
+        case .documents:
+            if concerns(Self.documentsIgnore) { refreshDocumentsPage() }
+        case .dashboard:
+            if concerns(Self.otherPagesIgnore) { dashboardVC.refresh() }
+        case .tasks:
+            if concerns(Self.otherPagesIgnore) { tasksVC.refresh() }
+        case .trash:
+            if concerns(Self.otherPagesIgnore) { trashVC.refresh() }
+        case .management:
+            if concerns(Self.otherPagesIgnore) { managementVC.refresh() }
+        case .settings:
+            if concerns(Self.otherPagesIgnore) { settingsVC.refresh() }
+            if isNewPage { settingsVC.updateStorage() }
+        case .studiumCalendar, .studiumEvents, .studiumProblems, .studiumSettings:
+            break
         }
+        refreshStudiumPage(page)
 
-        if let doc = state.openDocument {
-            window?.title = "\(doc.displayTitle) — Paperless"
+        let title = (state.openDocument?.displayTitle ?? state.pageTitle) + " — Paperless"
+        if window?.title != title { window?.title = title }
+
+        if let formerWidth = formerSidebarWidth { animateSidebar(from: formerWidth) }
+    }
+
+    private func refreshDocumentsPage() {
+        showDocumentView(state.displayMode)
+        filterBar.refresh()
+        if state.displayMode == .grid {
+            gridVC.refresh()
         } else {
-            window?.title = "\(state.pageTitle) — Paperless"
+            listVC.refresh()
         }
+        refreshBulkBar()
+    }
+
+    /// Study pages fetch their data themselves, when they are opened and when it has changed.
+    private func refreshStudiumPage(_ page: Page) {
+        let key = page == .detail ? nil : "\(state.destination)|\(state.studiumDataVersion)"
+        guard key != shownStudiumKey else { return }
+        shownStudiumKey = key
+        switch page {
+        case .studiumCalendar: studiumCalendarVC.refresh()
+        case .studiumEvents: studiumEventsVC.refresh()
+        case .studiumProblems: studiumProblemsVC.refresh()
+        case .studiumSettings: studiumSettingsVC.refresh()
+        default: break
+        }
+    }
+
+    /// Returns the former width if it was changed.
+    private func updateSidebarWidth() -> CGFloat? {
+        let width = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
+        guard let constraint = sidebarWidthConstraint, constraint.constant != width else { return nil }
+        let formerWidth = constraint.constant
+        constraint.constant = width
+        return formerWidth
+    }
+
+    /// The new layout is in place already; sidebar and page glide there from the old one.
+    private func animateSidebar(from formerWidth: CGFloat) {
+        guard let window = window, window.isVisible, !Motion.isReduced else { return }
+        window.layoutIfNeeded()
+        let width = sidebarWidthConstraint?.constant ?? formerWidth
+        sidebarVC.animateWidth(from: formerWidth)
+        Motion.slide(workspaceContainer, fromX: formerWidth - width)
     }
 
     func focusSearchField() {
@@ -530,7 +554,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func printCurrentDocument() {
-        if state.openDocument != nil {
+        if state.openDocument != nil, pageViews[.detail] != nil {
             detailVC.printCurrentDocument()
         }
     }
@@ -644,6 +668,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         state.activateDemoMode()
 
         func snap(_ filename: String) {
+            state.flushPendingChanges()
             window.layoutIfNeeded()
             rootView.layoutSubtreeIfNeeded()
             guard let rep = rootView.bitmapImageRepForCachingDisplay(in: rootView.bounds) else { return }
@@ -874,7 +899,6 @@ private final class ToastBannerView: NSView {
     func show(message: String, isError: Bool) {
         self.isError = isError
         label.stringValue = message
-        isHidden = false
         applyColors()
     }
 

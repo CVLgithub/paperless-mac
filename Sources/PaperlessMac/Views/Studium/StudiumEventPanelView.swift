@@ -16,6 +16,18 @@ final class StudiumEventPanelView: NSView {
     private var isSaving: Bool = false
     private var gapFetchGeneration: Int = 0
 
+    private struct LinkedDocuments: Equatable {
+        let event: StudiumEvent
+        let typeNames: [String?]
+    }
+    private struct GapDocuments: Equatable {
+        let event: StudiumEvent
+        let documents: [StudiumUnassignedDocument]
+        let isSaving: Bool
+    }
+    private var shownLinkedDocuments: LinkedDocuments?
+    private var shownGapDocuments: GapDocuments?
+
     private let scrollView = NSScrollView()
     private let documentContainer = StudiumFlippedView()
     private let contentStack = NSStackView()
@@ -87,19 +99,14 @@ final class StudiumEventPanelView: NSView {
     }
 
     func showEvent(_ event: StudiumEvent?, unassignedCandidates: [StudiumUnassignedDocument] = []) {
+        if event?.id != currentEvent?.id { fetchedGapCandidates = [] }
         currentEvent = event
         passedUnassignedCandidates = unassignedCandidates
-        fetchedGapCandidates = []
         gapFetchGeneration += 1
 
-        guard let event = event else {
-            scrollView.isHidden = true
-            emptyLabel.isHidden = false
-            return
-        }
-
-        scrollView.isHidden = false
-        emptyLabel.isHidden = true
+        scrollView.setIsHidden(event == nil)
+        emptyLabel.setIsHidden(event != nil)
+        guard let event = event else { return }
         renderEvent(event)
 
         // If no candidates were supplied externally and this is a gap event, fetch a ±3 day window
@@ -453,17 +460,17 @@ final class StudiumEventPanelView: NSView {
         colorDot.dotColor = RedesignTheme.studiumColor(hex: colorHex, fallbackID: event.series?.correspondent ?? event.id)
 
         let title = StudiumLogic.eventTitle(event)
-        titleLabel.stringValue = title
+        titleLabel.setText(title)
 
         if event.label != nil && !event.summary.isEmpty && event.summary != title {
-            summaryLabel.stringValue = event.summary
-            summaryLabel.isHidden = false
+            summaryLabel.setText(event.summary)
+            summaryLabel.setIsHidden(false)
         } else if let series = event.series {
-            summaryLabel.stringValue = "\(series.correspondentName) · \(series.name)"
-            summaryLabel.isHidden = false
+            summaryLabel.setText("\(series.correspondentName) · \(series.name)")
+            summaryLabel.setIsHidden(false)
         } else {
-            summaryLabel.stringValue = ""
-            summaryLabel.isHidden = true
+            summaryLabel.setText("")
+            summaryLabel.setIsHidden(true)
         }
 
         let statusTone: StudiumChipView.Tone
@@ -489,7 +496,7 @@ final class StudiumEventPanelView: NSView {
             statusIcon = .calendar
         }
         statusChip.configure(text: event.status.germanLabel, tone: statusTone, icon: statusIcon)
-        frozenChip.isHidden = !event.frozen
+        frozenChip.setIsHidden(!event.frozen)
 
         var factLines: [String] = []
         let dateStr = StudiumLogic.formatWeekdayDate(StudiumLogic.eventDate(event))
@@ -504,15 +511,15 @@ final class StudiumEventPanelView: NSView {
         if let num = event.number {
             factLines.append("Nummer: \(StudiumLogic.pad2(num))")
         }
-        factsLabel.stringValue = factLines.joined(separator: "\n")
+        factsLabel.setText(factLines.joined(separator: "\n"))
 
         // Pending number banner
-        pendingBanner.isHidden = !event.indexPending
+        pendingBanner.setIsHidden(!event.indexPending)
         insertIndexButton.isEnabled = !isSaving
         appendIndexButton.isEnabled = !isSaving
 
         // Attendance section
-        attendanceSection.isHidden = event.allDay
+        attendanceSection.setIsHidden(event.allDay)
         if !event.allDay {
             let effText: String
             if let eff = event.effectiveAttendance {
@@ -521,7 +528,7 @@ final class StudiumEventPanelView: NSView {
             } else {
                 effText = "Aktuell: Offen (nicht erfasst)"
             }
-            attendanceEffectiveLabel.stringValue = effText
+            attendanceEffectiveLabel.setText(effText)
 
             attendanceOpenBtn.pillStyle = (event.attendance == nil) ? .activePill : .neutral
             attendancePresentBtn.pillStyle = (event.attendance == .present) ? .activePill : .neutral
@@ -535,32 +542,33 @@ final class StudiumEventPanelView: NSView {
         }
 
         // Status switches
-        cancelledCheckbox.state = event.cancelled ? .on : .off
+        let cancelledState: NSControl.StateValue = event.cancelled ? .on : .off
+        if cancelledCheckbox.state != cancelledState { cancelledCheckbox.state = cancelledState }
         cancelledCheckbox.isEnabled = !isSaving
 
         if event.status == .gap {
-            doneActionRow.isHidden = false
-            doneHintLabel.stringValue = event.documents.isEmpty
+            doneActionRow.setIsHidden(false)
+            doneHintLabel.setText(event.documents.isEmpty
                 ? "Zu diesem Termin gibt es noch keine Mitschrift."
-                : "Material vorhanden, aber noch keine Mitschrift zugeordnet."
+                : "Material vorhanden, aber noch keine Mitschrift zugeordnet.")
             doneButton.title = "Als erledigt markieren"
             doneButton.pillStyle = .accentSoft
             doneButton.isEnabled = !isSaving
         } else if event.status == .done || event.done {
-            doneActionRow.isHidden = false
-            doneHintLabel.stringValue = "Als erledigt markiert – für diesen Termin ist kein Dokument erforderlich."
+            doneActionRow.setIsHidden(false)
+            doneHintLabel.setText("Als erledigt markiert – für diesen Termin ist kein Dokument erforderlich.")
             doneButton.title = "Erledigt zurücknehmen"
             doneButton.pillStyle = .neutral
             doneButton.isEnabled = !isSaving
         } else if event.status == .optional {
-            doneActionRow.isHidden = false
-            doneHintLabel.stringValue = "Diese Veranstaltung erfordert kein Dokument."
-            doneButton.isHidden = true
+            doneActionRow.setIsHidden(false)
+            doneHintLabel.setText("Diese Veranstaltung erfordert kein Dokument.")
+            doneButton.setIsHidden(true)
         } else {
-            doneActionRow.isHidden = true
+            doneActionRow.setIsHidden(true)
         }
         if event.status != .optional {
-            doneButton.isHidden = false
+            doneButton.setIsHidden(false)
         }
 
         // Linked documents
@@ -568,10 +576,15 @@ final class StudiumEventPanelView: NSView {
 
         // Gap / unassigned documents
         renderGapDocuments(for: event)
-        applyAppearance()
     }
 
     private func renderLinkedDocuments(for event: StudiumEvent) {
+        let content = LinkedDocuments(
+            event: event,
+            typeNames: event.documents.map { state.documentTypeName(for: $0.documentType) }
+        )
+        guard content != shownLinkedDocuments else { return }
+        shownLinkedDocuments = content
         clearStack(docsListStack)
 
         if event.documents.isEmpty {
@@ -662,8 +675,6 @@ final class StudiumEventPanelView: NSView {
     }
 
     private func renderGapDocuments(for event: StudiumEvent) {
-        clearStack(gapListStack)
-
         let combined = passedUnassignedCandidates.isEmpty ? fetchedGapCandidates : passedUnassignedCandidates
         let eventDay = StudiumLogic.eventDayKey(event)
         let eventCorr = event.series?.correspondent
@@ -686,8 +697,12 @@ final class StudiumEventPanelView: NSView {
         }
 
         let shouldShow = !candidates.isEmpty || (event.status == .gap && !passedUnassignedCandidates.isEmpty)
-        gapSection.isHidden = !shouldShow || candidates.isEmpty
+        gapSection.setIsHidden(!shouldShow || candidates.isEmpty)
 
+        let content = GapDocuments(event: event, documents: candidates, isSaving: isSaving)
+        guard content != shownGapDocuments else { return }
+        shownGapDocuments = content
+        clearStack(gapListStack)
         for doc in candidates {
             let row = makeGapDocumentRow(doc: doc, event: event)
             gapListStack.addArrangedSubview(row)
@@ -819,9 +834,7 @@ final class StudiumEventPanelView: NSView {
             self.isSaving = false
             switch result {
             case .success(let updated):
-                self.currentEvent = updated
-                self.renderEvent(updated)
-                self.onEventUpdated(updated)
+                self.adopt(updated)
             case .failure(let err):
                 self.state.showToast(err.userMessage, isError: true)
                 if let ev = self.currentEvent {
@@ -877,11 +890,18 @@ final class StudiumEventPanelView: NSView {
         state.fetchStudiumEvent(id: event.id) { [weak self] result in
             guard let self = self else { return }
             if case .success(let updated) = result {
-                self.currentEvent = updated
-                self.renderEvent(updated)
-                self.onEventUpdated(updated)
+                self.adopt(updated)
+            } else if let current = self.currentEvent {
+                self.renderEvent(current)
             }
         }
+    }
+
+    /// The user may have chosen another event while this one was on its way.
+    private func adopt(_ updated: StudiumEvent) {
+        if currentEvent?.id == updated.id { currentEvent = updated }
+        if let current = currentEvent { renderEvent(current) }
+        onEventUpdated(updated)
     }
 
     private func clearStack(_ stack: NSStackView) {

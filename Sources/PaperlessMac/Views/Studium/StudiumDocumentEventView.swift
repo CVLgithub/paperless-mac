@@ -53,6 +53,10 @@ final class StudiumDocumentEventView: NSView {
     }
 
     func update(document: PaperlessDocument) {
+        if document.id != self.document.id {
+            assignment = nil
+            isBusy = false
+        }
         self.document = document
         reload()
     }
@@ -323,9 +327,10 @@ final class StudiumDocumentEventView: NSView {
             documentCreated: document.effectiveCreatedDateString,
             correspondentId: document.correspondent,
             currentEventId: assignment?.event?.id
-        ) { [weak self] updated in
-            self?.assignment = updated
-            self?.updateUI()
+        ) { [weak self, docId = document.id] updated in
+            guard let self = self, self.document.id == docId else { return }
+            self.assignment = updated
+            self.updateUI()
         }
         sheet.presentSheet(from: hostWindowProvider() ?? window)
     }
@@ -335,8 +340,8 @@ final class StudiumDocumentEventView: NSView {
         isBusy = true
         updateUI()
 
-        state.resetStudiumDocumentAssignment(documentId: document.id) { [weak self] result in
-            guard let self = self else { return }
+        state.resetStudiumDocumentAssignment(documentId: document.id) { [weak self, docId = document.id] result in
+            guard let self = self, self.document.id == docId else { return }
             self.isBusy = false
             switch result {
             case .success(let updated):
@@ -354,8 +359,8 @@ final class StudiumDocumentEventView: NSView {
         isBusy = true
         updateUI()
 
-        state.renameStudiumDocument(documentId: document.id) { [weak self] result in
-            guard let self = self else { return }
+        state.renameStudiumDocument(documentId: document.id) { [weak self, docId = document.id] result in
+            guard let self = self, self.document.id == docId else { return }
             self.isBusy = false
             switch result {
             case .success(let updated):
@@ -378,8 +383,8 @@ final class StudiumDocumentEventView: NSView {
             nextDismissed.append(hint)
         }
 
-        state.setStudiumDismissedHints(documentId: document.id, hints: nextDismissed) { [weak self] result in
-            guard let self = self else { return }
+        state.setStudiumDismissedHints(documentId: document.id, hints: nextDismissed) { [weak self, docId = document.id] result in
+            guard let self = self, self.document.id == docId else { return }
             self.isBusy = false
             switch result {
             case .success(let updated):

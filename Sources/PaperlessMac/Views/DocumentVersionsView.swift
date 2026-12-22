@@ -31,6 +31,7 @@ final class DocumentVersionsView: NSView {
     private let statusDismissButton = NSButton()
 
     private var rowViews: [VersionRowView] = []
+    private var shownList: (versions: [DocumentVersionInfo], selectedID: Int?)?
 
     init(state: AppState) {
         self.state = state
@@ -89,7 +90,6 @@ final class DocumentVersionsView: NSView {
         self.selectedVersionId = selectedVersionId ?? normalized.first?.id
         rebuildList()
         updateStatusBanner()
-        applyColors()
     }
 
     private func setupUI() {
@@ -207,6 +207,8 @@ final class DocumentVersionsView: NSView {
     }
 
     private func rebuildList() {
+        if let shown = shownList, shown.versions == versions, shown.selectedID == selectedVersionId { return }
+        shownList = (versions, selectedVersionId)
         for sub in listStack.arrangedSubviews {
             listStack.removeArrangedSubview(sub)
             sub.removeFromSuperview()
@@ -284,7 +286,7 @@ final class DocumentVersionsView: NSView {
             statusBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
         } else {
             statusBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-            statusBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.25), for: appearance)
+            statusBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.25), for: appearance)
         }
     }
 
@@ -742,7 +744,7 @@ private final class VersionRowView: NSView {
         let appearance = effectiveAppearance
         if isSelected {
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.45), for: appearance)
+            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.45), for: appearance)
             radioOuter.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
             radioInner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
         } else {

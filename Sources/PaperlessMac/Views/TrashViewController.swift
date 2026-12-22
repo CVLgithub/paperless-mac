@@ -28,7 +28,15 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
     private let emptyTitleLabel = NSTextField(labelWithString: "Der Papierkorb ist leer.")
     private let emptySubtitleLabel = NSTextField(labelWithString: "Gelöschte Dokumente erscheinen hier, bis sie wiederhergestellt oder endgültig entfernt werden.")
 
+    private struct Row: Equatable {
+        let document: PaperlessDocument
+        let meta: String
+        let isSelected: Bool
+        let isBusy: Bool
+    }
+
     private var trashedDocs: [PaperlessDocument] = []
+    private var rows: [Row] = []
     private var selectedIDs: Set<Int> = []
     private var isBusy = false
 
@@ -253,26 +261,30 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
 
         let total = max(state.trashedTotalCount, trashedDocs.count)
         if state.isLoadingTrash && trashedDocs.isEmpty {
-            subtitleLabel.stringValue = "Papierkorb wird geladen …"
+            subtitleLabel.setText("Papierkorb wird geladen …")
         } else if total == 0 {
-            subtitleLabel.stringValue = "Keine gelöschten Dokumente"
+            subtitleLabel.setText("Keine gelöschten Dokumente")
         } else {
             let base = total == 1 ? "1 gelöschtes Dokument" : "\(total) gelöschte Dokumente"
             if !selectedIDs.isEmpty {
-                subtitleLabel.stringValue = "\(base) · \(selectedIDs.count) ausgewählt"
+                subtitleLabel.setText("\(base) · \(selectedIDs.count) ausgewählt")
             } else {
-                subtitleLabel.stringValue = base
+                subtitleLabel.setText(base)
             }
         }
 
         let hasItems = !trashedDocs.isEmpty
         let hasSelection = !selectedIDs.isEmpty
 
-        restoreSelectedButton.isEnabled = hasSelection && !isBusy
-        emptyTrashButton.isEnabled = hasItems && !isBusy
-        selectionBar.isHidden = !hasItems
-        deleteSelectedButton.isHidden = !hasSelection
-        deleteSelectedButton.isEnabled = hasSelection && !isBusy
+        for (button, isEnabled) in [
+            (restoreSelectedButton as NSButton, hasSelection && !isBusy),
+            (emptyTrashButton as NSButton, hasItems && !isBusy),
+            (deleteSelectedButton as NSButton, hasSelection && !isBusy)
+        ] where button.isEnabled != isEnabled {
+            button.isEnabled = isEnabled
+        }
+        selectionBar.setIsHidden(!hasItems)
+        deleteSelectedButton.setIsHidden(!hasSelection)
 
         if !hasItems || selectedIDs.isEmpty {
             selectAllCheckbox.state = .off
@@ -282,19 +294,33 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
             selectAllCheckbox.state = .mixed
         }
 
-        tableView.reloadData()
+        let old = rows
+        rows = trashedDocs.map {
+            Row(document: $0, meta: meta(for: $0), isSelected: selectedIDs.contains($0.id), isBusy: isBusy)
+        }
+        tableView.showRows(rows, replacing: old) { [weak self] view, row in
+            if let self = self, let cell = view as? TrashRowCellView { self.configure(cell, with: self.rows[row]) }
+        }
 
         let showEmpty = trashedDocs.isEmpty
-        emptyContainer.isHidden = !showEmpty
+        emptyContainer.setIsHidden(!showEmpty)
         if showEmpty {
             if state.isLoadingTrash {
-                emptyTitleLabel.stringValue = "Papierkorb wird geladen …"
-                emptySubtitleLabel.stringValue = "Bitte einen Moment Geduld."
+                emptyTitleLabel.setText("Papierkorb wird geladen …")
+                emptySubtitleLabel.setText("Bitte einen Moment Geduld.")
             } else {
-                emptyTitleLabel.stringValue = "Der Papierkorb ist leer."
-                emptySubtitleLabel.stringValue = "Gelöschte Dokumente erscheinen hier, bis sie wiederhergestellt oder endgültig entfernt werden."
+                emptyTitleLabel.setText("Der Papierkorb ist leer.")
+                emptySubtitleLabel.setText("Gelöschte Dokumente erscheinen hier, bis sie wiederhergestellt oder endgültig entfernt werden.")
             }
         }
+    }
+
+    private func meta(for document: PaperlessDocument) -> String {
+        let parts = [
+            state.correspondentName(for: document.correspondent),
+            state.documentTypeName(for: document.documentType)
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? "Kein Korrespondent" : parts.joined(separator: " · ")
     }
 
     // MARK: - Actions
@@ -446,7 +472,7 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
     // MARK: - NSTableViewDataSource / Delegate
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        trashedDocs.count
+        rows.count
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
@@ -454,21 +480,26 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard row >= 0, row < trashedDocs.count else { return nil }
-        let doc = trashedDocs[row]
+        guard rows.indices.contains(row) else { return nil }
         let cell = (tableView.makeView(withIdentifier: Self.rowCellID, owner: self) as? TrashRowCellView)
             ?? TrashRowCellView()
         cell.identifier = Self.rowCellID
+        configure(cell, with: rows[row])
+        return cell
+    }
+
+    private func configure(_ cell: TrashRowCellView, with row: Row) {
+        let doc = row.document
         cell.configure(
             document: doc,
+            meta: row.meta,
             state: state,
-            isSelected: selectedIDs.contains(doc.id),
-            isBusy: isBusy,
+            isSelected: row.isSelected,
+            isBusy: row.isBusy,
             onToggleSelect: { [weak self] in self?.toggleSelection(for: doc.id) },
             onRestore: { [weak self] in self?.performRestore(ids: [doc.id]) },
             onDeletePermanently: { [weak self] in self?.confirmDeleteSingle(doc) }
         )
-        return cell
     }
 }
 
@@ -579,8 +610,12 @@ private final class TrashRowCellView: NSTableCellView {
     private let restoreButton = PillIconButton(icon: .restore, title: "Wiederherstellen")
     private let deleteButton = TrashDangerButton(icon: .trash, title: "Endgültig löschen")
 
+    private static let thumbnailSize: CGFloat = 96
     private var documentID: Int?
-    private var thumbnailToken: ThumbnailToken?
+    private lazy var thumbnail = DocumentThumbnailLoader(maxPixelSize: Self.thumbnailSize) { [weak self] image in
+        self?.thumbView.image = image
+        self?.applyColors()
+    }
     private var isRowSelected = false
     private var onToggleSelect: (() -> Void)?
     private var onRestore: (() -> Void)?
@@ -731,10 +766,7 @@ private final class TrashRowCellView: NSTableCellView {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        thumbnailToken?.cancel()
-        thumbnailToken = nil
-        thumbView.image = nil
-        documentID = nil
+        thumbnail.cancel()
         onToggleSelect = nil
         onRestore = nil
         onDeletePermanently = nil
@@ -742,6 +774,7 @@ private final class TrashRowCellView: NSTableCellView {
 
     func configure(
         document: PaperlessDocument,
+        meta: String,
         state: AppState,
         isSelected: Bool,
         isBusy: Bool,
@@ -749,8 +782,8 @@ private final class TrashRowCellView: NSTableCellView {
         onRestore: @escaping () -> Void,
         onDeletePermanently: @escaping () -> Void
     ) {
-        thumbnailToken?.cancel()
-        self.documentID = document.id
+        let isSameDocument = documentID == document.id
+        documentID = document.id
         self.isRowSelected = isSelected
         self.onToggleSelect = onToggleSelect
         self.onRestore = onRestore
@@ -772,14 +805,7 @@ private final class TrashRowCellView: NSTableCellView {
 
         versionBadge.isHidden = (document.rootDocument == nil)
 
-        var metaParts: [String] = []
-        if let corr = state.correspondentName(for: document.correspondent), !corr.isEmpty {
-            metaParts.append(corr)
-        }
-        if let type = state.documentTypeName(for: document.documentType), !type.isEmpty {
-            metaParts.append(type)
-        }
-        metaLabel.stringValue = metaParts.isEmpty ? "Kein Korrespondent" : metaParts.joined(separator: " · ")
+        metaLabel.stringValue = meta
 
         if let deletedRaw = document.deletedAt, !deletedRaw.isEmpty {
             if let date = DateFormatting.parsePaperlessDate(deletedRaw) {
@@ -797,28 +823,13 @@ private final class TrashRowCellView: NSTableCellView {
             pagesLabel.stringValue = "–"
         }
 
-        thumbView.image = nil
         applyColors()
-
-        let expectedID = document.id
-        let demoCtx: (correspondent: String?, docType: String?, tags: [String])? = state.isDemoMode
-            ? (
-                correspondent: state.correspondentName(for: document.correspondent),
-                docType: state.documentTypeName(for: document.documentType),
-                tags: state.tagNames(for: document.tags ?? [])
-            )
-            : nil
-
-        thumbnailToken = ThumbnailCache.shared.loadThumbnail(
-            for: document,
-            maxPixelSize: 96,
-            apiClient: state.apiClient,
-            demoContext: demoCtx
-        ) { [weak self] image in
-            guard let self = self, self.documentID == expectedID else { return }
-            self.thumbView.image = image
-            self.applyColors()
-        }
+        thumbnail.load(
+            document,
+            key: ThumbnailCache.shared.key(for: document, maxPixelSize: Self.thumbnailSize),
+            isSameDocument: isSameDocument,
+            state: state
+        )
     }
 
     @objc private func checkboxToggled() { onToggleSelect?() }

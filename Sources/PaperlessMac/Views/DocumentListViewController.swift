@@ -10,6 +10,17 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
     private enum TableRow {
         case section(title: String, count: Int)
         case document(PaperlessDocument)
+
+        var documentID: Int? {
+            if case .document(let doc) = self { return doc.id }
+            return nil
+        }
+    }
+
+    /// Tells rows apart; a document that moves to another section is a new row there.
+    private struct RowKey: Hashable {
+        let section: DocumentTimeGroup.Key
+        let documentID: Int?
     }
 
     private let state: AppState
@@ -19,6 +30,10 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
     private let scrollView = NSScrollView()
     private let tableView = KeyHandlingTableView()
     private var rows: [TableRow] = []
+    private var groups: [DocumentTimeGroup] = []
+    private var shownListIdentity: Int?
+    private var isRestoringSelection = false
+    private lazy var emptyState = DocumentEmptyStateView(onRetry: { [weak self] in self?.state.reloadDocuments() })
 
     init(
         state: AppState,
@@ -73,18 +88,17 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(studiumBadgesDidChange),
-            name: .paperlessStudiumDidChange,
-            object: state
-        )
+        emptyState.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(emptyState)
 
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12)
+            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+
+            emptyState.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            emptyState.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: -24)
         ])
     }
 
@@ -92,24 +106,100 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         NotificationCenter.default.removeObserver(self)
     }
 
-    @objc private func studiumBadgesDidChange() {
-        if !view.isHidden {
-            tableView.reloadData()
+    /// Changes only what differs from what is shown.
+    func refresh() {
+        emptyState.update(state: state)
+        let newGroups = state.groupedDocuments
+        let isNewList = shownListIdentity != state.listIdentity
+        var update = DocumentListUpdate.between(old: groups, new: newGroups)
+        if case .partial = update, isNewList { update = .reload }
+
+        switch update {
+        case .unchanged:
+            setGroups(newGroups)
+            updateAvailableRows()
+        case .partial:
+            applyPartialUpdate(newGroups)
+            updateAvailableRows()
+        case .reload:
+            reload(with: newGroups)
+        }
+        if isNewList, shownListIdentity != nil, update != .unchanged { scrollToTop() }
+        shownListIdentity = state.listIdentity
+    }
+
+    private func setGroups(_ newGroups: [DocumentTimeGroup]) {
+        guard groups != newGroups else { return }
+        groups = newGroups
+        rows = newGroups.flatMap { group -> [TableRow] in
+            let documents = group.documents.map { TableRow.document($0) }
+            guard !group.label.isEmpty else { return documents }
+            return [.section(title: group.label, count: documents.count)] + documents
         }
     }
 
-    func refresh() {
-        var flat: [TableRow] = []
-        for group in state.groupedDocuments {
-            if !group.label.isEmpty {
-                flat.append(.section(title: group.label, count: group.documents.count))
-            }
-            for doc in group.documents {
-                flat.append(.document(doc))
-            }
+    private func rowKeys() -> [RowKey] {
+        groups.flatMap { group -> [RowKey] in
+            let keys = group.documents.map { RowKey(section: group.key, documentID: $0.id) }
+            return group.label.isEmpty ? keys : [RowKey(section: group.key, documentID: nil)] + keys
         }
-        rows = flat
+    }
+
+    private func applyPartialUpdate(_ newGroups: [DocumentTimeGroup]) {
+        let oldKeys = rowKeys()
+        setGroups(newGroups)
+        let newKeys = rowKeys()
+        let oldSet = Set(oldKeys)
+        let newSet = Set(newKeys)
+        let removed = IndexSet(oldKeys.indices.filter { !newSet.contains(oldKeys[$0]) })
+        let inserted = IndexSet(newKeys.indices.filter { !oldSet.contains(newKeys[$0]) })
+        tableView.beginUpdates()
+        if !removed.isEmpty { tableView.removeRows(at: removed, withAnimation: []) }
+        if !inserted.isEmpty { tableView.insertRows(at: inserted, withAnimation: []) }
+        tableView.endUpdates()
+    }
+
+    private func reload(with newGroups: [DocumentTimeGroup]) {
+        let selected = tableView.selectedRow
+        let selectedID = rows.indices.contains(selected) ? rows[selected].documentID : nil
+        setGroups(newGroups)
+        isRestoringSelection = true
+        defer { isRestoringSelection = false }
         tableView.reloadData()
+        // The table keeps the row number, but another document may stand there now.
+        if let id = selectedID, let row = rows.firstIndex(where: { $0.documentID == id }) {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        } else {
+            tableView.deselectAll(nil)
+        }
+    }
+
+    /// Rows on screen and those prepared ahead of scrolling.
+    private func updateAvailableRows() {
+        tableView.enumerateAvailableRowViews { [weak self] rowView, row in
+            guard let self = self, self.rows.indices.contains(row), let cell = rowView.view(atColumn: 0) else { return }
+            self.configure(cell, row: row)
+        }
+    }
+
+    private func configure(_ cell: Any, row: Int) {
+        switch rows[row] {
+        case .section(let title, let count):
+            (cell as? DocumentListSectionCellView)?.configure(title: title, count: count)
+        case .document(let doc):
+            (cell as? DocumentListRowCellView)?.configure(
+                document: doc,
+                state: state,
+                isRowSelected: row == tableView.selectedRow,
+                onToggleCheck: { [weak self] in self?.state.toggleDocumentSelection(doc.id) }
+            )
+        }
+    }
+
+    private func scrollToTop() {
+        guard scrollView.contentView.bounds.origin.y != 0 else { return }
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     @objc private func scrollBoundsDidChange(_ notification: Notification) {
@@ -131,11 +221,8 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
     @objc private func rowDoubleClicked() {
         let row = tableView.clickedRow
         guard row >= 0, row < rows.count, case .document(let doc) = rows[row] else { return }
-        if state.isSelectionMode {
-            state.toggleDocumentSelection(doc.id)
-        } else {
-            onOpenDocument(doc)
-        }
+        // In selection mode the first of the two clicks has already switched the document.
+        if !state.isSelectionMode { onOpenDocument(doc) }
     }
 
     private func openSelectedRow() {
@@ -167,16 +254,9 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !isRestoringSelection else { return }
         let selected = tableView.selectedRow
-        for idx in 0..<rows.count {
-            if case .document(let doc) = rows[idx],
-               let cell = tableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? DocumentListRowCellView {
-                let highlighted = state.isSelectionMode
-                    ? state.selectedDocumentIDs.contains(doc.id)
-                    : (idx == selected)
-                cell.setRowSelected(highlighted)
-            }
-        }
+        updateAvailableRows()
         if !state.isSelectionMode, selected >= 0, selected < rows.count, case .document(let doc) = rows[selected] {
             DragFileManager.shared.prefetchInBackground(document: doc, state: state)
         }
@@ -191,22 +271,11 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
             cell.configure(title: title, count: count)
             return cell
 
-        case .document(let doc):
+        case .document:
             let cell = (tableView.makeView(withIdentifier: Self.rowCellID, owner: self) as? DocumentListRowCellView)
                 ?? DocumentListRowCellView()
             cell.identifier = Self.rowCellID
-            let isChecked = state.selectedDocumentIDs.contains(doc.id)
-            let isHighlighted = state.isSelectionMode ? isChecked : (row == tableView.selectedRow)
-            cell.configure(
-                document: doc,
-                state: state,
-                isSelected: isHighlighted,
-                selectionMode: state.isSelectionMode,
-                isBulkChecked: isChecked,
-                onToggleCheck: { [weak self] in
-                    self?.state.toggleDocumentSelection(doc.id)
-                }
-            )
+            configure(cell, row: row)
             return cell
         }
     }
@@ -343,25 +412,36 @@ private final class DocumentListSectionCellView: NSTableCellView {
 }
 
 private final class DocumentListRowCellView: NSTableCellView {
+    private static let thumbnailSize: CGFloat = 96
+    /// Room the title leaves for a badge even where there is none.
+    private static let emptyBadgeWidth = StudiumBadgeView().fittingSize.width
+    private static let white = NSColor.white.cgColor
+
     private let cardView = NSView()
     private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
-    private var thumbLeadingConstraint: NSLayoutConstraint?
     private let thumbWrap = NSView()
     private let thumbView = AspectFillTopImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let correspondentLabel = NSTextField(labelWithString: "")
-    private let studiumBadge = StudiumBadgeView()
-    private let tagsStack = NSStackView()
+    /// Most documents have none, so it is made when first needed.
+    private var studiumBadge: StudiumBadgeView?
+    private var tagPills: [TagPillView] = []
     private let typeBadge = NSView()
     private let typeLabel = NSTextField(labelWithString: "")
     private let pagesLabel = NSTextField(labelWithString: "")
     private let dateLabel = NSTextField(labelWithString: "")
 
-    private var documentID: Int?
-    private var thumbnailToken: ThumbnailToken?
-    private var isRowSelected = false
+    private var shown: DocumentCardModel?
+    private var isHighlighted = false
     private var onToggleCheck: (() -> Void)?
+    private lazy var thumbnail = DocumentThumbnailLoader(
+        maxPixelSize: DocumentListRowCellView.thumbnailSize
+    ) { [weak self] image in
+        self?.thumbView.image = image
+        self?.applyThumbnailColor()
+    }
 
+    /// Placed by hand like the cards of the grid: rows appear while scrolling.
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -369,131 +449,117 @@ private final class DocumentListRowCellView: NSTableCellView {
         cardView.wantsLayer = true
         cardView.layer?.cornerRadius = RedesignTheme.radiusMD
         cardView.layer?.borderWidth = 1
-        cardView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(cardView)
 
         checkbox.target = self
         checkbox.action = #selector(checkboxClicked)
         checkbox.isHidden = true
-        checkbox.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(checkbox)
 
         thumbWrap.wantsLayer = true
         thumbWrap.layer?.cornerRadius = RedesignTheme.radiusXS
         thumbWrap.layer?.masksToBounds = true
         thumbWrap.layer?.borderWidth = 1
-        thumbWrap.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(thumbWrap)
-
-        thumbView.translatesAutoresizingMaskIntoConstraints = false
         thumbWrap.addSubview(thumbView)
 
         titleLabel.font = RedesignTheme.fontRowTitle
         titleLabel.textColor = RedesignTheme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(titleLabel)
 
         correspondentLabel.font = RedesignTheme.fontMeta
         correspondentLabel.textColor = RedesignTheme.textSecondary
         correspondentLabel.lineBreakMode = .byTruncatingTail
-        correspondentLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        correspondentLabel.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(correspondentLabel)
-
-        studiumBadge.setContentHuggingPriority(.required, for: .horizontal)
-        studiumBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        studiumBadge.translatesAutoresizingMaskIntoConstraints = false
-        cardView.addSubview(studiumBadge)
-
-        tagsStack.orientation = .horizontal
-        tagsStack.spacing = 5
-        tagsStack.alignment = .centerY
-        tagsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
-        tagsStack.setContentHuggingPriority(.required, for: .horizontal)
-        tagsStack.translatesAutoresizingMaskIntoConstraints = false
-        cardView.addSubview(tagsStack)
 
         typeBadge.wantsLayer = true
         typeBadge.layer?.cornerRadius = 10
-        typeBadge.translatesAutoresizingMaskIntoConstraints = false
+        typeBadge.isHidden = true
         cardView.addSubview(typeBadge)
 
         typeLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         typeLabel.textColor = RedesignTheme.textSecondary
         typeLabel.lineBreakMode = .byTruncatingTail
-        typeLabel.translatesAutoresizingMaskIntoConstraints = false
         typeBadge.addSubview(typeLabel)
 
         pagesLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         pagesLabel.textColor = RedesignTheme.textTertiary
         pagesLabel.alignment = .right
-        pagesLabel.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(pagesLabel)
 
         dateLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
         dateLabel.textColor = RedesignTheme.textSecondary
         dateLabel.alignment = .right
-        dateLabel.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(dateLabel)
 
-        let thumbLead = thumbWrap.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12)
-        thumbLeadingConstraint = thumbLead
-
-        NSLayoutConstraint.activate([
-            cardView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            cardView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            cardView.topAnchor.constraint(equalTo: topAnchor, constant: 1),
-            cardView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
-
-            checkbox.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
-            checkbox.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
-
-            thumbLead,
-            thumbWrap.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
-            thumbWrap.widthAnchor.constraint(equalToConstant: 34),
-            thumbWrap.heightAnchor.constraint(equalToConstant: 44),
-
-            thumbView.leadingAnchor.constraint(equalTo: thumbWrap.leadingAnchor),
-            thumbView.trailingAnchor.constraint(equalTo: thumbWrap.trailingAnchor),
-            thumbView.topAnchor.constraint(equalTo: thumbWrap.topAnchor),
-            thumbView.bottomAnchor.constraint(equalTo: thumbWrap.bottomAnchor),
-
-            titleLabel.leadingAnchor.constraint(equalTo: thumbWrap.trailingAnchor, constant: 12),
-            titleLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: studiumBadge.leadingAnchor, constant: -10),
-
-            correspondentLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            correspondentLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            correspondentLabel.trailingAnchor.constraint(lessThanOrEqualTo: studiumBadge.leadingAnchor, constant: -10),
-
-            dateLabel.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -14),
-            dateLabel.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
-            dateLabel.widthAnchor.constraint(equalToConstant: 82),
-
-            pagesLabel.trailingAnchor.constraint(equalTo: dateLabel.leadingAnchor, constant: -10),
-            pagesLabel.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
-            pagesLabel.widthAnchor.constraint(equalToConstant: 42),
-
-            typeBadge.trailingAnchor.constraint(equalTo: pagesLabel.leadingAnchor, constant: -12),
-            typeBadge.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
-            typeBadge.heightAnchor.constraint(equalToConstant: 21),
-            typeBadge.widthAnchor.constraint(lessThanOrEqualToConstant: 112),
-
-            typeLabel.leadingAnchor.constraint(equalTo: typeBadge.leadingAnchor, constant: 9),
-            typeLabel.trailingAnchor.constraint(equalTo: typeBadge.trailingAnchor, constant: -9),
-            typeLabel.centerYAnchor.constraint(equalTo: typeBadge.centerYAnchor),
-
-            tagsStack.trailingAnchor.constraint(equalTo: typeBadge.leadingAnchor, constant: -10),
-            tagsStack.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
-
-            studiumBadge.trailingAnchor.constraint(equalTo: tagsStack.leadingAnchor, constant: -8),
-            studiumBadge.centerYAnchor.constraint(equalTo: cardView.centerYAnchor)
-        ])
+        applyColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
+
+    override func layout() {
+        super.layout()
+        cardView.frame = NSRect(x: 0, y: 1, width: bounds.width, height: max(0, bounds.height - 2))
+        let card = cardView.bounds
+
+        func centered(_ height: CGFloat) -> CGFloat { (card.height - height) / 2 }
+
+        let checkboxSize = checkbox.intrinsicContentSize
+        checkbox.place(NSRect(
+            x: 12, y: centered(checkboxSize.height), width: checkboxSize.width, height: checkboxSize.height
+        ))
+        let thumbX: CGFloat = shown?.isSelectionMode == true ? 36 : 12
+        thumbWrap.frame = NSRect(x: thumbX, y: centered(44), width: 34, height: 44)
+        thumbView.frame = thumbWrap.bounds
+
+        // From the right edge towards the title.
+        let dateHeight = dateLabel.intrinsicContentSize.height
+        var right = card.width - 14
+        dateLabel.place(NSRect(x: right - 82, y: centered(dateHeight), width: 82, height: dateHeight))
+        right -= 82 + 10
+        let pagesHeight = pagesLabel.intrinsicContentSize.height
+        pagesLabel.place(NSRect(x: right - 42, y: centered(pagesHeight), width: 42, height: pagesHeight))
+        right -= 42 + 12
+
+        let typeSize = typeLabel.intrinsicContentSize
+        let typeWidth = min(112, typeSize.width + 18)
+        typeBadge.frame = NSRect(x: right - typeWidth, y: centered(21), width: typeWidth, height: 21)
+        typeLabel.place(NSRect(x: 9, y: (21 - typeSize.height) / 2, width: typeWidth - 18, height: typeSize.height))
+        right -= typeWidth + 10
+
+        let pills = tagPills.filter { !$0.isHidden }
+        for pill in pills.reversed() {
+            pill.frame = NSRect(x: right - pill.width, y: centered(21), width: pill.width, height: 21)
+            right -= pill.width + 5
+        }
+        if !pills.isEmpty { right += 5 }
+        right -= 8
+
+        if let badge = studiumBadge, !badge.isHidden {
+            let size = badge.fittingSize
+            badge.frame = NSRect(x: right - size.width, y: centered(size.height), width: size.width, height: size.height)
+            right -= size.width
+        } else {
+            right -= Self.emptyBadgeWidth
+        }
+        right -= 10
+
+        let textX = thumbX + 34 + 12
+        let titleSize = titleLabel.intrinsicContentSize
+        let titleY = card.height - 12 - titleSize.height
+        let limit = max(0, right - textX)
+        titleLabel.place(NSRect(x: textX, y: titleY, width: min(titleSize.width, limit), height: titleSize.height))
+        let nameSize = correspondentLabel.intrinsicContentSize
+        correspondentLabel.place(NSRect(
+            x: textX, y: titleY - 2 - nameSize.height, width: min(nameSize.width, limit), height: nameSize.height
+        ))
+    }
 
     @objc private func checkboxClicked() {
         onToggleCheck?()
@@ -501,11 +567,7 @@ private final class DocumentListRowCellView: NSTableCellView {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        thumbnailToken?.cancel()
-        thumbnailToken = nil
-        thumbView.image = nil
-        documentID = nil
-        studiumBadge.configure(badge: nil)
+        thumbnail.cancel()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -513,121 +575,137 @@ private final class DocumentListRowCellView: NSTableCellView {
         applyColors()
     }
 
-    func setRowSelected(_ selected: Bool) {
-        isRowSelected = selected
-        applyColors()
-    }
-
+    /// Cheap if the row already shows the document like this.
     func configure(
         document: PaperlessDocument,
         state: AppState,
-        isSelected: Bool,
-        selectionMode: Bool,
-        isBulkChecked: Bool,
+        isRowSelected: Bool,
         onToggleCheck: @escaping () -> Void
     ) {
-        thumbnailToken?.cancel()
-        self.documentID = document.id
-        self.isRowSelected = isSelected
         self.onToggleCheck = onToggleCheck
-
-        checkbox.isHidden = !selectionMode
-        checkbox.state = isBulkChecked ? .on : .off
-        thumbLeadingConstraint?.constant = selectionMode ? 36 : 12
-
-        studiumBadge.configure(badge: state.studiumBadge(for: document.id))
-
-        titleLabel.stringValue = document.displayTitle
-        correspondentLabel.stringValue = state.correspondentName(for: document.correspondent) ?? ""
-        pagesLabel.stringValue = document.pageCount.map { "\($0) S." } ?? ""
-        dateLabel.stringValue = DateFormatting.formatMediumGermanDate(document.effectiveCreatedDateString)
-
-        if let typeName = state.documentTypeName(for: document.documentType), !typeName.isEmpty {
-            typeBadge.isHidden = false
-            typeLabel.stringValue = typeName
-        } else {
-            typeBadge.isHidden = true
+        let model = DocumentCardModel(document: document, state: state, tagLimit: 3, thumbnailSize: Self.thumbnailSize)
+        let old = shown
+        if model != old {
+            shown = model
+            show(model, insteadOf: old)
         }
-
-        for sub in tagsStack.arrangedSubviews {
-            tagsStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
+        // Clicking the box switches it right away; the state decides what it shows.
+        let boxState: NSControl.StateValue = model.isChecked ? .on : .off
+        if checkbox.state != boxState { checkbox.state = boxState }
+        let highlighted = model.isSelectionMode ? model.isChecked : isRowSelected
+        if highlighted != isHighlighted {
+            isHighlighted = highlighted
+            applyCardColors()
         }
-        for tag in state.resolvedNonInboxTags(for: document, limit: 3) {
-            tagsStack.addArrangedSubview(makeTagPill(tag))
-        }
-
-        thumbView.image = nil
-        applyColors()
-
-        let expectedID = document.id
-        let demoCtx: (correspondent: String?, docType: String?, tags: [String])? = state.isDemoMode
-            ? (
-                correspondent: state.correspondentName(for: document.correspondent),
-                docType: state.documentTypeName(for: document.documentType),
-                tags: state.tagNames(for: document.tags ?? [])
-            )
-            : nil
-
-        thumbnailToken = ThumbnailCache.shared.loadThumbnail(
-            for: document,
-            maxPixelSize: 96,
-            apiClient: state.apiClient,
-            demoContext: demoCtx
-        ) { [weak self] image in
-            guard let self = self, self.documentID == expectedID else { return }
-            self.thumbView.image = image
-            self.applyColors()
-        }
+        thumbnail.load(
+            document,
+            key: model.thumbnailKey,
+            isSameDocument: old?.documentID == model.documentID,
+            state: state
+        )
     }
 
-    private func makeTagPill(_ tag: Tag) -> NSView {
-        let pill = NSView()
-        pill.wantsLayer = true
-        pill.layer?.cornerRadius = 10
-        pill.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: effectiveAppearance)
-        pill.translatesAutoresizingMaskIntoConstraints = false
+    private func show(_ model: DocumentCardModel, insteadOf old: DocumentCardModel?) {
+        if model.isSelectionMode != old?.isSelectionMode { checkbox.isHidden = !model.isSelectionMode }
+        if model.badge != old?.badge { showBadge(model.badge) }
+        if model.title != old?.title { titleLabel.stringValue = model.title }
+        if model.correspondent != old?.correspondent { correspondentLabel.stringValue = model.correspondent }
+        if model.pages != old?.pages { pagesLabel.stringValue = model.pages ?? "" }
+        if model.date != old?.date { dateLabel.stringValue = model.date }
+        if model.typeName != old?.typeName {
+            typeBadge.isHidden = model.typeName == nil
+            typeLabel.stringValue = model.typeName ?? ""
+        }
+        if model.tags != old?.tags { showTags(model.tags) }
+        needsLayout = true
+    }
 
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = 3.25
-        dot.layer?.backgroundColor = (NSColor.fromHex(tag.color) ?? RedesignTheme.textSecondary).cgColor
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        pill.addSubview(dot)
+    private func showBadge(_ badge: StudiumAssignmentBadge?) {
+        guard badge != nil || studiumBadge != nil else { return }
+        let badgeView = studiumBadge ?? StudiumBadgeView()
+        if studiumBadge == nil {
+            studiumBadge = badgeView
+            cardView.addSubview(badgeView)
+        }
+        badgeView.configure(badge: badge)
+    }
 
-        let lbl = NSTextField(labelWithString: tag.name)
-        lbl.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        lbl.textColor = RedesignTheme.textPrimary
-        lbl.setContentCompressionResistancePriority(.required, for: .horizontal)
-        lbl.translatesAutoresizingMaskIntoConstraints = false
-        pill.addSubview(lbl)
-
-        NSLayoutConstraint.activate([
-            pill.heightAnchor.constraint(equalToConstant: 21),
-            dot.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 7),
-            dot.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
-            dot.widthAnchor.constraint(equalToConstant: 6.5),
-            dot.heightAnchor.constraint(equalToConstant: 6.5),
-            lbl.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 5),
-            lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
-            lbl.centerYAnchor.constraint(equalTo: pill.centerYAnchor)
-        ])
-        return pill
+    private func showTags(_ tags: [DocumentCardModel.TagDot]) {
+        while tagPills.count < tags.count {
+            let pill = TagPillView()
+            tagPills.append(pill)
+            cardView.addSubview(pill)
+        }
+        for (index, pill) in tagPills.enumerated() {
+            pill.isHidden = index >= tags.count
+            if index < tags.count { pill.configure(tags[index]) }
+        }
     }
 
     private func applyColors() {
-        let appearance = effectiveAppearance
-        if isRowSelected {
-            cardView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-            cardView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
-        } else {
-            cardView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
-            cardView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        }
-        thumbWrap.layer?.backgroundColor = (thumbView.image != nil)
-            ? NSColor.white.cgColor
-            : RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: appearance)
-        thumbWrap.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        typeBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: appearance)
+        typeBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(
+            RedesignTheme.bgSurfaceSubtle, for: effectiveAppearance
+        )
+        thumbWrap.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: effectiveAppearance)
+        applyCardColors()
+        applyThumbnailColor()
+    }
+
+    private func applyCardColors() {
+        let fill = isHighlighted ? RedesignTheme.accentSoft : RedesignTheme.bgSurface
+        let border = isHighlighted ? RedesignTheme.accent : RedesignTheme.borderSubtle
+        cardView.layer?.backgroundColor = RedesignTheme.resolveCGColor(fill, for: effectiveAppearance)
+        cardView.layer?.borderColor = RedesignTheme.resolveCGColor(border, for: effectiveAppearance)
+    }
+
+    private func applyThumbnailColor() {
+        thumbWrap.layer?.backgroundColor = thumbView.image != nil
+            ? Self.white
+            : RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: effectiveAppearance)
+    }
+}
+
+/// Tag name with its coloured dot. Kept and filled anew instead of being rebuilt for each row.
+private final class TagPillView: NSView {
+    private let dot = NSView()
+    private let label = NSTextField(labelWithString: "")
+    private var shown: DocumentCardModel.TagDot?
+    private(set) var width: CGFloat = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.25
+        dot.frame = NSRect(x: 7, y: (21 - 6.5) / 2, width: 6.5, height: 6.5)
+        addSubview(dot)
+        label.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        label.textColor = RedesignTheme.textPrimary
+        addSubview(label)
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ tag: DocumentCardModel.TagDot) {
+        guard tag != shown else { return }
+        shown = tag
+        label.stringValue = tag.name
+        let size = label.intrinsicContentSize
+        label.place(NSRect(x: 18.5, y: (21 - size.height) / 2, width: size.width, height: size.height))
+        width = 18.5 + size.width + 8
+        applyColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: effectiveAppearance)
+        let color = NSColor.fromHex(shown?.color) ?? RedesignTheme.textSecondary
+        dot.layer?.backgroundColor = RedesignTheme.resolveCGColor(color, for: effectiveAppearance)
     }
 }

@@ -271,11 +271,12 @@ public final class PaperlessAPIClient {
     public let readOnlyMode: Bool
 
     private let session: URLSession
+    /// Previews use connections of their own, so they never hold up the lists.
+    private let previewSession: URLSession
     private let uploadDelegate: UploadProgressSessionDelegate?
     private let ownsSession: Bool
     private let sessionProvider: () -> PaperlessSession?
     private let onUnauthorized: (() -> Void)?
-    private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
     public init(
@@ -287,17 +288,18 @@ public final class PaperlessAPIClient {
         self.readOnlyMode = readOnlyMode
         self.sessionProvider = sessionProvider
         self.onUnauthorized = onUnauthorized
-        self.decoder = JSONDecoder()
         self.encoder = JSONEncoder()
 
         if let customSession = urlSession {
             self.session = customSession
+            self.previewSession = customSession
             self.uploadDelegate = nil
             self.ownsSession = false
         } else {
             let delegate = UploadProgressSessionDelegate()
             self.uploadDelegate = delegate
             self.session = PaperlessAPIClient.makeDefaultURLSession(delegate: delegate)
+            self.previewSession = PaperlessAPIClient.makeDefaultURLSession(maximumConnections: 4)
             self.ownsSession = true
         }
     }
@@ -305,10 +307,14 @@ public final class PaperlessAPIClient {
     deinit {
         if ownsSession {
             session.finishTasksAndInvalidate()
+            previewSession.invalidateAndCancel()
         }
     }
 
-    public static func makeDefaultURLSession(delegate: URLSessionDelegate? = nil) -> URLSession {
+    public static func makeDefaultURLSession(
+        delegate: URLSessionDelegate? = nil,
+        maximumConnections: Int? = nil
+    ) -> URLSession {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = defaultTimeout
         // Upper bound for a whole transfer; large uploads/downloads may take a while.
@@ -316,6 +322,11 @@ public final class PaperlessAPIClient {
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // Answers hold private data; the system cache would keep them on disk after logging out.
+        config.urlCache = nil
+        if let maximumConnections = maximumConnections {
+            config.httpMaximumConnectionsPerHost = maximumConnections
+        }
         return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
 
@@ -529,6 +540,32 @@ public final class PaperlessAPIClient {
         return request
     }
 
+    /// Sessions call back one after the other; decoding there would make every answer wait
+    /// for the ones before it.
+    static let decodeQueue = DispatchQueue(
+        label: "de.cvl.paperless-mac.decode",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    static func decode<Response: Decodable>(
+        _ result: Result<Data, PaperlessAPIError>,
+        completion: @escaping (Result<Response, PaperlessAPIError>) -> Void
+    ) {
+        switch result {
+        case .failure(let error):
+            completion(.failure(error))
+        case .success(let data):
+            decodeQueue.async {
+                do {
+                    completion(.success(try JSONDecoder().decode(Response.self, from: data)))
+                } catch {
+                    completion(.failure(.parse("Antwort vom Server konnte nicht gelesen werden (\(error.localizedDescription)).")))
+                }
+            }
+        }
+    }
+
     /// Low-level gateway used by all API methods; rejects mutating requests when `readOnlyMode == true`.
     @discardableResult
     public func performRawRequest(
@@ -540,6 +577,34 @@ public final class PaperlessAPIClient {
         contentType: String? = nil,
         accept: String = PaperlessAPIClient.acceptHeader,
         timeout: TimeInterval = PaperlessAPIClient.defaultTimeout,
+        completion: @escaping (Result<Data, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        performRawRequest(
+            in: session,
+            priority: URLSessionTask.defaultPriority,
+            method: method,
+            path: path,
+            query: query,
+            queryItems: queryItems,
+            body: body,
+            contentType: contentType,
+            accept: accept,
+            timeout: timeout,
+            completion: completion
+        )
+    }
+
+    private func performRawRequest(
+        in urlSession: URLSession,
+        priority: Float,
+        method: HTTPMethod,
+        path: String,
+        query: [String: String],
+        queryItems: [URLQueryItem],
+        body: Data?,
+        contentType: String?,
+        accept: String,
+        timeout: TimeInterval,
         completion: @escaping (Result<Data, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
         let request: URLRequest
@@ -562,16 +627,16 @@ public final class PaperlessAPIClient {
             return nil
         }
 
-        let host = request.url?.host ?? "Server"
-        let task = session.dataTask(with: request) { [weak self] data, response, error in
+        let task = urlSession.dataTask(with: request) { [weak self] data, response, error in
             self?.handleHTTPCompletion(
                 data: data,
                 response: response,
                 error: error,
-                host: host,
+                request: request,
                 completion: completion
             )
         }
+        task.priority = priority
         task.resume()
         return task
     }
@@ -580,11 +645,11 @@ public final class PaperlessAPIClient {
         data: Data?,
         response: URLResponse?,
         error: Error?,
-        host: String,
+        request: URLRequest,
         completion: @escaping (Result<Data, PaperlessAPIError>) -> Void
     ) {
         if let error = error {
-            completion(.failure(Self.mapAPIError(error, host: host)))
+            completion(.failure(Self.mapAPIError(error, host: request.url?.host ?? "Server")))
             return
         }
 
@@ -595,7 +660,7 @@ public final class PaperlessAPIClient {
 
         if !(200..<300).contains(http.statusCode) {
             if http.statusCode == 401 {
-                onUnauthorized?()
+                reportUnauthorized(request)
                 completion(.failure(.unauthorized))
                 return
             }
@@ -612,6 +677,16 @@ public final class PaperlessAPIClient {
         completion(.success(data ?? Data()))
     }
 
+    /// A late refusal of an earlier login must not end the current one.
+    private func reportUnauthorized(_ request: URLRequest) {
+        if Self.belongs(request, to: sessionProvider()) { onUnauthorized?() }
+    }
+
+    static func belongs(_ request: URLRequest, to session: PaperlessSession?) -> Bool {
+        guard let session = session else { return false }
+        return (request.value(forHTTPHeaderField: "Authorization") ?? "Token ") == "Token \(session.token)"
+    }
+
     @discardableResult
     public func getJSON<T: Decodable>(
         path: String,
@@ -625,18 +700,8 @@ public final class PaperlessAPIClient {
             query: query,
             queryItems: queryItems,
             accept: Self.acceptHeader
-        ) { [decoder] result in
-            switch result {
-            case .failure(let error):
-                completion(.failure(error))
-            case .success(let data):
-                do {
-                    let decoded = try decoder.decode(T.self, from: data)
-                    completion(.success(decoded))
-                } catch {
-                    completion(.failure(.parse("Antwort vom Server konnte nicht gelesen werden (\(error.localizedDescription)).")))
-                }
-            }
+        ) { result in
+            Self.decode(result, completion: completion)
         }
     }
 
@@ -665,18 +730,8 @@ public final class PaperlessAPIClient {
             contentType: "application/json",
             accept: Self.acceptHeader,
             timeout: timeout
-        ) { [decoder] result in
-            switch result {
-            case .failure(let error):
-                completion(.failure(error))
-            case .success(let data):
-                do {
-                    let decoded = try decoder.decode(Response.self, from: data)
-                    completion(.success(decoded))
-                } catch {
-                    completion(.failure(.parse("Antwort vom Server konnte nicht gelesen werden (\(error.localizedDescription)).")))
-                }
-            }
+        ) { result in
+            Self.decode(result, completion: completion)
         }
     }
 
@@ -712,18 +767,8 @@ public final class PaperlessAPIClient {
             path: path,
             query: query,
             accept: Self.acceptHeader
-        ) { [decoder] result in
-            switch result {
-            case .failure(let error):
-                completion(.failure(error))
-            case .success(let data):
-                do {
-                    let decoded = try decoder.decode(Response.self, from: data)
-                    completion(.success(decoded))
-                } catch {
-                    completion(.failure(.parse("Antwort vom Server konnte nicht gelesen werden (\(error.localizedDescription)).")))
-                }
-            }
+        ) { result in
+            Self.decode(result, completion: completion)
         }
     }
 
@@ -757,7 +802,6 @@ public final class PaperlessAPIClient {
             return nil
         }
 
-        let host = request.url?.host ?? "Server"
         let totalBytes = Int64(bodyData.count)
 
         if let uploadDelegate = uploadDelegate {
@@ -766,7 +810,7 @@ public final class PaperlessAPIClient {
                 if idBox.taskIdentifier >= 0 {
                     self?.uploadDelegate?.unregister(taskIdentifier: idBox.taskIdentifier)
                 }
-                self?.handleHTTPCompletion(data: data, response: response, error: error, host: host) { result in
+                self?.handleHTTPCompletion(data: data, response: response, error: error, request: request) { result in
                     switch result {
                     case .failure(let apiError):
                         completion(.failure(apiError))
@@ -784,7 +828,7 @@ public final class PaperlessAPIClient {
             return task
         } else {
             let task = session.dataTask(with: request) { [weak self] data, response, error in
-                self?.handleHTTPCompletion(data: data, response: response, error: error, host: host) { result in
+                self?.handleHTTPCompletion(data: data, response: response, error: error, request: request) { result in
                     switch result {
                     case .failure(let apiError):
                         completion(.failure(apiError))
@@ -1024,9 +1068,14 @@ public final class PaperlessAPIClient {
             query["v"] = cacheKey
         }
         return performRawRequest(
+            in: previewSession,
+            priority: URLSessionTask.lowPriority,
             method: .get,
             path: "/api/documents/\(documentId)/thumb/",
             query: query,
+            queryItems: [],
+            body: nil,
+            contentType: nil,
             accept: Self.binaryAcceptHeader,
             timeout: 20,
             completion: completion
@@ -1104,7 +1153,7 @@ public final class PaperlessAPIClient {
 
             if !(200..<300).contains(http.statusCode) {
                 if http.statusCode == 401 {
-                    self?.onUnauthorized?()
+                    self?.reportUnauthorized(request)
                     completion(.failure(.unauthorized))
                 } else {
                     completion(.failure(.http(status: http.statusCode, message: Self.statusMessage(http.statusCode))))
@@ -1168,6 +1217,61 @@ public final class PaperlessAPIClient {
             onProgress: onProgress,
             completion: completion
         )
+    }
+
+    /// Uploads straight from disk: the file is never held in memory as a whole.
+    public func uploadDocument(
+        fileURL: URL,
+        fileName: String,
+        mimeType: String? = nil,
+        fields: PostDocumentFields = PostDocumentFields(),
+        onProgress: ((UploadProgress) -> Void)? = nil,
+        completion: @escaping (Result<String, PaperlessAPIError>) -> Void
+    ) {
+        var newBuilder = MultipartFormDataBuilder()
+        newBuilder.appendPostDocumentFields(fields)
+        let builder = newBuilder
+        let request: URLRequest
+        do {
+            request = try buildURLRequest(
+                method: .post,
+                path: "/api/documents/post_document/",
+                contentType: builder.contentTypeHeader,
+                timeout: Self.uploadTimeout
+            )
+        } catch {
+            completion(.failure((error as? PaperlessAPIError) ?? .network(error.localizedDescription)))
+            return
+        }
+
+        let bodyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("paperless-upload-\(UUID().uuidString)")
+        let explicitType = mimeType.flatMap { $0.isEmpty ? nil : $0 }
+        let resolvedMime = explicitType ?? mimeTypeForFileExtension((fileName as NSString).pathExtension)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let removeBody = { _ = try? FileManager.default.removeItem(at: bodyURL) }
+            do {
+                try builder.write(to: bodyURL, fieldName: "document", fileName: fileName, mimeType: resolvedMime, contentsOf: fileURL)
+            } catch {
+                removeBody()
+                completion(.failure(.network("„\(fileName)“ konnte nicht gelesen werden.")))
+                return
+            }
+            let idBox = UploadTaskIDBox()
+            let task = self.session.uploadTask(with: request, fromFile: bodyURL) { [weak self] data, response, error in
+                removeBody()
+                self?.uploadDelegate?.unregister(taskIdentifier: idBox.taskIdentifier)
+                self?.handleHTTPCompletion(data: data, response: response, error: error, request: request) { result in
+                    completion(result.map { Self.taskIdFromUploadResponse($0) ?? "" })
+                }
+            }
+            idBox.taskIdentifier = task.taskIdentifier
+            if let onProgress = onProgress {
+                self.uploadDelegate?.register(taskIdentifier: task.taskIdentifier, handler: onProgress)
+            }
+            task.resume()
+        }
     }
 
     // MARK: - Document Versions

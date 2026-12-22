@@ -37,6 +37,18 @@ final class StudiumProblemsViewController: NSViewController {
     private var busyEventIDs: Set<Int> = []
     private var loadGeneration: Int = 0
 
+    private struct ListContent: Equatable {
+        let tab: Tab
+        let isLevel2: Bool
+        let problems: [StudiumProblemItem]
+        let pending: [StudiumEvent]
+        let dismissed: [StudiumProblemItem]
+        let manual: [StudiumManualAssignment]
+        let busyDocuments: Set<Int>
+        let busyEvents: Set<Int>
+    }
+    private var shownList: ListContent?
+
     // UI
     private let rootStack = NSStackView()
     private let serverBanner = StudiumServerBannerView()
@@ -302,17 +314,31 @@ final class StudiumProblemsViewController: NSViewController {
             if tab.requiresLevel2 && !isLevel2 {
                 btn.title = "\(tab.title) (API v2)"
                 btn.isEnabled = false
-                btn.toolTip = StudiumConstants.outdatedMessage
+                if btn.toolTip == nil { btn.toolTip = StudiumConstants.outdatedMessage }
             } else {
                 btn.title = count > 0 ? "\(tab.title) (\(count))" : tab.title
                 btn.isEnabled = true
-                btn.toolTip = nil
+                if btn.toolTip != nil { btn.toolTip = nil }
             }
             btn.pillStyle = (activeTab == tab) ? .activePill : .neutral
         }
     }
 
+    /// Builds the cards only if they would look different.
     private func rebuildList() {
+        let content = ListContent(
+            tab: activeTab,
+            isLevel2: state.studiumApiState.isLevel2,
+            problems: problemItems,
+            pending: pendingEvents,
+            dismissed: dismissedItems,
+            manual: manualItems,
+            busyDocuments: busyDocumentIDs,
+            busyEvents: busyEventIDs
+        )
+        guard content != shownList else { return }
+        shownList = content
+
         for view in listStack.arrangedSubviews {
             listStack.removeArrangedSubview(view)
             view.removeFromSuperview()
@@ -941,11 +967,11 @@ private final class ProblemsClosureButton: NSButton {
             weight = .semibold
         case .accentSoft:
             bg = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
-            border = RedesignTheme.accent.withAlphaComponent(0.28)
+            border = RedesignTheme.accent.faded(0.28)
             fg = RedesignTheme.accent
             weight = .semibold
         case .warning:
-            bg = isHovered ? RedesignTheme.warning.withAlphaComponent(0.22) : RedesignTheme.warningSoft
+            bg = isHovered ? RedesignTheme.warning.faded(0.22) : RedesignTheme.warningSoft
             border = RedesignTheme.warningBorder
             fg = RedesignTheme.warning
             weight = .semibold

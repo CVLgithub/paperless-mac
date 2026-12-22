@@ -18,6 +18,20 @@ final class StudiumCalendarViewController: NSViewController {
     private var errorMessage: String?
     private var loadGeneration: Int = 0
 
+    /// Everything the grid is drawn from, apart from the selection.
+    private struct GridContent: Equatable {
+        let view: StudiumCalendarView
+        let start: String
+        let end: String
+        let today: String
+        let events: [StudiumEvent]
+        let documents: [StudiumUnassignedDocument]
+    }
+    private var shownGrid: GridContent?
+    private var gridScrollView: NSScrollView?
+    /// Several views can stand for one event, for example over more than one day.
+    private var eventViews: [Int: [CalendarEventView]] = [:]
+
     // Layout & Header UI
     private let rootStack = NSStackView()
     private let serverBanner = StudiumServerBannerView()
@@ -115,7 +129,6 @@ final class StudiumCalendarViewController: NSViewController {
         let gen = loadGeneration
         isLoading = true
         errorMessage = nil
-        errorBanner.isHidden = true
         spinner.startAnimation(nil)
 
         state.fetchStudiumCalendar(start: startKey, end: endKey) { [weak self] result in
@@ -128,7 +141,7 @@ final class StudiumCalendarViewController: NSViewController {
                 self.events = response.events
                 self.unassignedDocuments = response.unassignedDocuments
                 self.errorMessage = nil
-                self.errorBanner.isHidden = true
+                self.errorBanner.setIsHidden(true)
 
                 if let selectedId = self.selectedEventID {
                     if let updated = self.events.first(where: { $0.id == selectedId }) {
@@ -137,13 +150,13 @@ final class StudiumCalendarViewController: NSViewController {
                         self.selectEvent(nil)
                     }
                 }
-                self.rebuildCalendarGrid()
+                self.showCalendarGrid()
 
             case .failure(let err):
                 self.errorMessage = err.userMessage
-                self.errorLabel.stringValue = err.userMessage
-                self.errorBanner.isHidden = false
-                self.rebuildCalendarGrid()
+                self.errorLabel.setText(err.userMessage)
+                self.errorBanner.setIsHidden(false)
+                self.showCalendarGrid()
             }
         }
     }
@@ -367,28 +380,32 @@ final class StudiumCalendarViewController: NSViewController {
 
     private func updateHeading() {
         let heading = StudiumLogic.calendarHeading(view: calendarView, date: anchorDate)
-        rangeMainLabel.stringValue = heading.main
+        rangeMainLabel.setText(heading.main)
         var subParts: [String] = []
         if !heading.week.isEmpty { subParts.append(heading.week) }
         if !heading.days.isEmpty { subParts.append(heading.days) }
         if !heading.relative.isEmpty { subParts.append(heading.relative) }
-        rangeSubLabel.stringValue = subParts.joined(separator: " · ")
+        rangeSubLabel.setText(subParts.joined(separator: " · "))
     }
 
     private func selectEvent(_ event: StudiumEvent?) {
+        let formerID = selectedEventID
         selectedEventID = event?.id
         if let event = event {
-            eventPanel.isHidden = false
+            eventPanel.setIsHidden(false)
             calendarTrailingToEdge?.isActive = false
             calendarTrailingToPanel?.isActive = true
             eventPanel.showEvent(event, unassignedCandidates: unassignedDocuments)
         } else {
-            eventPanel.isHidden = true
+            eventPanel.setIsHidden(true)
             calendarTrailingToPanel?.isActive = false
             calendarTrailingToEdge?.isActive = true
             eventPanel.showEvent(nil)
         }
-        rebuildCalendarGrid()
+        guard formerID != selectedEventID else { return }
+        for id in [formerID, selectedEventID].compactMap({ $0 }) {
+            eventViews[id]?.forEach { $0.isSelected = id == selectedEventID }
+        }
     }
 
     private func handleEventUpdated(_ updated: StudiumEvent) {
@@ -398,15 +415,41 @@ final class StudiumCalendarViewController: NSViewController {
         if selectedEventID == updated.id {
             eventPanel.showEvent(updated, unassignedCandidates: unassignedDocuments)
         }
-        rebuildCalendarGrid()
+        showCalendarGrid()
     }
 
     // MARK: - Grid Rendering
+
+    /// Builds the grid only if it would look different.
+    private func showCalendarGrid() {
+        let range = StudiumLogic.visibleRange(view: calendarView, date: anchorDate)
+        let content = GridContent(
+            view: calendarView,
+            start: StudiumLogic.toDateKey(range.start),
+            end: StudiumLogic.toDateKey(range.end),
+            today: StudiumLogic.toDateKey(Date()),
+            events: events,
+            documents: unassignedDocuments
+        )
+        guard content != shownGrid else { return }
+        let formerPosition = shownGrid?.view == content.view
+            ? gridScrollView?.contentView.bounds.origin.y ?? 0
+            : 0
+        shownGrid = content
+        rebuildCalendarGrid()
+
+        guard formerPosition > 0, let scrollView = gridScrollView else { return }
+        calendarBodyHost.layoutSubtreeIfNeeded()
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: formerPosition))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
 
     private func rebuildCalendarGrid() {
         for sub in calendarBodyHost.subviews {
             sub.removeFromSuperview()
         }
+        eventViews = [:]
+        gridScrollView = nil
 
         let gridView: NSView
         switch calendarView {
@@ -424,6 +467,12 @@ final class StudiumCalendarViewController: NSViewController {
             gridView.trailingAnchor.constraint(equalTo: calendarBodyHost.trailingAnchor),
             gridView.bottomAnchor.constraint(equalTo: calendarBodyHost.bottomAnchor)
         ])
+    }
+
+    private func register(_ views: [(id: Int, view: CalendarEventView)]) {
+        for entry in views {
+            eventViews[entry.id, default: []].append(entry.view)
+        }
     }
 
     private func buildWeekView() -> NSView {
@@ -499,6 +548,7 @@ final class StudiumCalendarViewController: NSViewController {
                     ) { [weak self] in
                         self?.selectEvent(ev)
                     }
+                    register([(id: ev.id, view: chip)])
                     stack.addArrangedSubview(chip)
                     chip.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -6).isActive = true
                 }
@@ -555,6 +605,7 @@ final class StudiumCalendarViewController: NSViewController {
         timeScroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         timeScroll.translatesAutoresizingMaskIntoConstraints = false
         vStack.addArrangedSubview(timeScroll)
+        gridScrollView = timeScroll
         timeScroll.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
 
         let docView = StudiumFlippedView()
@@ -585,6 +636,7 @@ final class StudiumCalendarViewController: NSViewController {
             ) { [weak self] ev in
                 self?.selectEvent(ev)
             }
+            register(colView.eventViews)
             gridRow.addColumnView(colView)
         }
 
@@ -654,6 +706,7 @@ final class StudiumCalendarViewController: NSViewController {
         scroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         vStack.addArrangedSubview(scroll)
+        gridScrollView = scroll
         scroll.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
 
         let docView = StudiumFlippedView()
@@ -718,6 +771,7 @@ final class StudiumCalendarViewController: NSViewController {
                     },
                     onOpenDocumentID: onOpenDocumentID
                 )
+                register(cell.eventViews)
                 weekRow.addArrangedSubview(cell)
                 cell.topAnchor.constraint(equalTo: weekRow.topAnchor).isActive = true
                 cell.bottomAnchor.constraint(equalTo: weekRow.bottomAnchor).isActive = true
@@ -729,6 +783,11 @@ final class StudiumCalendarViewController: NSViewController {
 }
 
 // MARK: - Calendar Helper Views (No NSVisualEffectView)
+
+/// A card or chip that stands for an event and can be marked as selected.
+private protocol CalendarEventView: AnyObject {
+    var isSelected: Bool { get set }
+}
 
 private final class CalendarGridRowView: NSView {
     private let gutterView = NSView()
@@ -925,6 +984,10 @@ private final class CalendarWeekDayColumnView: NSView {
     private let isToday: Bool
     private var cards: [(item: StudiumPositionedEvent, view: CalendarWeekEventCardView)] = []
 
+    var eventViews: [(id: Int, view: CalendarEventView)] {
+        cards.map { (id: $0.item.event.id, view: $0.view) }
+    }
+
     init(
         positioned: [StudiumPositionedEvent],
         hourHeight: CGFloat,
@@ -1003,14 +1066,16 @@ private final class CalendarWeekDayColumnView: NSView {
     private func applyAppearance() {
         let appearance = effectiveAppearance
         layer?.backgroundColor = isToday
-            ? RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.045), for: appearance)
+            ? RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.045), for: appearance)
             : NSColor.clear.cgColor
     }
 }
 
-private final class CalendarWeekEventCardView: NSView {
+private final class CalendarWeekEventCardView: NSView, CalendarEventView {
     private let event: StudiumEvent
-    private let isSelected: Bool
+    var isSelected: Bool {
+        didSet { if isSelected != oldValue { applyAppearance() } }
+    }
     private let onClick: () -> Void
     private var isHovered = false
     private var tracking: NSTrackingArea?
@@ -1034,7 +1099,6 @@ private final class CalendarWeekEventCardView: NSView {
     private func setup() {
         wantsLayer = true
         layer?.cornerRadius = RedesignTheme.radiusXS
-        layer?.borderWidth = isSelected ? 1.5 : 1
         layer?.masksToBounds = true
         alphaValue = event.cancelled ? 0.56 : 1.0
 
@@ -1107,8 +1171,8 @@ private final class CalendarWeekEventCardView: NSView {
 
     override func layout() {
         super.layout()
-        timeLabel.isHidden = bounds.height < 34
-        summaryLabel.isHidden = summaryLabel.stringValue.isEmpty || bounds.height < 52
+        timeLabel.setIsHidden(bounds.height < 34)
+        summaryLabel.setIsHidden(summaryLabel.stringValue.isEmpty || bounds.height < 52)
     }
 
     override func updateTrackingAreas() {
@@ -1146,15 +1210,16 @@ private final class CalendarWeekEventCardView: NSView {
 
         let bg: NSColor
         if isSelected {
-            bg = accentColor.withAlphaComponent(0.20)
+            bg = accentColor.faded(0.20)
         } else if isHovered {
-            bg = accentColor.withAlphaComponent(0.14)
+            bg = accentColor.faded(0.14)
         } else {
-            bg = accentColor.withAlphaComponent(0.09)
+            bg = accentColor.faded(0.09)
         }
+        layer?.borderWidth = isSelected ? 1.5 : 1
         layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)
         layer?.borderColor = RedesignTheme.resolveCGColor(
-            isSelected ? accentColor : accentColor.withAlphaComponent(0.28),
+            isSelected ? accentColor : accentColor.faded(0.28),
             for: appearance
         )
 
@@ -1175,9 +1240,11 @@ private final class CalendarWeekEventCardView: NSView {
     }
 }
 
-private final class CalendarCompactEventChip: NSView {
+private final class CalendarCompactEventChip: NSView, CalendarEventView {
     private let event: StudiumEvent
-    private let isSelected: Bool
+    var isSelected: Bool {
+        didSet { if isSelected != oldValue { applyAppearance() } }
+    }
     private let onClick: () -> Void
     private var isHovered = false
     private var tracking: NSTrackingArea?
@@ -1193,7 +1260,6 @@ private final class CalendarCompactEventChip: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 5
-        layer?.borderWidth = isSelected ? 1.25 : 0.75
         layer?.masksToBounds = true
         alphaValue = event.cancelled ? 0.55 : 1.0
         translatesAutoresizingMaskIntoConstraints = false
@@ -1259,10 +1325,11 @@ private final class CalendarCompactEventChip: NSView {
         let color = RedesignTheme.studiumColor(hex: seriesHex, fallbackID: event.series?.correspondent ?? event.id)
         stripe.layer?.backgroundColor = RedesignTheme.resolveCGColor(color, for: appearance)
 
+        layer?.borderWidth = isSelected ? 1.25 : 0.75
         let bgAlpha: CGFloat = isSelected ? 0.22 : (isHovered ? 0.15 : 0.10)
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(color.withAlphaComponent(bgAlpha), for: appearance)
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(color.faded(bgAlpha), for: appearance)
         layer?.borderColor = RedesignTheme.resolveCGColor(
-            isSelected ? color : color.withAlphaComponent(0.25),
+            isSelected ? color : color.faded(0.25),
             for: appearance
         )
 
@@ -1344,6 +1411,7 @@ private final class CalendarMonthDayCell: NSView {
 
     private let dateButton = NSButton()
     private let eventsStack = NSStackView()
+    private(set) var eventViews: [(id: Int, view: CalendarEventView)] = []
 
     init(
         date: Date,
@@ -1389,6 +1457,7 @@ private final class CalendarMonthDayCell: NSView {
             ) {
                 onSelectEvent(ev)
             }
+            eventViews.append((id: ev.id, view: chip))
             eventsStack.addArrangedSubview(chip)
             chip.widthAnchor.constraint(equalTo: eventsStack.widthAnchor).isActive = true
         }
@@ -1436,9 +1505,9 @@ private final class CalendarMonthDayCell: NSView {
         let appearance = effectiveAppearance
         layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         if isToday {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.05), for: appearance)
+            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.05), for: appearance)
         } else if !inCurrentMonth {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle.withAlphaComponent(0.45), for: appearance)
+            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle.faded(0.45), for: appearance)
         } else {
             layer?.backgroundColor = NSColor.clear.cgColor
         }

@@ -29,6 +29,10 @@ final class UploadProgressPopoverController: NSViewController {
     private let footerDivider = NSView()
     private let openTasksButton = PillIconButton(icon: .tasks, title: "Alle Aufgaben anzeigen…")
 
+    private var shownUploads: [UploadQueueItem]?
+    private var uploadRows: [PopoverUploadRowView] = []
+    private var shownTasks: [PaperlessTask]?
+
     init(state: AppState, onOpenTasks: @escaping () -> Void) {
         self.state = state
         self.onOpenTasks = onOpenTasks
@@ -38,10 +42,6 @@ final class UploadProgressPopoverController: NSViewController {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) not supported")
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
     }
 
     override func loadView() {
@@ -122,12 +122,6 @@ final class UploadProgressPopoverController: NSViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleStateDidChange),
-            name: .paperlessStateDidChange,
-            object: state
-        )
         refresh()
     }
 
@@ -247,50 +241,55 @@ final class UploadProgressPopoverController: NSViewController {
 
     // MARK: - Refresh
 
+    /// Called by the top bar whenever uploads or tasks may have changed.
     func refresh() {
         guard isViewLoaded else { return }
+        if state.activeUploads != shownUploads { showUploads(state.activeUploads) }
+        if state.activeTasks != shownTasks { showTasks(state.activeTasks) }
+    }
 
-        let uploads = state.activeUploads
-        uploadsCountLabel.stringValue = String(uploads.count)
-
-        let hasCompleted = uploads.contains {
+    private func showUploads(_ uploads: [UploadQueueItem]) {
+        let isSameList = uploads.map { $0.id } == shownUploads?.map { $0.id }
+        shownUploads = uploads
+        uploadsCountLabel.setText(String(uploads.count))
+        dismissCompletedButton.setIsHidden(!uploads.contains {
             switch $0.status {
             case .succeeded, .failed: return true
             case .uploading, .processing: return false
             }
+        })
+        if isSameList {
+            for (row, item) in zip(uploadRows, uploads) { row.show(item) }
+            return
         }
-        dismissCompletedButton.isHidden = !hasCompleted
 
         clearStack(uploadsListStack)
-        if uploads.isEmpty {
-            let empty = makeMutedEmptyLabel("Keine laufenden Uploads.")
-            uploadsListStack.addArrangedSubview(empty)
-        } else {
-            for item in uploads {
-                let row = PopoverUploadRowView(item: item)
-                row.translatesAutoresizingMaskIntoConstraints = false
-                uploadsListStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: uploadsListStack.widthAnchor).isActive = true
-            }
+        uploadRows = uploads.map { item in
+            let row = PopoverUploadRowView()
+            row.show(item)
+            row.translatesAutoresizingMaskIntoConstraints = false
+            uploadsListStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: uploadsListStack.widthAnchor).isActive = true
+            return row
         }
+        if uploads.isEmpty {
+            uploadsListStack.addArrangedSubview(makeMutedEmptyLabel("Keine laufenden Uploads."))
+        }
+    }
 
-        let tasks = state.activeTasks
-        tasksCountLabel.stringValue = String(tasks.count)
-
+    private func showTasks(_ tasks: [PaperlessTask]) {
+        shownTasks = tasks
+        tasksCountLabel.setText(String(tasks.count))
         clearStack(tasksListStack)
         if tasks.isEmpty {
-            let empty = makeMutedEmptyLabel("Keine aktiven Server-Aufgaben.")
-            tasksListStack.addArrangedSubview(empty)
-        } else {
-            for task in tasks {
-                let row = PopoverTaskRowView(task: task)
-                row.translatesAutoresizingMaskIntoConstraints = false
-                tasksListStack.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: tasksListStack.widthAnchor).isActive = true
-            }
+            tasksListStack.addArrangedSubview(makeMutedEmptyLabel("Keine aktiven Server-Aufgaben."))
         }
-
-        applyColors()
+        for task in tasks {
+            let row = PopoverTaskRowView(task: task)
+            row.translatesAutoresizingMaskIntoConstraints = false
+            tasksListStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: tasksListStack.widthAnchor).isActive = true
+        }
     }
 
     private func clearStack(_ stack: NSStackView) {
@@ -326,10 +325,6 @@ final class UploadProgressPopoverController: NSViewController {
 
     // MARK: - Actions
 
-    @objc private func handleStateDidChange() {
-        refresh()
-    }
-
     @objc private func dismissCompletedClicked() {
         state.dismissCompletedUploads()
     }
@@ -358,16 +353,14 @@ private final class PopoverUploadRowView: NSView {
     private let fileNameLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let progressBar = NSProgressIndicator()
-    private let status: UploadQueueStatus
+    private var status: UploadQueueStatus = .uploading
 
-    init(item: UploadQueueItem) {
-        self.status = item.status
-        super.init(frame: .zero)
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         wantsLayer = true
         layer?.cornerRadius = RedesignTheme.radiusSM
         layer?.borderWidth = 1
 
-        fileNameLabel.stringValue = item.fileName
         fileNameLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         fileNameLabel.textColor = RedesignTheme.textPrimary
         fileNameLabel.lineBreakMode = .byTruncatingMiddle
@@ -386,9 +379,30 @@ private final class PopoverUploadRowView: NSView {
         progressBar.minValue = 0
         progressBar.maxValue = 100
         progressBar.controlSize = .small
-        progressBar.doubleValue = min(100, max(0, item.progress * 100))
         progressBar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(progressBar)
+
+        NSLayoutConstraint.activate([
+            fileNameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            fileNameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            fileNameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+
+            progressBar.topAnchor.constraint(equalTo: fileNameLabel.bottomAnchor, constant: 6),
+            progressBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            progressBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+
+            statusLabel.topAnchor.constraint(equalTo: progressBar.bottomAnchor, constant: 5),
+            statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            statusLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        ])
+    }
+
+    func show(_ item: UploadQueueItem) {
+        status = item.status
+        fileNameLabel.setText(item.fileName)
+        progressBar.doubleValue = min(100, max(0, item.progress * 100))
+        statusLabel.toolTip = nil
 
         switch item.status {
         case .uploading:
@@ -408,22 +422,6 @@ private final class PopoverUploadRowView: NSView {
             statusLabel.textColor = RedesignTheme.danger
             progressBar.doubleValue = 0
         }
-
-        NSLayoutConstraint.activate([
-            fileNameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            fileNameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            fileNameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-
-            progressBar.topAnchor.constraint(equalTo: fileNameLabel.bottomAnchor, constant: 6),
-            progressBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            progressBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-
-            statusLabel.topAnchor.constraint(equalTo: progressBar.bottomAnchor, constant: 5),
-            statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            statusLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
-        ])
-
         applyColors()
     }
 
@@ -551,7 +549,7 @@ private final class PopoverTaskRowView: NSView {
         switch taskStatus {
         case .started:
             bg = RedesignTheme.accentSoft
-            border = RedesignTheme.accent.withAlphaComponent(0.30)
+            border = RedesignTheme.accent.faded(0.30)
             fg = RedesignTheme.accent
         case .pending:
             bg = RedesignTheme.bgSurfaceSubtle

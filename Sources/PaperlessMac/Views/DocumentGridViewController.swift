@@ -17,11 +17,12 @@ final class DocumentGridViewController: NSViewController,
     private let collectionView = KeyHandlingCollectionView()
     private let flowLayout = NSCollectionViewFlowLayout()
 
-    private let emptyContainer = NSView()
-    private let emptyTitleLabel = NSTextField(labelWithString: "Keine Dokumente gefunden")
-    private let emptySubtitleLabel = NSTextField(labelWithString: "Passe deine Suche oder Filter an.")
+    private lazy var emptyState = DocumentEmptyStateView(onRetry: { [weak self] in self?.state.reloadDocuments() })
 
     private var groups: [DocumentTimeGroup] = []
+    private var shownListIdentity: Int?
+    /// Single rows can only change once the collection view has laid out what it was given last.
+    private var hasLaidOutGroups = false
     private var lastCalculatedWidth: CGFloat = 0
 
     init(
@@ -79,13 +80,6 @@ final class DocumentGridViewController: NSViewController,
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(studiumBadgesDidChange),
-            name: .paperlessStudiumDidChange,
-            object: state
-        )
-
         setupEmptyState(in: root)
 
         NSLayoutConstraint.activate([
@@ -100,54 +94,103 @@ final class DocumentGridViewController: NSViewController,
         NotificationCenter.default.removeObserver(self)
     }
 
-    @objc private func studiumBadgesDidChange() {
-        if !view.isHidden {
-            collectionView.reloadData()
-        }
-    }
-
     private func setupEmptyState(in root: NSView) {
-        emptyContainer.isHidden = true
-        emptyContainer.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(emptyContainer)
-
-        emptyTitleLabel.font = NSFont.systemFont(ofSize: 17, weight: .semibold)
-        emptyTitleLabel.textColor = RedesignTheme.textPrimary
-        emptyTitleLabel.alignment = .center
-        emptyTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        emptyContainer.addSubview(emptyTitleLabel)
-
-        emptySubtitleLabel.font = RedesignTheme.fontBody
-        emptySubtitleLabel.textColor = RedesignTheme.textSecondary
-        emptySubtitleLabel.alignment = .center
-        emptySubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        emptyContainer.addSubview(emptySubtitleLabel)
-
+        emptyState.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(emptyState)
         NSLayoutConstraint.activate([
-            emptyContainer.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            emptyContainer.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: -24),
-            emptyTitleLabel.topAnchor.constraint(equalTo: emptyContainer.topAnchor),
-            emptyTitleLabel.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
-            emptySubtitleLabel.topAnchor.constraint(equalTo: emptyTitleLabel.bottomAnchor, constant: 6),
-            emptySubtitleLabel.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
-            emptySubtitleLabel.bottomAnchor.constraint(equalTo: emptyContainer.bottomAnchor)
+            emptyState.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            emptyState.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: -24)
         ])
     }
 
+    /// Changes only what differs from what is shown.
     func refresh() {
-        groups = state.groupedDocuments
-        let isEmpty = groups.isEmpty && !state.isLoading
-        emptyContainer.isHidden = !isEmpty
-        if isEmpty {
-            emptyTitleLabel.stringValue = state.session == nil && !state.isDemoMode
-                ? "Nicht verbunden"
-                : "Keine Dokumente gefunden"
-            emptySubtitleLabel.stringValue = state.session == nil && !state.isDemoMode
-                ? "Verbinde dich mit deinem Paperless-Server oder öffne die Demo-Ansicht."
-                : "Passe Suche oder Filter an, um Dokumente anzuzeigen."
+        emptyState.update(state: state)
+        let newGroups = state.groupedDocuments
+        let isNewList = shownListIdentity != state.listIdentity
+        var update = DocumentListUpdate.between(old: groups, new: newGroups)
+        if case .partial = update, isNewList || !hasLaidOutGroups { update = .reload }
+
+        switch update {
+        case .unchanged:
+            groups = newGroups
+            updateVisibleItems()
+        case .partial(let changes):
+            apply(changes, newGroups: newGroups)
+            updateVisibleItems()
+            updateVisibleHeaders()
+        case .reload:
+            reload(with: newGroups)
         }
+        if isNewList, shownListIdentity != nil, update != .unchanged { scrollToTop() }
+        shownListIdentity = state.listIdentity
+    }
+
+    private func reload(with newGroups: [DocumentTimeGroup]) {
+        let selectedIDs = Set(collectionView.selectionIndexPaths.compactMap { document(at: $0)?.id })
+        groups = newGroups
+        hasLaidOutGroups = false
         updateItemSize(force: false)
         collectionView.reloadData()
+        guard !selectedIDs.isEmpty else { return }
+        var selection: Set<IndexPath> = []
+        for (section, group) in newGroups.enumerated() {
+            for (item, document) in group.documents.enumerated() where selectedIDs.contains(document.id) {
+                selection.insert(IndexPath(item: item, section: section))
+            }
+        }
+        collectionView.selectionIndexPaths = selection
+    }
+
+    private func apply(_ changes: DocumentListUpdate.Changes, newGroups: [DocumentTimeGroup]) {
+        func paths(_ positions: [DocumentPosition]) -> Set<IndexPath> {
+            Set(positions.map { IndexPath(item: $0.item, section: $0.section) })
+        }
+        let collectionView = self.collectionView
+        collectionView.performBatchUpdates({
+            self.groups = newGroups
+            if !changes.deletedItems.isEmpty { collectionView.deleteItems(at: paths(changes.deletedItems)) }
+            if !changes.deletedSections.isEmpty { collectionView.deleteSections(changes.deletedSections) }
+            if !changes.insertedSections.isEmpty { collectionView.insertSections(changes.insertedSections) }
+            if !changes.insertedItems.isEmpty { collectionView.insertItems(at: paths(changes.insertedItems)) }
+        }, completionHandler: nil)
+    }
+
+    private func updateVisibleItems() {
+        for indexPath in collectionView.indexPathsForVisibleItems() {
+            guard let card = collectionView.item(at: indexPath) as? DocumentCardItem,
+                  let doc = document(at: indexPath) else { continue }
+            configure(card, with: doc)
+        }
+    }
+
+    private func updateVisibleHeaders() {
+        for indexPath in collectionView.indexPathsForVisibleSupplementaryElements(
+            ofKind: NSCollectionView.elementKindSectionHeader
+        ) where indexPath.section < groups.count {
+            let header = collectionView.supplementaryView(
+                forElementKind: NSCollectionView.elementKindSectionHeader,
+                at: indexPath
+            ) as? GroupSectionHeaderView
+            let group = groups[indexPath.section]
+            header?.configure(title: group.label, count: group.documents.count)
+        }
+    }
+
+    private func configure(_ card: DocumentCardItem, with doc: PaperlessDocument) {
+        card.configure(
+            document: doc,
+            state: state,
+            onOpen: { [weak self] in self?.onOpenDocument(doc) },
+            onExport: { [weak self] in self?.onExportDocument(doc) },
+            onToggleSelect: { [weak self] in self?.state.toggleDocumentSelection(doc.id) }
+        )
+    }
+
+    private func scrollToTop() {
+        guard scrollView.contentView.bounds.origin.y != 0 else { return }
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     override func viewDidLayout() {
@@ -233,14 +276,28 @@ final class DocumentGridViewController: NSViewController,
         guard let card = item as? DocumentCardItem, let doc = document(at: indexPath) else {
             return item
         }
-        card.configure(
-            document: doc,
-            state: state,
-            onOpen: { [weak self] in self?.onOpenDocument(doc) },
-            onExport: { [weak self] in self?.onExportDocument(doc) },
-            onToggleSelect: { [weak self] in self?.state.toggleDocumentSelection(doc.id) }
-        )
+        configure(card, with: doc)
         return card
+    }
+
+    /// Items prepared ahead of scrolling may have missed changes made in the meantime.
+    func collectionView(
+        _ collectionView: NSCollectionView,
+        willDisplay item: NSCollectionViewItem,
+        forRepresentedObjectAt indexPath: IndexPath
+    ) {
+        hasLaidOutGroups = true
+        if let card = item as? DocumentCardItem, let doc = document(at: indexPath) {
+            configure(card, with: doc)
+        }
+    }
+
+    func collectionView(
+        _ collectionView: NSCollectionView,
+        didEndDisplaying item: NSCollectionViewItem,
+        forRepresentedObjectAt indexPath: IndexPath
+    ) {
+        (item as? DocumentCardItem)?.stopLoading()
     }
 
     func collectionView(
@@ -354,13 +411,19 @@ final class GroupSectionHeaderView: NSView, NSCollectionViewElement {
 // MARK: - Document Card Item (Zero NSVisualEffectView per card for Catalina smoothness!)
 
 final class DocumentCardItem: NSCollectionViewItem {
-    private let sheetShadowWrapper = NSView()
+    private static let thumbnailSize: CGFloat = 360
+    private static let uncheckedFill = NSColor(white: 0.1, alpha: 0.45).cgColor
+    private static let uncheckedBorder = NSColor.white.withAlphaComponent(0.9).cgColor
+    private static let white = NSColor.white.cgColor
+
+    private let sheetShadowWrapper = CardShadowView(cornerRadius: RedesignTheme.radiusMD)
     private let sheetView = NSView()
     private let thumbImageView = AspectFillTopImageView()
 
     private let checkCircle = NSView()
     private let checkIcon = NSImageView()
-    private let studiumBadge = StudiumBadgeView()
+    /// Most documents have none, so it is made when first needed.
+    private var studiumBadge: StudiumBadgeView?
 
     private let typeBadge = NSView()
     private let typeBadgeLabel = NSTextField(labelWithString: "")
@@ -369,41 +432,39 @@ final class DocumentCardItem: NSCollectionViewItem {
 
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let dateLabel = NSTextField(labelWithString: "")
-    private let tagDotsStack = NSStackView()
+    private var tagDots: [NSView] = []
 
     private var document: PaperlessDocument?
     private weak var state: AppState?
-    private var thumbnailToken: ThumbnailToken?
+    private var shown: DocumentCardModel?
+    private lazy var thumbnail = DocumentThumbnailLoader(maxPixelSize: DocumentCardItem.thumbnailSize) { [weak self] image in
+        self?.thumbImageView.image = image
+        self?.applySheetColor()
+    }
     private var onOpen: (() -> Void)?
     private var onExport: (() -> Void)?
     private var onToggleSelect: (() -> Void)?
-    private var isBulkChecked = false
+    private var isBulkChecked: Bool { shown?.isChecked == true }
 
+    /// Placed by hand: with hundreds of cards the layout engine is what makes scrolling stutter.
     override func loadView() {
         let root = CardRootView()
         root.onDoubleClick = { [weak self] in
-            if self?.state?.isSelectionMode == true {
-                self?.onToggleSelect?()
-            } else {
-                self?.onOpen?()
-            }
+            // In selection mode the first of the two clicks has already switched the document.
+            if self?.state?.isSelectionMode != true { self?.onOpen?() }
         }
         root.onContextMenu = { [weak self] in self?.buildContextMenu() }
         root.onAppearanceChanged = { [weak self] in self?.applyColors() }
+        root.onLayout = { [weak self] in self?.placeSubviews() }
         self.view = root
 
-        sheetShadowWrapper.wantsLayer = true
-        sheetShadowWrapper.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sheetShadowWrapper)
 
         sheetView.wantsLayer = true
         sheetView.layer?.cornerRadius = RedesignTheme.radiusMD
         sheetView.layer?.masksToBounds = true
         sheetView.layer?.borderWidth = 1
-        sheetView.translatesAutoresizingMaskIntoConstraints = false
         sheetShadowWrapper.addSubview(sheetView)
-
-        thumbImageView.translatesAutoresizingMaskIntoConstraints = false
         sheetView.addSubview(thumbImageView)
 
         // Bulk selection circle (top-left)
@@ -411,41 +472,24 @@ final class DocumentCardItem: NSCollectionViewItem {
         checkCircle.layer?.cornerRadius = 11
         checkCircle.layer?.borderWidth = 1.5
         checkCircle.isHidden = true
-        checkCircle.translatesAutoresizingMaskIntoConstraints = false
         sheetView.addSubview(checkCircle)
 
         checkIcon.image = VectorIcons.icon(.check, size: 12, template: true)
         checkIcon.contentTintColor = .white
         checkIcon.isHidden = true
-        checkIcon.translatesAutoresizingMaskIntoConstraints = false
         checkCircle.addSubview(checkIcon)
 
-        // Studium badge (top-right)
-        studiumBadge.translatesAutoresizingMaskIntoConstraints = false
-        sheetView.addSubview(studiumBadge)
-
-        // Type badge (bottom-left)
-        typeBadge.wantsLayer = true
-        typeBadge.layer?.cornerRadius = 9
-        typeBadge.translatesAutoresizingMaskIntoConstraints = false
-        sheetView.addSubview(typeBadge)
-
-        typeBadgeLabel.font = RedesignTheme.fontMicro
-        typeBadgeLabel.textColor = .white
+        // Type badge (bottom-left) and page count badge (bottom-right)
+        for (badge, label) in [(typeBadge, typeBadgeLabel), (pageBadge, pageBadgeLabel)] {
+            badge.wantsLayer = true
+            badge.layer?.cornerRadius = 9
+            badge.isHidden = true
+            sheetView.addSubview(badge)
+            label.font = RedesignTheme.fontMicro
+            label.textColor = .white
+            badge.addSubview(label)
+        }
         typeBadgeLabel.lineBreakMode = .byTruncatingTail
-        typeBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        typeBadge.addSubview(typeBadgeLabel)
-
-        // Page count badge (bottom-right)
-        pageBadge.wantsLayer = true
-        pageBadge.layer?.cornerRadius = 9
-        pageBadge.translatesAutoresizingMaskIntoConstraints = false
-        sheetView.addSubview(pageBadge)
-
-        pageBadgeLabel.font = RedesignTheme.fontMicro
-        pageBadgeLabel.textColor = .white
-        pageBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        pageBadge.addSubview(pageBadgeLabel)
 
         // Info area below sheet
         titleLabel.font = RedesignTheme.fontCardTitle
@@ -453,90 +497,84 @@ final class DocumentCardItem: NSCollectionViewItem {
         titleLabel.maximumNumberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.cell?.truncatesLastVisibleLine = true
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(titleLabel)
 
         dateLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
         dateLabel.textColor = RedesignTheme.textSecondary
-        dateLabel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(dateLabel)
 
-        tagDotsStack.orientation = .horizontal
-        tagDotsStack.spacing = 4
-        tagDotsStack.alignment = .centerY
-        tagDotsStack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(tagDotsStack)
+        applyColors()
+    }
 
-        NSLayoutConstraint.activate([
-            sheetShadowWrapper.topAnchor.constraint(equalTo: root.topAnchor),
-            sheetShadowWrapper.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sheetShadowWrapper.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            sheetShadowWrapper.heightAnchor.constraint(equalTo: sheetShadowWrapper.widthAnchor, multiplier: 1.32),
+    private func placeSubviews() {
+        let bounds = view.bounds
+        let sheetHeight = (bounds.width * 1.32).rounded()
+        let sheetFrame = NSRect(x: 0, y: bounds.height - sheetHeight, width: bounds.width, height: sheetHeight)
+        sheetShadowWrapper.frame = sheetFrame
+        sheetView.frame = sheetShadowWrapper.bounds
+        thumbImageView.frame = sheetView.bounds
 
-            sheetView.topAnchor.constraint(equalTo: sheetShadowWrapper.topAnchor),
-            sheetView.leadingAnchor.constraint(equalTo: sheetShadowWrapper.leadingAnchor),
-            sheetView.trailingAnchor.constraint(equalTo: sheetShadowWrapper.trailingAnchor),
-            sheetView.bottomAnchor.constraint(equalTo: sheetShadowWrapper.bottomAnchor),
+        checkCircle.frame = NSRect(x: 8, y: sheetHeight - 30, width: 22, height: 22)
+        checkIcon.frame = NSRect(x: 5, y: 5, width: 12, height: 12)
+        if let badge = studiumBadge, !badge.isHidden {
+            let size = badge.fittingSize
+            let width = min(size.width, bounds.width - 16 - 28)
+            badge.frame = NSRect(
+                x: bounds.width - 8 - width,
+                y: sheetHeight - 8 - size.height,
+                width: width,
+                height: size.height
+            )
+        }
 
-            thumbImageView.topAnchor.constraint(equalTo: sheetView.topAnchor),
-            thumbImageView.leadingAnchor.constraint(equalTo: sheetView.leadingAnchor),
-            thumbImageView.trailingAnchor.constraint(equalTo: sheetView.trailingAnchor),
-            thumbImageView.bottomAnchor.constraint(equalTo: sheetView.bottomAnchor),
+        var typeLimit = bounds.width - 16
+        if !pageBadge.isHidden {
+            let size = pageBadgeLabel.intrinsicContentSize
+            let width = size.width + 14
+            pageBadge.frame = NSRect(x: bounds.width - 8 - width, y: 8, width: width, height: 19)
+            pageBadgeLabel.place(NSRect(x: 7, y: (19 - size.height) / 2, width: size.width, height: size.height))
+            typeLimit -= width + 6
+        }
+        if !typeBadge.isHidden {
+            let size = typeBadgeLabel.intrinsicContentSize
+            let width = max(14, min(size.width + 14, typeLimit))
+            typeBadge.frame = NSRect(x: 8, y: 8, width: width, height: 19)
+            typeBadgeLabel.place(NSRect(x: 7, y: (19 - size.height) / 2, width: width - 14, height: size.height))
+        }
 
-            checkCircle.topAnchor.constraint(equalTo: sheetView.topAnchor, constant: 8),
-            checkCircle.leadingAnchor.constraint(equalTo: sheetView.leadingAnchor, constant: 8),
-            checkCircle.widthAnchor.constraint(equalToConstant: 22),
-            checkCircle.heightAnchor.constraint(equalToConstant: 22),
+        let titleWidth = max(0, bounds.width - 4)
+        if titleLabel.preferredMaxLayoutWidth != titleWidth { titleLabel.preferredMaxLayoutWidth = titleWidth }
+        let titleHeight = titleLabel.intrinsicContentSize.height
+        let titleY = sheetFrame.minY - 8 - titleHeight
+        titleLabel.place(NSRect(x: 2, y: titleY, width: titleWidth, height: titleHeight))
 
-            checkIcon.centerXAnchor.constraint(equalTo: checkCircle.centerXAnchor),
-            checkIcon.centerYAnchor.constraint(equalTo: checkCircle.centerYAnchor),
+        let dateSize = dateLabel.intrinsicContentSize
+        let dateY = titleY - 3 - dateSize.height
+        dateLabel.place(NSRect(x: 2, y: dateY, width: dateSize.width, height: dateSize.height))
 
-            studiumBadge.topAnchor.constraint(equalTo: sheetView.topAnchor, constant: 8),
-            studiumBadge.trailingAnchor.constraint(equalTo: sheetView.trailingAnchor, constant: -8),
-            studiumBadge.leadingAnchor.constraint(greaterThanOrEqualTo: checkCircle.trailingAnchor, constant: 6),
-
-            typeBadge.leadingAnchor.constraint(equalTo: sheetView.leadingAnchor, constant: 8),
-            typeBadge.bottomAnchor.constraint(equalTo: sheetView.bottomAnchor, constant: -8),
-            typeBadge.heightAnchor.constraint(equalToConstant: 19),
-            typeBadge.trailingAnchor.constraint(lessThanOrEqualTo: pageBadge.leadingAnchor, constant: -6),
-
-            typeBadgeLabel.leadingAnchor.constraint(equalTo: typeBadge.leadingAnchor, constant: 7),
-            typeBadgeLabel.trailingAnchor.constraint(equalTo: typeBadge.trailingAnchor, constant: -7),
-            typeBadgeLabel.centerYAnchor.constraint(equalTo: typeBadge.centerYAnchor),
-
-            pageBadge.trailingAnchor.constraint(equalTo: sheetView.trailingAnchor, constant: -8),
-            pageBadge.bottomAnchor.constraint(equalTo: sheetView.bottomAnchor, constant: -8),
-            pageBadge.heightAnchor.constraint(equalToConstant: 19),
-
-            pageBadgeLabel.leadingAnchor.constraint(equalTo: pageBadge.leadingAnchor, constant: 7),
-            pageBadgeLabel.trailingAnchor.constraint(equalTo: pageBadge.trailingAnchor, constant: -7),
-            pageBadgeLabel.centerYAnchor.constraint(equalTo: pageBadge.centerYAnchor),
-
-            titleLabel.topAnchor.constraint(equalTo: sheetShadowWrapper.bottomAnchor, constant: 8),
-            titleLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 2),
-            titleLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -2),
-
-            dateLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
-            dateLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 2),
-
-            tagDotsStack.leadingAnchor.constraint(equalTo: dateLabel.trailingAnchor, constant: 7),
-            tagDotsStack.centerYAnchor.constraint(equalTo: dateLabel.centerYAnchor)
-        ])
+        var x = 2 + dateSize.width + 7
+        for dot in tagDots where !dot.isHidden {
+            dot.frame = NSRect(x: x, y: dateY + (dateSize.height - 6.5) / 2, width: 6.5, height: 6.5)
+            x += 6.5 + 4
+        }
     }
 
     override var isSelected: Bool {
-        didSet { applyColors() }
+        didSet {
+            if isSelected != oldValue { applySelectionColors() }
+        }
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        thumbnailToken?.cancel()
-        thumbnailToken = nil
-        document = nil
-        thumbImageView.image = nil
-        studiumBadge.configure(badge: nil)
+        stopLoading()
     }
 
+    func stopLoading() {
+        thumbnail.cancel()
+    }
+
+    /// Cheap if the card already shows the document like this.
     func configure(
         document: PaperlessDocument,
         state: AppState,
@@ -544,110 +582,117 @@ final class DocumentCardItem: NSCollectionViewItem {
         onExport: @escaping () -> Void,
         onToggleSelect: @escaping () -> Void
     ) {
-        thumbnailToken?.cancel()
         self.document = document
         self.state = state
         self.onOpen = onOpen
         self.onExport = onExport
         self.onToggleSelect = onToggleSelect
-        self.isBulkChecked = state.selectedDocumentIDs.contains(document.id)
 
-        checkCircle.isHidden = !state.isSelectionMode
-        checkIcon.isHidden = !isBulkChecked
-        studiumBadge.configure(badge: state.studiumBadge(for: document.id))
+        let model = DocumentCardModel(document: document, state: state, tagLimit: 5, thumbnailSize: Self.thumbnailSize)
+        let old = shown
+        if model != old {
+            shown = model
+            show(model, insteadOf: old)
+        }
+        thumbnail.load(
+            document,
+            key: model.thumbnailKey,
+            isSameDocument: old?.documentID == model.documentID,
+            state: state
+        )
+    }
 
-        titleLabel.stringValue = document.displayTitle
-        dateLabel.stringValue = DateFormatting.formatMediumGermanDate(document.effectiveCreatedDateString)
-
-        if let typeName = state.documentTypeName(for: document.documentType), !typeName.isEmpty {
-            typeBadge.isHidden = false
-            typeBadgeLabel.stringValue = typeName
-        } else {
-            typeBadge.isHidden = true
+    private func show(_ model: DocumentCardModel, insteadOf old: DocumentCardModel?) {
+        if model.isSelectionMode != old?.isSelectionMode { checkCircle.isHidden = !model.isSelectionMode }
+        if model.isChecked != old?.isChecked {
+            checkIcon.isHidden = !model.isChecked
+            applySelectionColors()
         }
 
-        if let pages = document.pageCount, pages > 0 {
-            pageBadge.isHidden = false
-            pageBadgeLabel.stringValue = "\(pages) S."
-        } else {
-            pageBadge.isHidden = true
+        var needsLayout = false
+        if model.badge != old?.badge {
+            showBadge(model.badge)
+            needsLayout = true
         }
+        if model.title != old?.title {
+            titleLabel.stringValue = model.title
+            needsLayout = true
+        }
+        if model.date != old?.date {
+            dateLabel.stringValue = model.date
+            needsLayout = true
+        }
+        if model.typeName != old?.typeName {
+            typeBadge.isHidden = model.typeName == nil
+            typeBadgeLabel.stringValue = model.typeName ?? ""
+            needsLayout = true
+        }
+        if model.pages != old?.pages {
+            pageBadge.isHidden = model.pages == nil
+            pageBadgeLabel.stringValue = model.pages ?? ""
+            needsLayout = true
+        }
+        if model.tags != old?.tags {
+            showTagDots(model.tags)
+            needsLayout = true
+        }
+        if needsLayout { view.needsLayout = true }
+    }
 
-        for sub in tagDotsStack.arrangedSubviews {
-            tagDotsStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
+    private func showBadge(_ badge: StudiumAssignmentBadge?) {
+        guard badge != nil || studiumBadge != nil else { return }
+        let badgeView = studiumBadge ?? StudiumBadgeView()
+        if studiumBadge == nil {
+            studiumBadge = badgeView
+            sheetView.addSubview(badgeView)
         }
-        for tag in state.resolvedNonInboxTags(for: document, limit: 5) {
+        badgeView.configure(badge: badge)
+    }
+
+    private func showTagDots(_ tags: [DocumentCardModel.TagDot]) {
+        while tagDots.count < tags.count {
             let dot = NSView()
             dot.wantsLayer = true
             dot.layer?.cornerRadius = 3.25
-            dot.layer?.backgroundColor = (NSColor.fromHex(tag.color) ?? RedesignTheme.textSecondary).cgColor
-            dot.toolTip = tag.name
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                dot.widthAnchor.constraint(equalToConstant: 6.5),
-                dot.heightAnchor.constraint(equalToConstant: 6.5)
-            ])
-            tagDotsStack.addArrangedSubview(dot)
+            tagDots.append(dot)
+            view.addSubview(dot)
         }
-
-        thumbImageView.image = nil
-        applyColors()
-
-        let expectedID = document.id
-        let demoCtx: (correspondent: String?, docType: String?, tags: [String])? = state.isDemoMode
-            ? (
-                correspondent: state.correspondentName(for: document.correspondent),
-                docType: state.documentTypeName(for: document.documentType),
-                tags: state.tagNames(for: document.tags ?? [])
-            )
-            : nil
-
-        thumbnailToken = ThumbnailCache.shared.loadThumbnail(
-            for: document,
-            maxPixelSize: 360,
-            apiClient: state.apiClient,
-            demoContext: demoCtx
-        ) { [weak self] image in
-            guard let self = self, self.document?.id == expectedID else { return }
-            self.thumbImageView.image = image
-            self.applyColors()
+        for (index, dot) in tagDots.enumerated() {
+            dot.isHidden = index >= tags.count
+            guard index < tags.count else { continue }
+            let color = NSColor.fromHex(tags[index].color) ?? RedesignTheme.textSecondary
+            dot.layer?.backgroundColor = RedesignTheme.resolveCGColor(color, for: view.effectiveAppearance)
+            dot.toolTip = tags[index].name
         }
     }
 
     private func applyColors() {
         let appearance = view.effectiveAppearance
-        let hasThumb = (thumbImageView.image != nil)
-
-        sheetView.layer?.backgroundColor = hasThumb
-            ? NSColor.white.cgColor
-            : RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: appearance)
-
-        if isSelected || isBulkChecked {
-            sheetView.layer?.borderWidth = 2.5
-            sheetView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
-        } else {
-            sheetView.layer?.borderWidth = 1
-            sheetView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        }
-
-        if isBulkChecked {
-            checkCircle.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
-            checkCircle.layer?.borderColor = NSColor.white.cgColor
-        } else {
-            checkCircle.layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.45).cgColor
-            checkCircle.layer?.borderColor = NSColor.white.withAlphaComponent(0.9).cgColor
-        }
-
-        sheetShadowWrapper.shadow = NSShadow()
-        sheetShadowWrapper.layer?.shadowColor = NSColor.black.cgColor
         sheetShadowWrapper.layer?.shadowOpacity = RedesignTheme.isDark(appearance) ? 0.34 : 0.08
-        sheetShadowWrapper.layer?.shadowOffset = CGSize(width: 0, height: -2)
-        sheetShadowWrapper.layer?.shadowRadius = 6
-
         let badgeBg = RedesignTheme.resolveCGColor(RedesignTheme.pageBadgeBg, for: appearance)
         typeBadge.layer?.backgroundColor = badgeBg
         pageBadge.layer?.backgroundColor = badgeBg
+        showTagDots(shown?.tags ?? [])
+        applySheetColor()
+        applySelectionColors()
+    }
+
+    private func applySheetColor() {
+        sheetView.layer?.backgroundColor = thumbImageView.image != nil
+            ? Self.white
+            : RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: view.effectiveAppearance)
+    }
+
+    private func applySelectionColors() {
+        let appearance = view.effectiveAppearance
+        let accent = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
+        let isMarked = isSelected || isBulkChecked
+        sheetView.layer?.borderWidth = isMarked ? 2.5 : 1
+        sheetView.layer?.borderColor = isMarked
+            ? accent
+            : RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
+        checkCircle.layer?.backgroundColor = isBulkChecked ? accent : Self.uncheckedFill
+        checkCircle.layer?.borderColor = isBulkChecked ? Self.white : Self.uncheckedBorder
     }
 
     private func buildContextMenu() -> NSMenu? {
@@ -721,6 +766,18 @@ private final class CardRootView: NSView {
     var onDoubleClick: (() -> Void)?
     var onContextMenu: (() -> NSMenu?)?
     var onAppearanceChanged: (() -> Void)?
+    var onLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let isResized = newSize != frame.size
+        super.setFrameSize(newSize)
+        if isResized { needsLayout = true }
+    }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
@@ -737,30 +794,5 @@ private final class CardRootView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChanged?()
-    }
-}
-
-/// Top-aligned aspect-fill image view matching CSS `object-fit: cover; object-position: top center;`.
-final class AspectFillTopImageView: NSView {
-    var image: NSImage? {
-        didSet { needsDisplay = true }
-    }
-
-    override var isOpaque: Bool { false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let image = image, image.size.width > 0, image.size.height > 0 else { return }
-        let target = bounds
-        let scale = max(target.width / image.size.width, target.height / image.size.height)
-        let drawW = image.size.width * scale
-        let drawH = image.size.height * scale
-        let drawX = (target.width - drawW) * 0.5
-        let drawY = target.height - drawH
-        image.draw(
-            in: NSRect(x: drawX, y: drawY, width: drawW, height: drawH),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1.0
-        )
     }
 }

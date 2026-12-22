@@ -1,7 +1,7 @@
 import AppKit
 import PaperlessCore
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let state = AppState()
     private var mainWindowController: MainWindowController?
     private var benchmarkRunner: BenchmarkRunner?
@@ -19,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             benchmarkRunner?.start()
             return
         }
+
+        removeOldResponseCache()
 
         let controller = MainWindowController(state: state)
         mainWindowController = controller
@@ -60,6 +62,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller.presentLoginSheet(showsCancel: true)
         }
         syncMenuStates()
+    }
+
+    /// Earlier versions let the system keep server answers on disk, documents included.
+    private func removeOldResponseCache() {
+        let key = "de.cvl.paperless-mac.removedResponseCache"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        URLCache.shared.removeAllCachedResponses()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -223,6 +233,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Greys out what would do nothing right now.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let hasOpenDocument = state.openDocument != nil
+        let hasData = state.isDemoMode || state.session != nil
+        // A sheet has to be answered first; its text fields keep the editing commands.
+        let isBlocked = mainWindowController?.window?.attachedSheet != nil
+
+        switch menuItem.action {
+        case #selector(exportCurrentDocument), #selector(printCurrentDocument):
+            return hasOpenDocument && !isBlocked
+        case #selector(toggleInspector):
+            return hasOpenDocument
+        case #selector(logout):
+            return state.session != nil && !isBlocked
+        case #selector(uploadDocuments):
+            return hasData && !isBlocked
+        case #selector(refreshData):
+            return hasData
+        case #selector(resetFilters):
+            return !hasOpenDocument && state.destination.isDocumentListDestination && state.hasActiveFilters
+        case #selector(setGridMode), #selector(setListMode):
+            return !hasOpenDocument && state.destination.isDocumentListDestination
+        case #selector(openLogin), #selector(openDemoMode), #selector(focusSearch),
+             #selector(goDashboard), #selector(goInbox), #selector(goAllDocuments), #selector(goStudiumCalendar),
+             #selector(goStudiumEvents), #selector(goStudiumProblems), #selector(goStudiumSettings),
+             #selector(goSettings), #selector(goTasks), #selector(goTrash), #selector(goManage):
+            return !isBlocked
+        default:
+            return true
+        }
+    }
+
     @objc private func syncMenuStates() {
         glassMenuItem?.state = state.isGlassEnabled ? .on : .off
         gridMenuItem?.state = (state.displayMode == .grid) ? .on : .off
@@ -232,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showAbout() {
         let alert = NSAlert()
         alert.messageText = "Paperless für macOS"
-        alert.informativeText = "Native AppKit- & PDFKit-App für macOS 10.15 Catalina (x86_64) und neuer.\n\nVollständige Paperless-ngx API v10 Unterstützung inkl. Upload, Metadaten-Bearbeitung, Versionen, PDF-Seiten-Editor, Bulk-Aktionen, Verwaltung und Studium-Integration."
+        alert.informativeText = "Native AppKit- & PDFKit-App für macOS 10.15 Catalina (x86_64).\n\nVollständige Paperless-ngx API v10 Unterstützung inkl. Upload, Metadaten-Bearbeitung, Versionen, PDF-Seiten-Editor, Bulk-Aktionen, Verwaltung und Studium-Integration."
         alert.runModal()
     }
 

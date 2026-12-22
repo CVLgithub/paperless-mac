@@ -112,20 +112,32 @@ enum RedesignTheme {
         }
     }
 
+    // Colours are resolved for every card and row, always the same few. Main thread only.
+    // Holding the colour object keeps its identity from being used again.
+    private static var resolvedColors: [ObjectIdentifier: (color: NSColor, values: [NSAppearance.Name: CGColor])] = [:]
+    private static var darkAppearances: [NSAppearance.Name: Bool] = [:]
+    private static let systemColorObserver: NSObjectProtocol = NotificationCenter.default.addObserver(
+        forName: NSColor.systemColorsDidChangeNotification,
+        object: nil,
+        queue: nil
+    ) { _ in RedesignTheme.resolvedColors.removeAll() }
+
     static func resolveCGColor(_ color: NSColor, for appearance: NSAppearance) -> CGColor {
-        if #available(macOS 11.0, *) {
-            var cg: CGColor = NSColor.clear.cgColor
-            appearance.performAsCurrentDrawingAppearance {
-                cg = color.cgColor
-            }
-            return cg
-        } else {
-            let previous = NSAppearance.current
-            NSAppearance.current = appearance
-            let cg = color.cgColor
-            NSAppearance.current = previous
-            return cg
-        }
+        guard Thread.isMainThread else { return resolveUncached(color, for: appearance) }
+        _ = systemColorObserver
+        let key = ObjectIdentifier(color)
+        if let known = resolvedColors[key]?.values[appearance.name] { return known }
+        let resolved = resolveUncached(color, for: appearance)
+        if resolvedColors.count > 500 { resolvedColors.removeAll() }
+        resolvedColors[key, default: (color, [:])].values[appearance.name] = resolved
+        return resolved
+    }
+
+    private static func resolveUncached(_ color: NSColor, for appearance: NSAppearance) -> CGColor {
+        let previous = NSAppearance.current
+        NSAppearance.current = appearance
+        defer { NSAppearance.current = previous }
+        return color.cgColor
     }
 
     /// Flattens a translucent tint onto an opaque base so text stays readable above other content.
@@ -144,15 +156,47 @@ enum RedesignTheme {
     }
 
     static func isDark(_ appearance: NSAppearance) -> Bool {
-        return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        guard Thread.isMainThread else {
+            return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+        if let known = darkAppearances[appearance.name] { return known }
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        darkAppearances[appearance.name] = isDark
+        return isDark
     }
 }
 
 extension NSColor {
-    static func fromHex(_ hexString: String?) -> NSColor? {
-        guard var raw = hexString?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
+    private static var hexColors: [String: NSColor] = [:]
+    private static var fadedColors: [ObjectIdentifier: (base: NSColor, variants: [CGFloat: NSColor])] = [:]
+
+    /// The colour with another opacity, light and dark. The same object every time, so it can be cached.
+    func faded(_ alpha: CGFloat) -> NSColor {
+        let base = self
+        guard Thread.isMainThread else { return base.withAlphaComponent(alpha) }
+        let key = ObjectIdentifier(base)
+        if let known = NSColor.fadedColors[key]?.variants[alpha] { return known }
+        let color = NSColor(name: nil) { appearance in
+            let resolved = NSColor(cgColor: RedesignTheme.resolveCGColor(base, for: appearance)) ?? base
+            return resolved.withAlphaComponent(alpha)
         }
+        if NSColor.fadedColors.count > 200 { NSColor.fadedColors.removeAll() }
+        NSColor.fadedColors[key, default: (base, [:])].variants[alpha] = color
+        return color
+    }
+
+    static func fromHex(_ hexString: String?) -> NSColor? {
+        guard let hexString = hexString else { return nil }
+        guard Thread.isMainThread else { return parseHex(hexString) }
+        if let known = hexColors[hexString] { return known }
+        guard let color = parseHex(hexString) else { return nil }
+        if hexColors.count > 1000 { hexColors.removeAll() }
+        hexColors[hexString] = color
+        return color
+    }
+
+    private static func parseHex(_ hexString: String) -> NSColor? {
+        var raw = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.hasPrefix("#") {
             raw.removeFirst()
         }
@@ -185,7 +229,9 @@ final class GlassSurfaceView: NSView {
     private let showsBorder: Bool
 
     var isGlassEnabled: Bool = true {
-        didSet { applyAppearance() }
+        didSet {
+            if isGlassEnabled != oldValue { applyAppearance() }
+        }
     }
 
     init(
@@ -241,6 +287,13 @@ final class GlassSurfaceView: NSView {
         CATransaction.setDisableActions(true)
         tintLayer.frame = bounds
         CATransaction.commit()
+    }
+
+    /// Lets the surface glide from its former width to the one it already has.
+    func animateWidth(from oldWidth: CGFloat) {
+        for layer in [layer, effectView.layer, tintLayer].compactMap({ $0 }) {
+            Motion.animate(layer, "bounds.size.width", from: oldWidth, to: layer.bounds.width)
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {

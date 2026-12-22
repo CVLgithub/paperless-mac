@@ -14,7 +14,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     private let glassBackground = GlassSurfaceView(
         material: .headerView,
         blendingMode: .withinWindow,
-        glassTint: RedesignTheme.bgCanvas.withAlphaComponent(0.75),
+        glassTint: RedesignTheme.bgCanvas.faded(0.75),
         solidFallback: RedesignTheme.bgCanvas,
         borderColor: RedesignTheme.borderSubtle,
         cornerRadius: 0,
@@ -58,6 +58,9 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     private var versionInboxPopover: NSPopover?
     private var versionInboxPopoverVC: VersionInboxPopoverController?
 
+    private var shownSearch: (text: String, page: SidebarDestination)?
+    private var shownDisplayMode: DisplayMode?
+
     init(
         state: AppState,
         onConnectRequest: @escaping () -> Void,
@@ -84,86 +87,75 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         glassBackground.isGlassEnabled = enabled
     }
 
+    /// Changes only what differs from what is shown.
     func refresh() {
         glassBackground.isGlassEnabled = state.isGlassEnabled
         let inDetail = (state.openDocument != nil)
 
-        backButton.isHidden = !inDetail
-        breadcrumbParentLabel.isHidden = !inDetail
-        breadcrumbSepLabel.isHidden = !inDetail
-        breadcrumbTitleLabel.isHidden = !inDetail
-        modeBadge.isHidden = inDetail
-
-        listRightStack.isHidden = inDetail
-        connectButton.isHidden = (!state.isDemoMode && state.session != nil)
-        viewToggleContainer.isHidden = !state.destination.isDocumentListDestination
-
-        detailRightStack.isHidden = !inDetail
-
-        // Upload & active tasks pill
-        let activeUploads = state.activeUploadCount
-        let activeServerTasks = state.taskCounts.inProgress
-        let attentionTasks = state.taskCounts.needsAttention
-        let hasUploadOrTaskActivity = activeUploads > 0 || activeServerTasks > 0 || attentionTasks > 0 || !state.activeUploads.isEmpty
-        uploadProgressPill.isHidden = !hasUploadOrTaskActivity
-        if activeUploads > 0 {
-            let avg = state.activeUploads.reduce(0.0) { $0 + $1.progress } / Double(max(1, state.activeUploads.count))
-            let pct = Int((avg * 100).rounded())
-            uploadProgressPill.title = " Upload \(pct) % "
-            uploadProgressPill.imagePosition = .imageLeading
-            uploadProgressPill.isActiveState = true
-        } else if activeServerTasks > 0 {
-            uploadProgressPill.title = " \(activeServerTasks) aktiv "
-            uploadProgressPill.imagePosition = .imageLeading
-            uploadProgressPill.isActiveState = true
-        } else if attentionTasks > 0 {
-            uploadProgressPill.title = " \(attentionTasks) Hinweis "
-            uploadProgressPill.imagePosition = .imageLeading
-            uploadProgressPill.isActiveState = true
-        } else {
-            uploadProgressPill.title = " Uploads "
-            uploadProgressPill.imagePosition = .imageLeading
-            uploadProgressPill.isActiveState = false
+        for view in [backButton, breadcrumbParentLabel, breadcrumbSepLabel, breadcrumbTitleLabel, detailRightStack] as [NSView] {
+            view.setIsHidden(!inDetail)
         }
-        uploadProgressPill.invalidateIntrinsicContentSize()
+        modeBadge.setIsHidden(inDetail)
+        listRightStack.setIsHidden(inDetail)
+        connectButton.setIsHidden(!state.isDemoMode && state.session != nil)
+        viewToggleContainer.setIsHidden(!state.destination.isDocumentListDestination)
+
+        refreshUploadPill()
 
         // Version Inbox Bell
         let unreadVersions = state.unreadVersionInboxCount
-        if unreadVersions > 0 {
-            versionInboxButton.title = " \(unreadVersions) "
-            versionInboxButton.imagePosition = .imageLeading
-            versionInboxButton.isActiveState = true
-        } else {
-            versionInboxButton.title = ""
-            versionInboxButton.imagePosition = .imageOnly
-            versionInboxButton.isActiveState = false
-        }
-        versionInboxButton.invalidateIntrinsicContentSize()
+        versionInboxButton.setTitle(unreadVersions > 0 ? " \(unreadVersions) " : "")
+        versionInboxButton.isActiveState = unreadVersions > 0
 
         if let doc = state.openDocument {
-            breadcrumbParentLabel.stringValue = state.pageTitle
-            breadcrumbTitleLabel.stringValue = doc.displayTitle
+            breadcrumbParentLabel.setText(state.pageTitle)
+            breadcrumbTitleLabel.setText(doc.displayTitle)
             prevDocButton.isEnabled = state.canNavigatePreviousDocument
             nextDocButton.isEnabled = state.canNavigateNextDocument
             inspectorButton.isActiveState = state.isInspectorOpen
+        } else if state.isDemoMode {
+            modeBadgeLabel.setText(isCompact ? "Demo" : "Demo-Ansicht · Erfundene Beispieldaten")
+        } else if let session = state.session {
+            modeBadgeLabel.setText(URL(string: session.serverURL)?.host ?? session.serverURL)
         } else {
-            if searchField.stringValue != state.searchText && window?.firstResponder != searchField.currentEditor() {
-                searchField.stringValue = state.searchText
-            }
-            if state.isDemoMode {
-                modeBadgeLabel.stringValue = isCompact ? "Demo" : "Demo-Ansicht · Erfundene Beispieldaten"
-            } else if let session = state.session {
-                let host = URL(string: session.serverURL)?.host ?? session.serverURL
-                modeBadgeLabel.stringValue = host
-            } else {
-                modeBadgeLabel.stringValue = "Nicht verbunden"
-            }
+            modeBadgeLabel.setText("Nicht verbunden")
         }
+        updateSearchField()
 
         uploadPopoverVC?.refresh()
         versionInboxPopoverVC?.refresh()
         updateViewToggleAppearance()
-        applyColors()
+    }
+
+    private func refreshUploadPill() {
+        let activeUploads = state.activeUploadCount
+        let activeServerTasks = state.taskCounts.inProgress
+        let attentionTasks = state.taskCounts.needsAttention
+        let title: String
+        if activeUploads > 0 {
+            let avg = state.activeUploads.reduce(0.0) { $0 + $1.progress } / Double(max(1, state.activeUploads.count))
+            title = " Upload \(Int((avg * 100).rounded())) % "
+        } else if activeServerTasks > 0 {
+            title = " \(activeServerTasks) aktiv "
+        } else if attentionTasks > 0 {
+            title = " \(attentionTasks) Hinweis "
+        } else {
+            title = " Uploads "
+        }
+        let isActive = activeUploads > 0 || activeServerTasks > 0 || attentionTasks > 0
+        uploadProgressPill.setTitle(title)
+        uploadProgressPill.isActiveState = isActive
+        uploadProgressPill.setIsHidden(!isActive && state.activeUploads.isEmpty)
+    }
+
+    /// The field follows the search of the current list, but never replaces what is being typed:
+    /// on pages without a list only the field knows that text.
+    private func updateSearchField() {
+        let isNewPage = shownSearch?.page != state.destination
+        let isNewText = shownSearch?.text != state.searchText
+        shownSearch = (state.searchText, state.destination)
+        guard isNewPage || isNewText, searchField.stringValue != state.searchText else { return }
+        searchField.stringValue = state.searchText
     }
 
     private var isCompact = false
@@ -173,9 +165,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         let compact = availableWidth < 900
         guard compact != isCompact else { return }
         isCompact = compact
-        uploadButton.title = compact ? "" : " Hochladen "
-        uploadButton.imagePosition = compact ? .imageOnly : .imageLeading
-        uploadButton.invalidateIntrinsicContentSize()
+        uploadButton.setTitle(compact ? "" : " Hochladen ")
         refresh()
     }
 
@@ -248,6 +238,9 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         searchField.sendsSearchStringImmediately = true
         searchField.sendsWholeSearchString = false
         searchField.delegate = self
+        // Also called by the "x" in the field, which the delegate is not told about.
+        searchField.target = self
+        searchField.action = #selector(searchFieldChanged)
         searchField.translatesAutoresizingMaskIntoConstraints = false
         listRightStack.addArrangedSubview(searchField)
 
@@ -429,6 +422,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyColors()
+        shownDisplayMode = nil
         updateViewToggleAppearance()
     }
 
@@ -442,6 +436,8 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     }
 
     private func updateViewToggleAppearance() {
+        guard shownDisplayMode != state.displayMode else { return }
+        shownDisplayMode = state.displayMode
         let appearance = effectiveAppearance
         let isGrid = (state.displayMode == .grid)
 
@@ -527,12 +523,8 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
                     self?.state.selectDestination(dest)
                 },
                 onApplyQuery: { [weak self] term in
-                    self?.searchPopover?.performClose(nil)
                     self?.searchField.stringValue = term
-                    if self?.state.destination.isDocumentListDestination != true {
-                        self?.state.selectDestination(.allDocuments)
-                    }
-                    self?.state.setSearchText(term, immediate: true)
+                    self?.searchInDocuments(term)
                 }
             )
             let pop = NSPopover()
@@ -553,7 +545,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSSearchField else { return }
         let text = field.stringValue
-        if state.destination.isDocumentListDestination {
+        if state.destination.isDocumentListDestination, text != state.searchText {
             state.setSearchText(text, immediate: false)
         }
         showOrUpdateGlobalSearchPopover(query: text)
@@ -561,18 +553,54 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            searchPopover?.performClose(nil)
-            if !state.destination.isDocumentListDestination {
-                state.selectDestination(.allDocuments)
-            }
-            state.setSearchText(searchField.stringValue, immediate: true)
+            searchInDocuments(searchField.stringValue)
             return true
         }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            searchPopover?.performClose(nil)
+            if searchField.stringValue.isEmpty {
+                searchPopover?.performClose(nil)
+                window?.makeFirstResponder(nil)
+            } else {
+                searchField.stringValue = ""
+                searchFieldChanged()
+            }
             return true
         }
         return false
+    }
+
+    private func searchInDocuments(_ text: String) {
+        searchPopover?.performClose(nil)
+        if !state.destination.isDocumentListDestination {
+            state.selectDestination(.allDocuments)
+            guard state.destination == .allDocuments else { return }
+        }
+        state.setSearchText(text, immediate: true)
+    }
+
+    /// Emptying the field ends the search.
+    @objc private func searchFieldChanged() {
+        guard searchField.stringValue.isEmpty else { return }
+        searchPopover?.performClose(nil)
+        if !state.searchText.isEmpty {
+            state.setSearchText("", immediate: true)
+        }
+    }
+
+    // MARK: - NSPopoverDelegate
+
+    /// A closed popover has nothing to update and nothing to load.
+    func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover else { return }
+        if popover === searchPopover {
+            searchPopoverVC?.cancelSearch()
+        } else if popover === uploadPopover {
+            uploadPopover = nil
+            uploadPopoverVC = nil
+        } else if popover === versionInboxPopover {
+            versionInboxPopover = nil
+            versionInboxPopoverVC = nil
+        }
     }
 }
 
@@ -580,7 +608,17 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
 
 final class PillIconButton: NSButton {
     var isActiveState: Bool = false {
-        didSet { applyColors() }
+        didSet {
+            if isActiveState != oldValue { applyColors() }
+        }
+    }
+
+    /// Shows the text next to the icon, or the icon alone if there is none.
+    func setTitle(_ newTitle: String) {
+        guard newTitle != title else { return }
+        title = newTitle
+        imagePosition = newTitle.isEmpty ? .imageOnly : .imageLeading
+        invalidateIntrinsicContentSize()
     }
 
     private var isHovered = false
@@ -634,7 +672,7 @@ final class PillIconButton: NSButton {
                 isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
                 for: appearance
             )
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.28), for: appearance)
+            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.28), for: appearance)
             contentTintColor = RedesignTheme.accent
         } else {
             layer?.backgroundColor = RedesignTheme.resolveCGColor(

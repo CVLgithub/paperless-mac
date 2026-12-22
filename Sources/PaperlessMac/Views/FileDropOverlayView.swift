@@ -324,7 +324,7 @@ final class FileDropOverlayView: NSView {
         iconBadgeView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
         countBadgeView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
         countBadgeView.layer?.borderColor = RedesignTheme.resolveCGColor(
-            RedesignTheme.accent.withAlphaComponent(0.28),
+            RedesignTheme.accent.faded(0.28),
             for: appearance
         )
 

@@ -40,6 +40,14 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
     private var draft: AdvancedFilterState = AdvancedFilterState()
     private var lastSyncedFilter: AdvancedFilterState = AdvancedFilterState()
 
+    // What the menus and chips were built from; they are rebuilt only if it differs.
+    private var shownTags: [Tag]?
+    private var shownStoragePaths: [StoragePath]?
+    private var shownCustomFields: [CustomField]?
+    private var shownTagChips: [FilterChip]?
+    private var shownStoragePathChips: [FilterChip]?
+    private var shownCustomFieldChips: [FilterChip]?
+
     // Outer panel container
     private let panelBox = NSView()
     private let rootStack = NSStackView()
@@ -103,6 +111,7 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
         setup()
         syncControlsFromDraft()
         refresh()
+        applyColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -122,7 +131,6 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
         rebuildCustomFieldChips()
         updateMoreLikeBanner()
         updateActiveCountSummary()
-        applyColors()
     }
 
     // MARK: - Setup
@@ -623,6 +631,8 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
     }
 
     private func rebuildTagPopup() {
+        guard state.tags != shownTags else { return }
+        shownTags = state.tags
         tagAddPopup.removeAllItems()
         let placeholder = NSMenuItem(title: "Tag hinzufügen…", action: nil, keyEquivalent: "")
         placeholder.tag = -1
@@ -639,39 +649,50 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
     }
 
     private func rebuildTagChips() {
-        clearArrangedSubviews(in: tagChipsStack)
-
         var entries: [(id: Int, mode: TagFilterMode)] = []
         for id in draft.tagsAll.sorted() { entries.append((id, .all)) }
         for id in draft.tagsAny.sorted() { entries.append((id, .any)) }
         for id in draft.tagsNone.sorted() { entries.append((id, .none)) }
 
-        tagChipsScroll.isHidden = entries.isEmpty
-        tagEmptyLabel.isHidden = !entries.isEmpty
-
-        for entry in entries {
+        let chips = entries.map { entry -> FilterChip in
             let tag = state.tag(for: entry.id)
-            let name = tag?.name ?? "Tag #\(entry.id)"
-            let dotColor = NSColor.fromHex(tag?.color) ?? RedesignTheme.accent
-            let chip = RemovableFilterChip(
-                label: "\(entry.mode.shortPrefix): \(name)",
-                dotColor: entry.mode == .none ? nil : dotColor,
-                isExcluded: entry.mode == .none
-            ) { [weak self] in
-                guard let self = self else { return }
-                switch entry.mode {
-                case .all: self.draft.tagsAll.remove(entry.id)
-                case .any: self.draft.tagsAny.remove(entry.id)
-                case .none: self.draft.tagsNone.remove(entry.id)
-                }
-                self.rebuildTagChips()
-                self.updateActiveCountSummary()
-            }
-            tagChipsStack.addArrangedSubview(chip)
+            let isExcluded = entry.mode == .none
+            return FilterChip(
+                id: entry.id,
+                label: "\(entry.mode.shortPrefix): \(tag?.name ?? "Tag #\(entry.id)")",
+                dot: isExcluded ? .none : .tag(hex: tag?.color),
+                isExcluded: isExcluded
+            )
+        }
+        guard chips != shownTagChips else { return }
+        shownTagChips = chips
+        show(chips, in: tagChipsStack, scroll: tagChipsScroll, emptyLabel: tagEmptyLabel) { [weak self] chip in
+            self?.draft.tagsAll.remove(chip.id)
+            self?.draft.tagsAny.remove(chip.id)
+            self?.draft.tagsNone.remove(chip.id)
+            self?.rebuildTagChips()
+            self?.updateActiveCountSummary()
+        }
+    }
+
+    private func show(
+        _ chips: [FilterChip],
+        in stack: NSStackView,
+        scroll: NSScrollView,
+        emptyLabel: NSTextField,
+        onRemove: @escaping (FilterChip) -> Void
+    ) {
+        clearArrangedSubviews(in: stack)
+        scroll.isHidden = chips.isEmpty
+        emptyLabel.isHidden = !chips.isEmpty
+        for chip in chips {
+            stack.addArrangedSubview(RemovableFilterChip(chip) { onRemove(chip) })
         }
     }
 
     private func rebuildStoragePathPopup() {
+        guard state.storagePaths != shownStoragePaths else { return }
+        shownStoragePaths = state.storagePaths
         storagePathSelectPopup.removeAllItems()
         let placeholder = NSMenuItem(title: "Speicherpfad wählen…", action: nil, keyEquivalent: "")
         placeholder.tag = -1
@@ -693,37 +714,30 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
     }
 
     private func rebuildStoragePathChips() {
-        clearArrangedSubviews(in: storagePathChipsStack)
-
-        let included = draft.storagePathIds.sorted()
-        let excluded = draft.excludedStoragePathIds.sorted()
-        let isEmpty = included.isEmpty && excluded.isEmpty
-
-        storagePathChipsScroll.isHidden = isEmpty
-        storagePathEmptyLabel.isHidden = !isEmpty
-
-        for id in included {
+        func chip(_ id: Int, isExcluded: Bool) -> FilterChip {
             let name = state.storagePath(for: id)?.name ?? "Pfad #\(id)"
-            let chip = RemovableFilterChip(label: name, dotColor: nil, isExcluded: false) { [weak self] in
-                self?.draft.storagePathIds.remove(id)
-                self?.rebuildStoragePathChips()
-                self?.updateActiveCountSummary()
-            }
-            storagePathChipsStack.addArrangedSubview(chip)
+            return FilterChip(id: id, label: isExcluded ? "Ohne: \(name)" : name, dot: .none, isExcluded: isExcluded)
         }
-
-        for id in excluded {
-            let name = state.storagePath(for: id)?.name ?? "Pfad #\(id)"
-            let chip = RemovableFilterChip(label: "Ohne: \(name)", dotColor: nil, isExcluded: true) { [weak self] in
-                self?.draft.excludedStoragePathIds.remove(id)
-                self?.rebuildStoragePathChips()
-                self?.updateActiveCountSummary()
+        let chips = draft.storagePathIds.sorted().map { chip($0, isExcluded: false) }
+            + draft.excludedStoragePathIds.sorted().map { chip($0, isExcluded: true) }
+        guard chips != shownStoragePathChips else { return }
+        shownStoragePathChips = chips
+        show(
+            chips, in: storagePathChipsStack, scroll: storagePathChipsScroll, emptyLabel: storagePathEmptyLabel
+        ) { [weak self] chip in
+            if chip.isExcluded {
+                self?.draft.excludedStoragePathIds.remove(chip.id)
+            } else {
+                self?.draft.storagePathIds.remove(chip.id)
             }
-            storagePathChipsStack.addArrangedSubview(chip)
+            self?.rebuildStoragePathChips()
+            self?.updateActiveCountSummary()
         }
     }
 
     private func rebuildCustomFieldPopup() {
+        guard state.customFields != shownCustomFields else { return }
+        shownCustomFields = state.customFields
         customFieldAddPopup.removeAllItems()
         let placeholder = NSMenuItem(title: "Benutzerdefiniertes Feld hinzufügen…", action: nil, keyEquivalent: "")
         placeholder.tag = -1
@@ -740,20 +754,19 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
     }
 
     private func rebuildCustomFieldChips() {
-        clearArrangedSubviews(in: customFieldChipsStack)
-
-        let ids = draft.customFieldIds.sorted()
-        customFieldChipsScroll.isHidden = ids.isEmpty
-        customFieldEmptyLabel.isHidden = !ids.isEmpty
-
-        for id in ids {
-            let name = state.customField(for: id)?.name ?? "Feld #\(id)"
-            let chip = RemovableFilterChip(label: name, dotColor: nil, isExcluded: false) { [weak self] in
-                self?.draft.customFieldIds.remove(id)
-                self?.rebuildCustomFieldChips()
-                self?.updateActiveCountSummary()
-            }
-            customFieldChipsStack.addArrangedSubview(chip)
+        let chips = draft.customFieldIds.sorted().map { id in
+            FilterChip(
+                id: id, label: state.customField(for: id)?.name ?? "Feld #\(id)", dot: .none, isExcluded: false
+            )
+        }
+        guard chips != shownCustomFieldChips else { return }
+        shownCustomFieldChips = chips
+        show(
+            chips, in: customFieldChipsStack, scroll: customFieldChipsScroll, emptyLabel: customFieldEmptyLabel
+        ) { [weak self] chip in
+            self?.draft.customFieldIds.remove(chip.id)
+            self?.rebuildCustomFieldChips()
+            self?.updateActiveCountSummary()
         }
     }
 
@@ -769,26 +782,22 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
 
     private func updateMoreLikeBanner() {
         if let docID = state.moreLikeDocumentID {
+            var text = "Ähnliche Dokumente zu #\(docID)"
             if let doc = state.documents.first(where: { $0.id == docID }) {
-                moreLikeLabel.stringValue = "Ähnliche Dokumente zu #\(docID) · \(doc.displayTitle)"
-            } else {
-                moreLikeLabel.stringValue = "Ähnliche Dokumente zu #\(docID)"
+                text += " · \(doc.displayTitle)"
             }
-            moreLikeBanner.isHidden = false
-        } else {
-            moreLikeBanner.isHidden = true
+            moreLikeLabel.setText(text)
         }
+        moreLikeBanner.setIsHidden(state.moreLikeDocumentID == nil)
     }
 
     private func updateActiveCountSummary() {
         commitTextFieldsIntoDraft()
         let count = draft.toFilterRules().count
-        if count == 0 {
-            activeCountLabel.stringValue = "Keine erweiterten Filter gewählt"
-        } else if count == 1 {
-            activeCountLabel.stringValue = "1 erweiterte Filterregel aktiv"
-        } else {
-            activeCountLabel.stringValue = "\(count) erweiterte Filterregeln aktiv"
+        switch count {
+        case 0: activeCountLabel.setText("Keine erweiterten Filter gewählt")
+        case 1: activeCountLabel.setText("1 erweiterte Filterregel aktiv")
+        default: activeCountLabel.setText("\(count) erweiterte Filterregeln aktiv")
         }
     }
 
@@ -808,12 +817,12 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
 
     private func applyColors() {
         let appearance = effectiveAppearance
-        panelBox.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle.withAlphaComponent(0.55), for: appearance)
+        panelBox.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle.faded(0.55), for: appearance)
         panelBox.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         footerHairline.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
 
         moreLikeBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-        moreLikeBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.28), for: appearance)
+        moreLikeBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.28), for: appearance)
 
         let cardBg = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
         let cardBorder = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
@@ -1041,6 +1050,18 @@ private final class MiniPresetButton: NSButton {
     }
 }
 
+private struct FilterChip: Equatable {
+    enum Dot: Equatable {
+        case none
+        case tag(hex: String?)
+    }
+
+    let id: Int
+    let label: String
+    let dot: Dot
+    let isExcluded: Bool
+}
+
 private final class RemovableFilterChip: NSView {
     private let dotView = NSView()
     private let textLabel = NSTextField(labelWithString: "")
@@ -1049,9 +1070,12 @@ private final class RemovableFilterChip: NSView {
     private let isExcluded: Bool
     private let onRemove: () -> Void
 
-    init(label: String, dotColor: NSColor?, isExcluded: Bool, onRemove: @escaping () -> Void) {
-        self.dotColor = dotColor
-        self.isExcluded = isExcluded
+    init(_ chip: FilterChip, onRemove: @escaping () -> Void) {
+        switch chip.dot {
+        case .none: dotColor = nil
+        case .tag(let hex): dotColor = NSColor.fromHex(hex) ?? RedesignTheme.accent
+        }
+        isExcluded = chip.isExcluded
         self.onRemove = onRemove
         super.init(frame: .zero)
 
@@ -1077,7 +1101,7 @@ private final class RemovableFilterChip: NSView {
             stack.addArrangedSubview(dotView)
         }
 
-        textLabel.stringValue = label
+        textLabel.stringValue = chip.label
         textLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         textLabel.lineBreakMode = .byTruncatingTail
         stack.addArrangedSubview(textLabel)
@@ -1120,7 +1144,7 @@ private final class RemovableFilterChip: NSView {
             removeButton.contentTintColor = RedesignTheme.danger
         } else {
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.24), for: appearance)
+            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.24), for: appearance)
             textLabel.textColor = RedesignTheme.accent
             removeButton.contentTintColor = RedesignTheme.accent
         }

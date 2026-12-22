@@ -6,7 +6,7 @@ import PaperlessCore
 final class ManagementViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private static let rowCellID = NSUserInterfaceItemIdentifier("ManagementRowCell")
 
-    private enum ManageRow {
+    private enum ManageRow: Equatable {
         case tag(Tag)
         case correspondent(Correspondent)
         case documentType(DocumentType)
@@ -25,6 +25,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
 
     private let sectionScroll = NSScrollView()
     private let sectionStack = NSStackView()
+    private var sectionPills: [(section: ManageSection, pill: ManagementSectionPill)] = []
 
     private let searchField = NSSearchField()
     private let shareLinkHintLabel = NSTextField(labelWithString: "Freigabelinks werden direkt am jeweiligen Dokument erstellt.")
@@ -100,21 +101,28 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
             loadShareLinks(force: false)
         }
 
-        titleLabel.stringValue = section.title
-        rebuildSectionPills(active: section)
+        titleLabel.setText(section.title)
+        for (pillSection, pill) in sectionPills { pill.isActivePill = pillSection == section }
 
         let isShareLinks = (section == .shareLinks)
-        createButton.isHidden = isShareLinks
-        shareLinkHintLabel.isHidden = !isShareLinks
-        reloadShareLinksButton.isHidden = !isShareLinks
+        createButton.setIsHidden(isShareLinks)
+        shareLinkHintLabel.setIsHidden(!isShareLinks)
+        reloadShareLinksButton.setIsHidden(!isShareLinks)
 
-        searchField.placeholderString = "\(section.title) durchsuchen …"
+        let placeholder = "\(section.title) durchsuchen …"
+        if searchField.placeholderString != placeholder { searchField.placeholderString = placeholder }
 
+        showContent(of: section)
+    }
+
+    private func showContent(of section: ManageSection) {
+        let old = rows
         rebuildRows(for: section)
         updateHeaderSubtitle(for: section)
         updateEmptyState(for: section)
-        tableView.reloadData()
-        applyColors()
+        tableView.showRows(rows, replacing: old) { [weak self] view, row in
+            if let self = self, let cell = view as? ManagementRowCellView { self.configure(cell, with: self.rows[row]) }
+        }
     }
 
     // MARK: - Layout
@@ -138,6 +146,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         sectionStack.spacing = 7
         sectionStack.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 8)
         sectionStack.translatesAutoresizingMaskIntoConstraints = false
+        setupSectionPills()
 
         let pillDoc = ManagementFlippedView()
         pillDoc.translatesAutoresizingMaskIntoConstraints = false
@@ -177,6 +186,8 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         searchField.sendsSearchStringImmediately = true
         searchField.sendsWholeSearchString = false
         searchField.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchTextChanged)
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.widthAnchor.constraint(equalToConstant: 260).isActive = true
         toolbarStack.addArrangedSubview(searchField)
@@ -276,20 +287,13 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         ])
     }
 
-    private func rebuildSectionPills(active: ManageSection) {
-        for sub in sectionStack.arrangedSubviews {
-            sectionStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
-
+    private func setupSectionPills() {
         for section in ManageSection.allCases {
-            let pill = ManagementSectionPill(
-                title: section.title,
-                isActive: section == active
-            ) { [weak self] in
+            let pill = ManagementSectionPill(title: section.title) { [weak self] in
                 self?.state.selectDestination(.manage(section))
             }
             sectionStack.addArrangedSubview(pill)
+            sectionPills.append((section, pill))
         }
     }
 
@@ -356,19 +360,19 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
 
     private func updateHeaderSubtitle(for section: ManageSection) {
         if section == .shareLinks && isLoadingShareLinks {
-            subtitleLabel.stringValue = "Freigabelinks werden geladen …"
+            subtitleLabel.setText("Freigabelinks werden geladen …")
             return
         }
         let count = rows.count
-        subtitleLabel.stringValue = count == 1 ? "1 Eintrag" : "\(count) Einträge"
+        subtitleLabel.setText(count == 1 ? "1 Eintrag" : "\(count) Einträge")
     }
 
     private func updateEmptyState(for section: ManageSection) {
         if section == .shareLinks && isLoadingShareLinks && rows.isEmpty {
             emptySpinner.startAnimation(nil)
             emptyLabel.textColor = RedesignTheme.textSecondary
-            emptyLabel.stringValue = "Freigabelinks werden geladen …"
-            emptyStateView.isHidden = false
+            emptyLabel.setText("Freigabelinks werden geladen …")
+            emptyStateView.setIsHidden(false)
             return
         }
 
@@ -376,8 +380,8 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
 
         if section == .shareLinks, let err = shareLinksError, rows.isEmpty {
             emptyLabel.textColor = RedesignTheme.danger
-            emptyLabel.stringValue = err
-            emptyStateView.isHidden = false
+            emptyLabel.setText(err)
+            emptyStateView.setIsHidden(false)
             return
         }
 
@@ -385,15 +389,15 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
             emptyLabel.textColor = RedesignTheme.textSecondary
             let trimmed = filterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                emptyLabel.stringValue = "Keine Einträge gefunden für „\(trimmed)“."
+                emptyLabel.setText("Keine Einträge gefunden für „\(trimmed)“.")
             } else if section == .shareLinks {
-                emptyLabel.stringValue = "Noch keine Freigabelinks vorhanden."
+                emptyLabel.setText("Noch keine Freigabelinks vorhanden.")
             } else {
-                emptyLabel.stringValue = "Noch keine Einträge in „\(section.title)“ vorhanden."
+                emptyLabel.setText("Noch keine Einträge in „\(section.title)“ vorhanden.")
             }
-            emptyStateView.isHidden = false
+            emptyStateView.setIsHidden(false)
         } else {
-            emptyStateView.isHidden = true
+            emptyStateView.setIsHidden(true)
         }
     }
 
@@ -420,10 +424,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
                 self.state.showToast(err.userMessage, isError: true)
             }
             if self.isViewLoaded && self.currentSection == .shareLinks {
-                self.rebuildRows(for: .shareLinks)
-                self.updateHeaderSubtitle(for: .shareLinks)
-                self.updateEmptyState(for: .shareLinks)
-                self.tableView.reloadData()
+                self.showContent(of: .shareLinks)
             }
         }
     }
@@ -611,13 +612,14 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     // MARK: - NSSearchFieldDelegate
 
     func controlTextDidChange(_ obj: Notification) {
-        guard let field = obj.object as? NSSearchField else { return }
-        filterQuery = field.stringValue
-        let section = currentSection
-        rebuildRows(for: section)
-        updateHeaderSubtitle(for: section)
-        updateEmptyState(for: section)
-        tableView.reloadData()
+        if obj.object as? NSSearchField === searchField { searchTextChanged() }
+    }
+
+    /// Also sent by the "x" of the field.
+    @objc private func searchTextChanged() {
+        guard filterQuery != searchField.stringValue else { return }
+        filterQuery = searchField.stringValue
+        showContent(of: currentSection)
     }
 
     // MARK: - NSTableViewDataSource / Delegate
@@ -638,8 +640,12 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         let cell = (tableView.makeView(withIdentifier: Self.rowCellID, owner: self) as? ManagementRowCellView)
             ?? ManagementRowCellView()
         cell.identifier = Self.rowCellID
+        configure(cell, with: rows[row])
+        return cell
+    }
 
-        switch rows[row] {
+    private func configure(_ cell: ManagementRowCellView, with row: ManageRow) {
+        switch row {
         case .tag(let tag):
             let color = NSColor.fromHex(tag.color) ?? RedesignTheme.accent
             var badges: [ManagementBadgeSpec] = []
@@ -800,8 +806,6 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
                 onDelete: { [weak self] in self?.deleteShareLink(link) }
             )
         }
-
-        return cell
     }
 
     // MARK: - Formatters
@@ -1551,14 +1555,19 @@ private final class ManagementFlippedView: NSView {
 
 private final class ManagementSectionPill: NSButton {
     private let labelText: String
-    private let isActivePill: Bool
+    var isActivePill = false {
+        didSet {
+            guard isActivePill != oldValue else { return }
+            applyColors()
+            invalidateIntrinsicContentSize()
+        }
+    }
     private let onTap: () -> Void
     private var isHovered = false
     private var tracking: NSTrackingArea?
 
-    init(title: String, isActive: Bool, onTap: @escaping () -> Void) {
+    init(title: String, onTap: @escaping () -> Void) {
         self.labelText = title
-        self.isActivePill = isActive
         self.onTap = onTap
         super.init(frame: .zero)
         isBordered = false
@@ -1727,7 +1736,7 @@ private final class ManagementBadgeView: NSView {
             label.textColor = RedesignTheme.textTertiary
         case .accent:
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.24), for: appearance)
+            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.24), for: appearance)
             label.textColor = RedesignTheme.accent
         case .success:
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.successSoft, for: appearance)

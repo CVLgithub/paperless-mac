@@ -58,15 +58,67 @@ public struct MultipartFormDataBuilder {
         mimeType: String,
         data: Data
     ) {
+        appendUTF8(filePartHeader(fieldName: fieldName, fileName: fileName, mimeType: mimeType))
+        body.append(data)
+        appendUTF8("\r\n")
+    }
+
+    private func filePartHeader(fieldName: String, fileName: String, mimeType: String) -> String {
         let safeFieldName = Self.sanitizeHeaderParameter(fieldName)
         let safeFileName = Self.sanitizeHeaderParameter(fileName)
         let safeMimeType = Self.sanitizeHeaderValue(mimeType.isEmpty ? "application/octet-stream" : mimeType)
+        return "--\(boundary)\r\n"
+            + "Content-Disposition: form-data; name=\"\(safeFieldName)\"; filename=\"\(safeFileName)\"\r\n"
+            + "Content-Type: \(safeMimeType)\r\n\r\n"
+    }
 
-        appendUTF8("--\(boundary)\r\n")
-        appendUTF8("Content-Disposition: form-data; name=\"\(safeFieldName)\"; filename=\"\(safeFileName)\"\r\n")
-        appendUTF8("Content-Type: \(safeMimeType)\r\n\r\n")
-        body.append(data)
-        appendUTF8("\r\n")
+    /// Writes the whole body into a file only the user can read: the file part first, then the
+    /// fields added so far. The source is copied in small pieces.
+    public func write(
+        to target: URL,
+        fieldName: String,
+        fileName: String,
+        mimeType: String,
+        contentsOf source: URL
+    ) throws {
+        guard FileManager.default.createFile(
+            atPath: target.path,
+            contents: nil,
+            attributes: [.posixPermissions: 0o600]
+        ), let output = OutputStream(url: target, append: false), let input = InputStream(url: source) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        output.open()
+        input.open()
+        defer {
+            input.close()
+            output.close()
+        }
+
+        func writeBytes(_ bytes: UnsafePointer<UInt8>, count: Int) throws {
+            var done = 0
+            while done < count {
+                let written = output.write(bytes + done, maxLength: count - done)
+                guard written > 0 else { throw output.streamError ?? CocoaError(.fileWriteUnknown) }
+                done += written
+            }
+        }
+        func writeData(_ data: Data) throws {
+            let bytes = [UInt8](data)
+            guard !bytes.isEmpty else { return }
+            try bytes.withUnsafeBufferPointer { try writeBytes($0.baseAddress!, count: $0.count) }
+        }
+
+        try writeData(Data(filePartHeader(fieldName: fieldName, fileName: fileName, mimeType: mimeType).utf8))
+        var buffer = [UInt8](repeating: 0, count: 256 * 1024)
+        while true {
+            let count = input.read(&buffer, maxLength: buffer.count)
+            if count == 0 { break }
+            guard count > 0 else { throw input.streamError ?? CocoaError(.fileReadUnknown) }
+            try buffer.withUnsafeBufferPointer { try writeBytes($0.baseAddress!, count: count) }
+        }
+        try writeData(Data("\r\n".utf8))
+        try writeData(finalize())
     }
 
     public func finalize() -> Data {

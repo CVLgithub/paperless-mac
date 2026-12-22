@@ -17,6 +17,7 @@ final class StudiumBadgeView: NSView {
     private let hintDot = NSView()
 
     private var tone: VisualTone = .normal
+    private var shownBadge: StudiumAssignmentBadge?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -28,6 +29,8 @@ final class StudiumBadgeView: NSView {
     }
 
     func configure(badge: StudiumAssignmentBadge?) {
+        guard badge != shownBadge else { return }
+        shownBadge = badge
         guard let badge = badge else {
             isHidden = true
             toolTip = nil
@@ -161,7 +164,7 @@ final class StudiumBadgeView: NSView {
         switch tone {
         case .normal:
             bg = RedesignTheme.accentSoft
-            border = RedesignTheme.accent.withAlphaComponent(0.24)
+            border = RedesignTheme.accent.faded(0.24)
             fg = RedesignTheme.accent
         case .warning:
             bg = RedesignTheme.warningSoft

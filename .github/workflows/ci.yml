@@ -33,6 +33,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Reject APIs newer than macOS 10.15
+        run: python3 scripts/check_catalina.py
+
       - name: Select Xcode 16.4 & verify toolchain
         run: |
           if [[ -d /Applications/Xcode_16.4.app/Contents/Developer ]]; then

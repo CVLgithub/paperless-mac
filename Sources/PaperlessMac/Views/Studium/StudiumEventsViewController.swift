@@ -32,6 +32,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
     private var allEvents: [StudiumEvent] = []
     private var allSeries: [StudiumSeries] = []
     private var filteredEvents: [StudiumEvent] = []
+    private var shownSummaries: [StudiumSeriesSummary]?
     private var selectedEventID: Int?
     private var loadGeneration: Int = 0
 
@@ -88,6 +89,9 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
             }
         )
     }()
+
+    private lazy var moduleMenu = PopUpMenuFiller(modulePopup, placeholder: "Alle Module")
+    private lazy var seriesMenu = PopUpMenuFiller(seriesPopup, placeholder: "Alle Serien")
 
     private var tableTrailingToPanel: NSLayoutConstraint?
     private var tableTrailingToEdge: NSLayoutConstraint?
@@ -423,6 +427,15 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
             vStack.bottomAnchor.constraint(equalTo: filterCard.bottomAnchor, constant: -10)
         ])
 
+        let allStatusItem = PopUpMenuFiller.item(title: "Alle Status", tag: -1)
+        statusPopup.menu?.addItem(allStatusItem)
+        for status in StudiumEventStatus.allCases {
+            let item = PopUpMenuFiller.item(title: status.germanLabel, tag: 0)
+            item.representedObject = status.rawValue
+            statusPopup.menu?.addItem(item)
+        }
+        moduleMenu.onMissedUpdate = { [weak self] in self?.populateFilterPopups() }
+        seriesMenu.onMissedUpdate = { [weak self] in self?.populateFilterPopups() }
         populateFilterPopups()
     }
 
@@ -438,62 +451,25 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
     }
 
     private func populateFilterPopups() {
-        // Module popup
-        modulePopup.removeAllItems()
-        let allModulesItem = NSMenuItem(title: "Alle Module", action: nil, keyEquivalent: "")
-        allModulesItem.tag = -1
-        modulePopup.menu?.addItem(allModulesItem)
-        for mod in state.studiumModules {
-            let item = NSMenuItem(title: mod.name, action: nil, keyEquivalent: "")
-            item.tag = mod.id
-            modulePopup.menu?.addItem(item)
-        }
-        if let modId = selectedModuleID, let idx = modulePopup.menu?.indexOfItem(withTag: modId), idx >= 0 {
-            modulePopup.selectItem(at: idx)
-        } else {
-            selectedModuleID = nil
-            modulePopup.selectItem(at: 0)
-        }
+        let modules = state.studiumModules
+        if let id = selectedModuleID, !modules.contains(where: { $0.id == id }) { selectedModuleID = nil }
+        moduleMenu.show(modules.map { .init(id: $0.id, title: $0.name) }, selectedID: selectedModuleID)
 
-        // Series popup (scoped by selected module if any)
-        seriesPopup.removeAllItems()
-        let allSeriesItem = NSMenuItem(title: "Alle Serien", action: nil, keyEquivalent: "")
-        allSeriesItem.tag = -1
-        seriesPopup.menu?.addItem(allSeriesItem)
-        let scopedSeries = allSeries.filter { s in
-            selectedModuleID == nil || s.correspondent == selectedModuleID
+        // Scoped by the selected module if there is one
+        let scopedSeries = allSeries.filter { selectedModuleID == nil || $0.correspondent == selectedModuleID }
+        if let id = selectedSeriesID, !scopedSeries.contains(where: { $0.id == id }) { selectedSeriesID = nil }
+        let seriesEntries: [PopUpMenuFiller.Entry] = scopedSeries.map { series in
+            let short = StudiumLogic.seriesDisplayShortName(shortName: series.shortName, code: series.code, name: series.name)
+            let module = series.correspondentName ?? state.correspondentName(for: series.correspondent) ?? ""
+            let title = module.isEmpty ? "\(short) – \(series.name)" : "\(module) · \(short)"
+            return .init(id: series.id, title: title)
         }
-        for s in scopedSeries {
-            let short = StudiumLogic.seriesDisplayShortName(shortName: s.shortName, code: s.code, name: s.name)
-            let modName = s.correspondentName ?? state.correspondentName(for: s.correspondent) ?? ""
-            let title = modName.isEmpty ? "\(short) – \(s.name)" : "\(modName) · \(short)"
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            item.tag = s.id
-            seriesPopup.menu?.addItem(item)
-        }
-        if let sId = selectedSeriesID, let idx = seriesPopup.menu?.indexOfItem(withTag: sId), idx >= 0 {
-            seriesPopup.selectItem(at: idx)
-        } else {
-            selectedSeriesID = nil
-            seriesPopup.selectItem(at: 0)
-        }
+        seriesMenu.show(seriesEntries, selectedID: selectedSeriesID)
 
-        // Status popup
-        statusPopup.removeAllItems()
-        let allStatusItem = NSMenuItem(title: "Alle Status", action: nil, keyEquivalent: "")
-        allStatusItem.representedObject = nil
-        statusPopup.menu?.addItem(allStatusItem)
-        for st in StudiumEventStatus.allCases {
-            let item = NSMenuItem(title: st.germanLabel, action: nil, keyEquivalent: "")
-            item.representedObject = st.rawValue
-            statusPopup.menu?.addItem(item)
-        }
-        if let st = selectedStatusFilter,
-           let idx = statusPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == st.rawValue }) {
-            statusPopup.selectItem(at: idx)
-        } else {
-            statusPopup.selectItem(at: 0)
-        }
+        let statusIndex = selectedStatusFilter.flatMap { status in
+            statusPopup.itemArray.firstIndex { ($0.representedObject as? String) == status.rawValue }
+        } ?? 0
+        if statusPopup.indexOfSelectedItem != statusIndex { statusPopup.selectItem(at: statusIndex) }
     }
 
     // MARK: - Filtering & Summaries
@@ -539,6 +515,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         if requireIndexPending {
             result = result.filter { $0.indexPending || $0.status == .pending }
         }
+        let formerEvents = filteredEvents
         filteredEvents = result
 
         // Update quick pill styles
@@ -547,10 +524,10 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         }
 
         let isFiltered = (activeQuickPill != .all) || selectedModuleID != nil || selectedSeriesID != nil || selectedStatusFilter != nil
-        resetFiltersButton.isHidden = !isFiltered
+        resetFiltersButton.setIsHidden(!isFiltered)
 
-        countLabel.stringValue = "\(filteredEvents.count) von \(allEvents.count) Terminen"
-        emptyLabel.isHidden = !filteredEvents.isEmpty
+        countLabel.setText("\(filteredEvents.count) von \(allEvents.count) Terminen")
+        emptyLabel.setIsHidden(!filteredEvents.isEmpty)
 
         // Summaries based on module/series scope (so quota reflects the series, not just gaps)
         let summaryScope = allEvents.filter { ev in
@@ -560,19 +537,28 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         }
         rebuildSummaries(StudiumLogic.summarizeSeries(summaryScope))
 
-        tableView.reloadData()
-        if let selId = selectedEventID, let idx = filteredEvents.firstIndex(where: { $0.id == selId }) {
-            tableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        tableView.showRows(filteredEvents, replacing: formerEvents) { cell, row in
+            let event = filteredEvents[row]
+            (cell as? StudiumEventRowCellView)?.configure(event: event, isSelected: event.id == selectedEventID)
+        }
+        if let index = filteredEvents.firstIndex(where: { $0.id == selectedEventID }) {
+            if tableView.selectedRow != index {
+                tableView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            }
+        } else if tableView.selectedRow >= 0 {
+            tableView.deselectAll(nil)
         }
     }
 
     private func rebuildSummaries(_ summaries: [StudiumSeriesSummary]) {
+        guard summaries != shownSummaries else { return }
+        shownSummaries = summaries
         for view in summaryStack.arrangedSubviews {
             summaryStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
 
-        summaryScroll.isHidden = summaries.isEmpty
+        summaryScroll.setIsHidden(summaries.isEmpty)
         guard !summaries.isEmpty else { return }
 
         for summary in summaries {
@@ -667,12 +653,12 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
     private func selectEvent(_ event: StudiumEvent?) {
         selectedEventID = event?.id
         if let event = event {
-            eventPanel.isHidden = false
+            eventPanel.setIsHidden(false)
             tableTrailingToEdge?.isActive = false
             tableTrailingToPanel?.isActive = true
             eventPanel.showEvent(event)
         } else {
-            eventPanel.isHidden = true
+            eventPanel.setIsHidden(true)
             tableTrailingToPanel?.isActive = false
             tableTrailingToEdge?.isActive = true
             eventPanel.showEvent(nil)
@@ -874,7 +860,7 @@ private final class StudiumEventRowCellView: NSTableCellView {
         barColor = RedesignTheme.studiumColor(hex: colorHex, fallbackID: event.series?.correspondent ?? event.id)
 
         let title = StudiumLogic.eventTitle(event)
-        titleLabel.stringValue = title
+        titleLabel.setText(title)
 
         var subParts: [String] = []
         if let mod = event.series?.correspondentName, !mod.isEmpty {
@@ -883,11 +869,11 @@ private final class StudiumEventRowCellView: NSTableCellView {
         if event.label != nil && !event.summary.isEmpty && event.summary != title {
             subParts.append(event.summary)
         }
-        subtitleLabel.stringValue = subParts.isEmpty ? StudiumConstants.oneOffGroupTitle : subParts.joined(separator: " · ")
+        subtitleLabel.setText(subParts.isEmpty ? StudiumConstants.oneOffGroupTitle : subParts.joined(separator: " · "))
 
         let dateStr = StudiumLogic.formatWeekdayDate(StudiumLogic.eventDate(event))
         let timeStr = StudiumLogic.formatTimeRange(event)
-        dateLabel.stringValue = "\(dateStr), \(timeStr)"
+        dateLabel.setText("\(dateStr), \(timeStr)")
 
         let statusTone: StudiumChipView.Tone
         switch event.status {
@@ -900,9 +886,9 @@ private final class StudiumEventRowCellView: NSTableCellView {
         statusChip.configure(text: event.status.germanLabel, tone: statusTone)
 
         if event.allDay {
-            attendanceChip.isHidden = true
+            attendanceChip.setIsHidden(true)
         } else if let eff = event.effectiveAttendance {
-            attendanceChip.isHidden = false
+            attendanceChip.setIsHidden(false)
             let attTone: StudiumChipView.Tone
             switch eff {
             case .present, .madeUp: attTone = .success
@@ -912,7 +898,7 @@ private final class StudiumEventRowCellView: NSTableCellView {
             let srcHint = event.attendanceSource?.germanLabel ?? "Automatisch"
             attendanceChip.configure(text: eff.germanLabel, tone: attTone, tooltip: "Anwesenheit: \(eff.germanLabel) (\(srcHint))")
         } else {
-            attendanceChip.isHidden = false
+            attendanceChip.setIsHidden(false)
             attendanceChip.configure(text: "Offen", tone: .neutral, tooltip: "Anwesenheit noch offen")
         }
 
@@ -928,6 +914,7 @@ private final class StudiumEventRowCellView: NSTableCellView {
     }
 
     func setRowSelected(_ selected: Bool) {
+        guard selected != isSelectedRow else { return }
         isSelectedRow = selected
         applyAppearance()
     }

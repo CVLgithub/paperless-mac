@@ -22,23 +22,21 @@ final class StudiumServerBannerView: NSView {
     }
 
     func update(apiState: StudiumApiState, onRetry: (() -> Void)? = nil) {
-        currentStatus = apiState.status
         onRetryHandler = onRetry
 
         switch apiState.status {
         case .ok:
-            isHidden = true
-            retryButton.isHidden = true
+            break
         case .outdated:
-            isHidden = false
-            messageLabel.stringValue = StudiumConstants.outdatedMessage
-            retryButton.isHidden = true
+            messageLabel.setText(StudiumConstants.outdatedMessage)
         case .unknown:
-            isHidden = false
-            messageLabel.stringValue = StudiumConstants.unknownMessage
-            retryButton.isHidden = (onRetry == nil)
+            messageLabel.setText(StudiumConstants.unknownMessage)
         }
+        retryButton.setIsHidden(apiState.status != .unknown || onRetry == nil)
+        setIsHidden(apiState.status == .ok)
 
+        guard apiState.status != currentStatus else { return }
+        currentStatus = apiState.status
         applyAppearance()
     }
 
@@ -164,7 +162,7 @@ final class StudiumCardView: NSView {
 
 /// Compact pill chip for statuses, hints, attendance, and module labels.
 final class StudiumChipView: NSView {
-    enum Tone {
+    enum Tone: Equatable {
         case neutral
         case accent
         case success
@@ -177,6 +175,14 @@ final class StudiumChipView: NSView {
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private var tone: Tone = .neutral
+
+    private struct Content: Equatable {
+        let text: String
+        let tone: Tone
+        let icon: VectorIcons.Name?
+        let tooltip: String?
+    }
+    private var shownContent: Content?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -193,8 +199,11 @@ final class StudiumChipView: NSView {
     }
 
     func configure(text: String, tone: Tone, icon: VectorIcons.Name? = nil, tooltip: String? = nil) {
+        let content = Content(text: text, tone: tone, icon: icon, tooltip: tooltip)
+        guard content != shownContent else { return }
+        shownContent = content
         self.tone = tone
-        label.stringValue = text
+        label.setText(text)
         if let icon = icon {
             iconView.image = VectorIcons.icon(icon, size: 11, template: true)
             iconView.isHidden = false
@@ -259,7 +268,7 @@ final class StudiumChipView: NSView {
             fg = RedesignTheme.textSecondary
         case .accent:
             bg = RedesignTheme.accentSoft
-            border = RedesignTheme.accent.withAlphaComponent(0.26)
+            border = RedesignTheme.accent.faded(0.26)
             fg = RedesignTheme.accent
         case .success:
             bg = RedesignTheme.successSoft
@@ -274,8 +283,8 @@ final class StudiumChipView: NSView {
             border = RedesignTheme.dangerBorder
             fg = RedesignTheme.danger
         case .custom(let color):
-            bg = color.withAlphaComponent(0.14)
-            border = color.withAlphaComponent(0.32)
+            bg = color.faded(0.14)
+            border = color.faded(0.32)
             fg = color
         }
 
@@ -298,7 +307,7 @@ final class StudiumActionPillButton: NSButton {
     }
 
     var pillStyle: Style {
-        didSet { applyAppearance() }
+        didSet { if pillStyle != oldValue { applyAppearance() } }
     }
 
     var pillHeight: CGFloat = 26
@@ -330,12 +339,20 @@ final class StudiumActionPillButton: NSButton {
     }
 
     override var title: String {
-        didSet { applyAppearance() }
+        get { super.title }
+        set {
+            guard newValue != super.title else { return }
+            super.title = newValue
+            applyAppearance()
+        }
     }
 
     override var isEnabled: Bool {
-        didSet {
-            alphaValue = isEnabled ? 1.0 : 0.48
+        get { super.isEnabled }
+        set {
+            guard newValue != super.isEnabled else { return }
+            super.isEnabled = newValue
+            alphaValue = newValue ? 1.0 : 0.48
             applyAppearance()
         }
     }
@@ -405,16 +422,16 @@ final class StudiumActionPillButton: NSButton {
             weight = .semibold
         case .accentSoft:
             bg = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
-            border = RedesignTheme.accent.withAlphaComponent(0.28)
+            border = RedesignTheme.accent.faded(0.28)
             fg = RedesignTheme.accent
             weight = .semibold
         case .warning:
-            bg = isHovered ? RedesignTheme.warning.withAlphaComponent(0.22) : RedesignTheme.warningSoft
+            bg = isHovered ? RedesignTheme.warning.faded(0.22) : RedesignTheme.warningSoft
             border = RedesignTheme.warningBorder
             fg = RedesignTheme.warning
             weight = .semibold
         case .danger:
-            bg = isHovered ? RedesignTheme.danger.withAlphaComponent(0.20) : RedesignTheme.dangerSoft
+            bg = isHovered ? RedesignTheme.danger.faded(0.20) : RedesignTheme.dangerSoft
             border = RedesignTheme.dangerBorder
             fg = RedesignTheme.danger
             weight = .semibold
@@ -447,7 +464,7 @@ final class StudiumActionPillButton: NSButton {
 /// Small solid colored circle (module / series dot).
 final class StudiumColorDotView: NSView {
     var dotColor: NSColor {
-        didSet { applyAppearance() }
+        didSet { if dotColor != oldValue { applyAppearance() } }
     }
 
     private let diameter: CGFloat

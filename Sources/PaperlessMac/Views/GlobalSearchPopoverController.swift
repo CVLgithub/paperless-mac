@@ -50,10 +50,12 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
     private var currentQuery: String = ""
     private var debounceWorkItem: DispatchWorkItem?
     private var requestSequence: Int = 0
+    private var runningRequests: [URLSessionTask] = []
     private var isLoadingResults: Bool = false
     private var errorMessage: String?
 
     private var autocompleteTerms: [String] = []
+    private var shownTerms: [String]?
     private var searchResult: GlobalSearchResult = GlobalSearchResult()
     private var rows: [ResultRow] = []
 
@@ -75,6 +77,18 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
 
     deinit {
         debounceWorkItem?.cancel()
+        runningRequests.forEach { $0.cancel() }
+    }
+
+    /// Stops what the previous query still waits for; its answers are of no use any more.
+    func cancelSearch() {
+        debounceWorkItem?.cancel()
+        debounceWorkItem = nil
+        requestSequence += 1
+        runningRequests.forEach { $0.cancel() }
+        runningRequests = []
+        isLoadingResults = false
+        currentQuery = ""
     }
 
     override func loadView() {
@@ -93,13 +107,11 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
     /// Updates the search query with a ~220ms debounce, querying autocomplete and global search in parallel.
     func updateQuery(_ rawQuery: String) {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty || trimmed != currentQuery else { return }
+        cancelSearch()
         currentQuery = trimmed
-        debounceWorkItem?.cancel()
-        debounceWorkItem = nil
 
         guard !trimmed.isEmpty else {
-            requestSequence += 1
-            isLoadingResults = false
             errorMessage = nil
             autocompleteTerms = []
             searchResult = GlobalSearchResult()
@@ -112,7 +124,6 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             return
         }
 
-        requestSequence += 1
         let seq = requestSequence
         isLoadingResults = true
         errorMessage = nil
@@ -131,7 +142,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
     // MARK: - Search Execution
 
     private func executeSearch(query: String, sequence: Int) {
-        state.searchAutocomplete(term: query, limit: 8) { [weak self] result in
+        let suggestions = state.searchAutocomplete(term: query, limit: 8) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.requestSequence == sequence else { return }
                 switch result {
@@ -147,6 +158,8 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
                         }
                     }
                     self.autocompleteTerms = unique
+                case .failure(.cancelled):
+                    return
                 case .failure:
                     self.autocompleteTerms = []
                 }
@@ -157,7 +170,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             }
         }
 
-        state.globalSearch(query: query) { [weak self] result in
+        let results = state.globalSearch(query: query) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.requestSequence == sequence else { return }
                 self.isLoadingResults = false
@@ -178,6 +191,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
                 }
             }
         }
+        runningRequests = [suggestions, results].compactMap { $0 }
     }
 
     private func rebuildRows() {
@@ -409,6 +423,8 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
     }
 
     private func rebuildSuggestionChips() {
+        guard autocompleteTerms != shownTerms else { return }
+        shownTerms = autocompleteTerms
         for sub in suggestionsStack.arrangedSubviews {
             suggestionsStack.removeArrangedSubview(sub)
             sub.removeFromSuperview()
@@ -731,7 +747,7 @@ private final class SuggestionChipButton: NSButton {
             isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
             for: appearance
         )
-        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.24), for: appearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.24), for: appearance)
         attributedTitle = NSAttributedString(
             string: term,
             attributes: [

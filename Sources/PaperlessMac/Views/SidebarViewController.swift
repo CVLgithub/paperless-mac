@@ -4,16 +4,25 @@ import PaperlessCore
 final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private let state: AppState
 
-    private enum RowItem {
-        case primary(id: SidebarDestination, title: String, icon: VectorIcons.Name, count: Int?, highlightWarning: Bool)
-        case divider
+    /// Everything a row shows. Two equal rows look the same, so only different ones are touched.
+    private enum RowItem: Equatable {
+        case nav(NavRow)
+        case divider(collapsed: Bool)
         case sectionLabel(String)
-        case savedView(SavedView)
         case collapsibleHeader(SectionKind, title: String, expanded: Bool)
-        case tag(Tag)
-        case correspondent(Correspondent)
-        case documentType(DocumentType)
         case emptyHint(String)
+
+        /// Tells whether two rows are the same place in the list, whatever they currently show.
+        func isSameRow(as other: RowItem) -> Bool {
+            switch (self, other) {
+            case (.nav(let a), .nav(let b)): return a.destination == b.destination
+            case (.divider, .divider): return true
+            case (.sectionLabel(let a), .sectionLabel(let b)): return a == b
+            case (.collapsibleHeader(let a, _, _), .collapsibleHeader(let b, _, _)): return a == b
+            case (.emptyHint(let a), .emptyHint(let b)): return a == b
+            default: return false
+            }
+        }
     }
 
     private enum SectionKind: Hashable {
@@ -24,6 +33,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     private var rows: [RowItem] = []
     private var expandedSections: Set<SectionKind> = [.tags]
+    private var isShowingCollapsed: Bool?
 
     private let glassContainer = GlassSurfaceView(
         material: .sidebar,
@@ -41,7 +51,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let collapseButton = NSButton()
 
     private let scrollView = OverlayScrollView()
-    private let tableView = NSTableView()
+    private let tableView = FullWidthTableView()
 
     private let footerDivider = NSView()
     private let avatarView = NSView()
@@ -84,20 +94,42 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         setupTable()
         setupFooter()
         updateCollapsedChrome()
-        rebuildRows()
+        rows = makeRows()
         updateFooter()
     }
 
     func refresh() {
         glassContainer.isGlassEnabled = state.isGlassEnabled
         updateCollapsedChrome()
-        rebuildRows()
-        tableView.reloadData()
+        updateRows()
         updateFooter()
+    }
+
+    /// Touches only the rows that show something else now. The list is loaded again only
+    /// if rows were added, removed or moved.
+    private func updateRows() {
+        let old = rows
+        let new = makeRows()
+        guard new != old else { return }
+        rows = new
+
+        guard new.count == old.count, zip(new, old).allSatisfy({ $0.isSameRow(as: $1) }) else {
+            tableView.reloadData()
+            return
+        }
+        for (index, item) in new.enumerated() where item != old[index] {
+            guard let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) else { continue }
+            configure(cell, with: item)
+        }
     }
 
     func updateGlass(_ enabled: Bool) {
         glassContainer.isGlassEnabled = enabled
+    }
+
+    /// Lets the sidebar glide from its former width to the one it was just given.
+    func animateWidth(from oldWidth: CGFloat) {
+        glassContainer.animateWidth(from: oldWidth)
     }
 
     private func setupHeader() {
@@ -169,9 +201,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.headerView = nil
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
-        if #available(macOS 11.0, *) {
-            tableView.style = .plain // no extra side margins, same as on Catalina
-        }
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.dataSource = self
         tableView.delegate = self
@@ -288,6 +317,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     private func updateCollapsedChrome() {
         let collapsed = state.isSidebarCollapsed
+        guard isShowingCollapsed != collapsed else { return }
+        isShowingCollapsed = collapsed
         brandTitleLabel.isHidden = collapsed
         brandIconBox.isHidden = collapsed
         userLabel.isHidden = collapsed
@@ -301,133 +332,139 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     private func updateFooter() {
-        settingsButton.contentTintColor = state.openDocument == nil && state.destination == .settings
+        let tint = state.openDocument == nil && state.destination == .settings
             ? RedesignTheme.accent
             : RedesignTheme.textSecondary
-        userLabel.stringValue = state.displayUsername
-        let parts = state.displayUsername.split(separator: " ")
-        if parts.count >= 2 {
-            avatarLabel.stringValue = String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
-        } else {
-            avatarLabel.stringValue = String(state.displayUsername.prefix(2)).uppercased()
+        if settingsButton.contentTintColor !== tint {
+            settingsButton.contentTintColor = tint
         }
 
+        let name = state.displayUsername
+        let parts = name.split(separator: " ")
+        userLabel.setText(name)
+        avatarLabel.setText(parts.count >= 2
+            ? String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
+            : String(name.prefix(2)).uppercased())
+
         if state.isDemoMode {
-            serverSubLabel.stringValue = "Beispieldaten · Lokal"
+            serverSubLabel.setText("Beispieldaten · Lokal")
         } else if let session = state.session {
-            serverSubLabel.stringValue = (URL(string: session.serverURL)?.host ?? session.serverURL) + " · API v10"
+            serverSubLabel.setText((URL(string: session.serverURL)?.host ?? session.serverURL) + " · API v10")
         } else {
-            serverSubLabel.stringValue = "Nicht verbunden"
+            serverSubLabel.setText("Nicht verbunden")
         }
     }
 
-    private func rebuildRows() {
+    private func makeRows() -> [RowItem] {
+        let collapsed = state.isSidebarCollapsed
+        let divider = RowItem.divider(collapsed: collapsed)
+
+        func primary(
+            _ destination: SidebarDestination,
+            _ title: String,
+            _ icon: VectorIcons.Name,
+            count: Int = 0,
+            isWarning: Bool = false
+        ) -> RowItem {
+            .nav(NavRow(
+                destination: destination,
+                title: title,
+                symbol: .icon(icon, size: 15),
+                count: count > 0 ? count : nil,
+                isActive: isDestinationActive(destination),
+                isCollapsed: collapsed,
+                isWarning: isWarning
+            ))
+        }
+
+        func entry(_ destination: SidebarDestination, _ title: String, _ symbol: NavRow.Symbol, count: Int?) -> RowItem {
+            .nav(NavRow(
+                destination: destination,
+                title: title,
+                symbol: symbol,
+                count: count,
+                isActive: state.destination == destination,
+                isCollapsed: collapsed,
+                isWarning: false
+            ))
+        }
+
         var items: [RowItem] = [
-            .primary(id: .dashboard, title: "Startseite", icon: .home, count: nil, highlightWarning: false),
-            .primary(id: .inbox, title: "Posteingang", icon: .inbox, count: state.inboxCount > 0 ? state.inboxCount : nil, highlightWarning: false),
-            .primary(id: .allDocuments, title: "Alle Dokumente", icon: .files, count: nil, highlightWarning: false)
+            primary(.dashboard, "Startseite", .home),
+            primary(.inbox, "Posteingang", .inbox, count: state.inboxCount),
+            primary(.allDocuments, "Alle Dokumente", .files)
         ]
 
         // Studium Section (matching redesign-sidebar.component.html)
-        items.append(.divider)
-        if !state.isSidebarCollapsed {
+        items.append(divider)
+        if !collapsed {
             items.append(.sectionLabel("Studium"))
         }
-        items.append(.primary(id: .studiumCalendar, title: "Kalender", icon: .calendar, count: nil, highlightWarning: false))
-        items.append(.primary(id: .studiumEvents, title: "Termine", icon: .listBullet, count: nil, highlightWarning: false))
-        items.append(.primary(
-            id: .studiumProblems,
-            title: "Probleme",
-            icon: .warning,
-            count: state.studiumProblemCount > 0 ? state.studiumProblemCount : nil,
-            highlightWarning: state.studiumProblemCount > 0
+        items.append(primary(.studiumCalendar, "Kalender", .calendar))
+        items.append(primary(.studiumEvents, "Termine", .listBullet))
+        items.append(primary(
+            .studiumProblems, "Probleme", .warning,
+            count: state.studiumProblemCount,
+            isWarning: state.studiumProblemCount > 0
         ))
 
         let views = state.sidebarSavedViews
         if !views.isEmpty {
-            items.append(.divider)
-            if !state.isSidebarCollapsed {
+            items.append(divider)
+            if !collapsed {
                 items.append(.sectionLabel("Favoriten"))
             }
-            for sv in views {
-                items.append(.savedView(sv))
+            for view in views {
+                items.append(entry(.savedView(view.id), view.name, .icon(.bookmark, size: 14), count: nil))
             }
         }
 
-        if !state.isSidebarCollapsed {
-            // Tags
-            items.append(.divider)
-            let tagsOpen = expandedSections.contains(.tags)
-            items.append(.collapsibleHeader(.tags, title: "Tags", expanded: tagsOpen))
-            if tagsOpen {
-                let visibleTags = state.tags.filter { $0.isInboxTag != true }
-                if visibleTags.isEmpty {
-                    items.append(.emptyHint("Keine Tags"))
-                } else {
-                    for tag in visibleTags {
-                        items.append(.tag(tag))
-                    }
+        if !collapsed {
+            appendSection(.tags, title: "Tags", emptyText: "Keine Tags", to: &items) {
+                state.tags.filter { $0.isInboxTag != true }.map {
+                    entry(.tag($0.id), $0.name, .dot(hex: $0.color), count: $0.documentCount)
                 }
             }
-
-            // Correspondents
-            items.append(.divider)
-            let corrOpen = expandedSections.contains(.correspondents)
-            items.append(.collapsibleHeader(.correspondents, title: "Korrespondenten", expanded: corrOpen))
-            if corrOpen {
-                if state.correspondents.isEmpty {
-                    items.append(.emptyHint("Keine Korrespondenten"))
-                } else {
-                    for corr in state.correspondents {
-                        items.append(.correspondent(corr))
-                    }
+            appendSection(.correspondents, title: "Korrespondenten", emptyText: "Keine Korrespondenten", to: &items) {
+                state.correspondents.map {
+                    entry(.correspondent($0.id), $0.name, .correspondent($0.id), count: $0.documentCount)
                 }
             }
-
-            // Document Types
-            items.append(.divider)
-            let typesOpen = expandedSections.contains(.documentTypes)
-            items.append(.collapsibleHeader(.documentTypes, title: "Dokumenttypen", expanded: typesOpen))
-            if typesOpen {
-                if state.documentTypes.isEmpty {
-                    items.append(.emptyHint("Keine Dokumenttypen"))
-                } else {
-                    for dt in state.documentTypes {
-                        items.append(.documentType(dt))
-                    }
+            appendSection(.documentTypes, title: "Dokumenttypen", emptyText: "Keine Dokumenttypen", to: &items) {
+                state.documentTypes.map {
+                    entry(.documentType($0.id), $0.name, .icon(.document, size: 13), count: $0.documentCount)
                 }
             }
         }
 
         // System / Management Quick Section
-        items.append(.divider)
-        if !state.isSidebarCollapsed {
+        items.append(divider)
+        if !collapsed {
             items.append(.sectionLabel("Verwaltung"))
         }
-        let taskBadgeCount = state.taskCounts.needsAttention + state.taskCounts.inProgress
-        items.append(.primary(
-            id: .tasks,
-            title: "Aufgaben",
-            icon: .tasks,
-            count: taskBadgeCount > 0 ? taskBadgeCount : nil,
-            highlightWarning: state.taskCounts.needsAttention > 0
+        items.append(primary(
+            .tasks, "Aufgaben", .tasks,
+            count: state.taskCounts.needsAttention + state.taskCounts.inProgress,
+            isWarning: state.taskCounts.needsAttention > 0
         ))
-        items.append(.primary(
-            id: .trash,
-            title: "Papierkorb",
-            icon: .trash,
-            count: state.trashedTotalCount > 0 ? state.trashedTotalCount : nil,
-            highlightWarning: false
-        ))
-        items.append(.primary(
-            id: .manage(.tags),
-            title: "Stammdaten",
-            icon: .sliders,
-            count: nil,
-            highlightWarning: false
-        ))
+        items.append(primary(.trash, "Papierkorb", .trash, count: state.trashedTotalCount))
+        items.append(primary(.manage(.tags), "Stammdaten", .sliders))
+        return items
+    }
 
-        self.rows = items
+    private func appendSection(
+        _ kind: SectionKind,
+        title: String,
+        emptyText: String,
+        to items: inout [RowItem],
+        entries: () -> [RowItem]
+    ) {
+        let isOpen = expandedSections.contains(kind)
+        items.append(.divider(collapsed: false))
+        items.append(.collapsibleHeader(kind, title: title, expanded: isOpen))
+        guard isOpen else { return }
+        let rows = entries()
+        items.append(contentsOf: rows.isEmpty ? [.emptyHint(emptyText)] : rows)
     }
 
     @objc private func toggleCollapseClicked() {
@@ -443,24 +480,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard idx >= 0 && idx < rows.count else { return }
 
         switch rows[idx] {
-        case .primary(let dest, _, _, _, _):
-            state.selectDestination(dest)
-        case .savedView(let view):
-            state.selectDestination(.savedView(view.id))
+        case .nav(let row):
+            state.selectDestination(row.destination)
         case .collapsibleHeader(let kind, _, _):
             if expandedSections.contains(kind) {
                 expandedSections.remove(kind)
             } else {
                 expandedSections.insert(kind)
             }
-            rebuildRows()
-            tableView.reloadData()
-        case .tag(let tag):
-            state.selectDestination(.tag(tag.id))
-        case .correspondent(let corr):
-            state.selectDestination(.correspondent(corr.id))
-        case .documentType(let dt):
-            state.selectDestination(.documentType(dt.id))
+            updateRows()
         case .divider, .sectionLabel, .emptyHint:
             break
         }
@@ -481,11 +509,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch rows[row] {
-        case .primary, .savedView: return 33
+        case .nav(let nav):
+            switch nav.destination {
+            case .tag, .correspondent, .documentType: return 30
+            default: return 33
+            }
         case .divider: return 11
         case .sectionLabel: return 22
         case .collapsibleHeader: return 28
-        case .tag, .correspondent, .documentType: return 30
         case .emptyHint: return 24
         }
     }
@@ -496,118 +527,126 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let item = rows[row]
-        let collapsed = state.isSidebarCollapsed
-
+        let cell: NSView
         switch item {
-        case .divider:
-            let v = NSView()
-            let line = NSView()
-            line.wantsLayer = true
-            line.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: view.effectiveAppearance)
-            line.translatesAutoresizingMaskIntoConstraints = false
-            v.addSubview(line)
-            NSLayoutConstraint.activate([
-                line.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: collapsed ? 14 : 6),
-                line.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: collapsed ? -14 : -6),
-                line.centerYAnchor.constraint(equalTo: v.centerYAnchor),
-                line.heightAnchor.constraint(equalToConstant: 1)
-            ])
-            return v
+        case .nav: cell = reusableCell("Nav") { SidebarNavCellView() }
+        case .divider: cell = reusableCell("Divider") { SidebarDividerCellView() }
+        case .sectionLabel: cell = reusableCell("Section") {
+            SidebarTextCellView(font: RedesignTheme.fontSidebarSection, inset: 10)
+        }
+        case .emptyHint: cell = reusableCell("Hint") {
+            SidebarTextCellView(font: RedesignTheme.fontMeta, inset: 12)
+        }
+        case .collapsibleHeader: cell = reusableCell("Header") { SidebarHeaderCellView() }
+        }
+        configure(cell, with: item)
+        return cell
+    }
 
-        case .sectionLabel(let text):
-            let v = NSView()
-            let label = NSTextField(labelWithString: text)
-            label.font = RedesignTheme.fontSidebarSection
-            label.textColor = RedesignTheme.textTertiary
-            label.translatesAutoresizingMaskIntoConstraints = false
-            v.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 10),
-                label.centerYAnchor.constraint(equalTo: v.centerYAnchor)
-            ])
-            return v
-
-        case .emptyHint(let text):
-            let v = NSView()
-            let label = NSTextField(labelWithString: text)
-            label.font = RedesignTheme.fontMeta
-            label.textColor = RedesignTheme.textTertiary
-            label.translatesAutoresizingMaskIntoConstraints = false
-            v.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 12),
-                label.centerYAnchor.constraint(equalTo: v.centerYAnchor)
-            ])
-            return v
-
-        case .collapsibleHeader(_, let title, let expanded):
-            let cell = SidebarHeaderCellView()
-            cell.configure(title: title, expanded: expanded)
-            return cell
-
-        case .primary(let dest, let title, let icon, let count, let highlightWarning):
-            let cell = SidebarNavCellView()
-            cell.configure(
-                title: title,
-                icon: VectorIcons.icon(icon, size: 15, template: true),
-                dotColor: nil,
-                count: count,
-                isActive: isDestinationActive(dest),
-                collapsed: collapsed,
-                warningBadge: highlightWarning
-            )
-            return cell
-
-        case .savedView(let sv):
-            let cell = SidebarNavCellView()
-            cell.configure(
-                title: sv.name,
-                icon: VectorIcons.icon(.bookmark, size: 14, template: true),
-                dotColor: nil,
-                count: nil,
-                isActive: state.destination == .savedView(sv.id),
-                collapsed: collapsed
-            )
-            return cell
-
-        case .tag(let tag):
-            let cell = SidebarNavCellView()
-            let color = NSColor.fromHex(tag.color) ?? RedesignTheme.textSecondary
-            cell.configure(
-                title: tag.name,
-                icon: nil,
-                dotColor: color,
-                count: tag.documentCount,
-                isActive: state.destination == .tag(tag.id),
-                collapsed: false
-            )
-            return cell
-
-        case .correspondent(let corr):
-            let cell = SidebarNavCellView()
-            cell.configure(
-                title: corr.name,
-                icon: nil,
-                dotColor: RedesignTheme.correspondentColor(for: corr.id),
-                count: corr.documentCount,
-                isActive: state.destination == .correspondent(corr.id),
-                collapsed: false,
-                squareDot: true
-            )
-            return cell
-
-        case .documentType(let dt):
-            let cell = SidebarNavCellView()
-            cell.configure(
-                title: dt.name,
-                icon: VectorIcons.icon(.document, size: 13, template: true),
-                dotColor: nil,
-                count: dt.documentCount,
-                isActive: state.destination == .documentType(dt.id),
-                collapsed: false
-            )
+    private func reusableCell(_ name: String, make: () -> NSView) -> NSView {
+        let identifier = NSUserInterfaceItemIdentifier(name)
+        if let cell = tableView.makeView(withIdentifier: identifier, owner: nil) {
             return cell
         }
+        let cell = make()
+        cell.identifier = identifier
+        return cell
+    }
+
+    private func configure(_ cell: NSView, with item: RowItem) {
+        switch item {
+        case .nav(let row):
+            (cell as? SidebarNavCellView)?.configure(row)
+        case .divider(let collapsed):
+            (cell as? SidebarDividerCellView)?.configure(collapsed: collapsed)
+        case .sectionLabel(let text), .emptyHint(let text):
+            (cell as? SidebarTextCellView)?.configure(text: text)
+        case .collapsibleHeader(_, let title, let expanded):
+            (cell as? SidebarHeaderCellView)?.configure(title: title, expanded: expanded)
+        }
+    }
+}
+
+/// Content of a row that leads somewhere.
+private struct NavRow: Equatable {
+    enum Symbol: Equatable {
+        case icon(VectorIcons.Name, size: CGFloat)
+        case dot(hex: String?)
+        case correspondent(Int)
+    }
+
+    let destination: SidebarDestination
+    let title: String
+    let symbol: Symbol
+    let count: Int?
+    let isActive: Bool
+    let isCollapsed: Bool
+    let isWarning: Bool
+}
+
+/// The cell always covers its whole row, without side margins of the system.
+private final class FullWidthTableView: NSTableView {
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        rect(ofRow: row).insetBy(dx: 0, dy: intercellSpacing.height / 2)
+    }
+}
+
+private final class SidebarDividerCellView: NSView {
+    private let line = NSView()
+    private var insets: [NSLayoutConstraint] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        line.wantsLayer = true
+        line.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(line)
+        insets = [
+            line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            trailingAnchor.constraint(equalTo: line.trailingAnchor, constant: 6)
+        ]
+        NSLayoutConstraint.activate(insets + [
+            line.centerYAnchor.constraint(equalTo: centerYAnchor),
+            line.heightAnchor.constraint(equalToConstant: 1)
+        ])
+        updateColor()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(collapsed: Bool) {
+        insets.forEach { $0.constant = collapsed ? 14 : 6 }
+        updateColor()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColor()
+    }
+
+    private func updateColor() {
+        line.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: effectiveAppearance)
+    }
+}
+
+private final class SidebarTextCellView: NSView {
+    private let label = NSTextField(labelWithString: "")
+
+    init(font: NSFont, inset: CGFloat) {
+        super.init(frame: .zero)
+        label.font = font
+        label.textColor = RedesignTheme.textTertiary
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(text: String) {
+        label.setText(text)
     }
 }
 
@@ -654,6 +693,7 @@ private final class SidebarNavCellView: NSTableCellView {
     private let badgeDot = NSView()
     private var expandedConstraints: [NSLayoutConstraint] = []
     private var collapsedConstraints: [NSLayoutConstraint] = []
+    private var row: NavRow?
     private var isActive = false
     private var isHovered = false
     private var isWarningBadge = false
@@ -756,50 +796,67 @@ private final class SidebarNavCellView: NSTableCellView {
         updateColors()
     }
 
-    func configure(
-        title: String,
-        icon: NSImage?,
-        dotColor: NSColor?,
-        count: Int?,
-        isActive: Bool,
-        collapsed: Bool,
-        squareDot: Bool = false,
-        warningBadge: Bool = false
-    ) {
-        self.isActive = isActive
-        self.isWarningBadge = warningBadge
-        toolTip = collapsed ? (count.map { "\(title) (\($0))" } ?? title) : nil
-        badgeDot.isHidden = !collapsed || count == nil
-        NSLayoutConstraint.deactivate(collapsed ? expandedConstraints : collapsedConstraints)
-        NSLayoutConstraint.activate(collapsed ? collapsedConstraints : expandedConstraints)
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isHovered = false
+    }
 
-        if let icon = icon {
-            iconView.isHidden = false
-            iconView.image = icon
-            dotView.isHidden = true
-        } else if let dot = dotColor {
-            iconView.isHidden = true
-            dotView.isHidden = false
-            dotView.layer?.cornerRadius = squareDot ? 2.5 : 4
-            dotView.layer?.backgroundColor = dot.cgColor
-        } else {
-            iconView.isHidden = true
-            dotView.isHidden = true
+    func configure(_ new: NavRow) {
+        guard new != row else {
+            updateColors()
+            return
         }
+        let old = row
+        row = new
+        isActive = new.isActive
+        isWarningBadge = new.isWarning
+        let collapsed = new.isCollapsed
 
-        label.stringValue = title
-        label.isHidden = collapsed
-        label.font = NSFont.systemFont(ofSize: 13, weight: isActive ? .semibold : .medium)
-
-        if let count = count, !collapsed {
-            countLabel.stringValue = String(count)
+        toolTip = collapsed ? (new.count.map { "\(new.title) (\($0))" } ?? new.title) : nil
+        badgeDot.isHidden = !collapsed || new.count == nil
+        if old?.isCollapsed != collapsed {
+            NSLayoutConstraint.deactivate(collapsed ? expandedConstraints : collapsedConstraints)
+            NSLayoutConstraint.activate(collapsed ? collapsedConstraints : expandedConstraints)
+            label.isHidden = collapsed
+        }
+        if old?.symbol != new.symbol {
+            show(new.symbol)
+        }
+        label.setText(new.title)
+        if old?.isActive != isActive {
+            label.font = isActive ? SidebarNavCellView.activeFont : SidebarNavCellView.regularFont
+        }
+        if let count = new.count, !collapsed {
+            countLabel.setText(String(count))
             countLabel.isHidden = false
         } else {
             countLabel.isHidden = true
         }
-
         updateColors()
     }
+
+    private func show(_ symbol: NavRow.Symbol) {
+        switch symbol {
+        case .icon(let name, let size):
+            iconView.isHidden = false
+            iconView.image = VectorIcons.icon(name, size: size, template: true)
+            dotView.isHidden = true
+        case .dot(let hex):
+            showDot(NSColor.fromHex(hex) ?? RedesignTheme.textSecondary, cornerRadius: 4)
+        case .correspondent(let id):
+            showDot(RedesignTheme.correspondentColor(for: id), cornerRadius: 2.5)
+        }
+    }
+
+    private func showDot(_ color: NSColor, cornerRadius: CGFloat) {
+        iconView.isHidden = true
+        dotView.isHidden = false
+        dotView.layer?.cornerRadius = cornerRadius
+        dotView.layer?.backgroundColor = color.cgColor
+    }
+
+    private static let regularFont = NSFont.systemFont(ofSize: 13, weight: .medium)
+    private static let activeFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
 
     private func updateColors() {
         let appearance = effectiveAppearance

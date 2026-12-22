@@ -805,7 +805,9 @@ public final class StudiumAPIClient {
 
             if !(200..<300).contains(http.statusCode) {
                 if http.statusCode == 401 {
-                    self?.onUnauthorized?()
+                    if let self = self, PaperlessAPIClient.belongs(request, to: self.sessionProvider()) {
+                        self.onUnauthorized?()
+                    }
                     completion(.failure(.unauthorized))
                     return
                 }
@@ -840,17 +842,7 @@ public final class StudiumAPIClient {
             bodyData: nil,
             timeout: timeout
         ) { result in
-            switch result {
-            case .failure(let error):
-                completion(.failure(error))
-            case .success(let data):
-                do {
-                    let decoded = try JSONDecoder().decode(T.self, from: data)
-                    completion(.success(decoded))
-                } catch {
-                    completion(.failure(.parse("Antwort vom Server konnte nicht gelesen werden (\(error.localizedDescription)).")))
-                }
-            }
+            PaperlessAPIClient.decode(result, completion: completion)
         }
     }
 
@@ -878,17 +870,7 @@ public final class StudiumAPIClient {
             bodyData: encodedBody,
             timeout: timeout
         ) { result in
-            switch result {
-            case .failure(let error):
-                completion(.failure(error))
-            case .success(let data):
-                do {
-                    let decoded = try JSONDecoder().decode(T.self, from: data)
-                    completion(.success(decoded))
-                } catch {
-                    completion(.failure(.parse("Antwort vom Server konnte nicht gelesen werden (\(error.localizedDescription)).")))
-                }
-            }
+            PaperlessAPIClient.decode(result, completion: completion)
         }
     }
 

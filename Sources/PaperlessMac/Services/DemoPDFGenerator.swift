@@ -9,8 +9,12 @@ import PaperlessCore
 final class DemoPDFGenerator {
     static let shared = DemoPDFGenerator()
 
-    private let cacheLock = NSLock()
-    private var pdfDataCache: [Int: Data] = [:]
+    /// Only the latest documents; drawing one again takes a few milliseconds.
+    private let pdfDataCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.countLimit = 24
+        return cache
+    }()
 
     func pdfData(
         for document: PaperlessDocument,
@@ -18,12 +22,8 @@ final class DemoPDFGenerator {
         documentTypeName: String?,
         tagNames: [String]
     ) -> Data {
-        cacheLock.lock()
-        if let existing = pdfDataCache[document.id] {
-            cacheLock.unlock()
-            return existing
-        }
-        cacheLock.unlock()
+        let key = "\(document.id)|\(document.modified ?? "")|\(document.displayTitle)" as NSString
+        if let existing = pdfDataCache.object(forKey: key) { return existing as Data }
 
         let data = renderPDF(
             document: document,
@@ -32,9 +32,7 @@ final class DemoPDFGenerator {
             tagNames: tagNames
         )
 
-        cacheLock.lock()
-        pdfDataCache[document.id] = data
-        cacheLock.unlock()
+        pdfDataCache.setObject(data as NSData, forKey: key)
         return data
     }
 

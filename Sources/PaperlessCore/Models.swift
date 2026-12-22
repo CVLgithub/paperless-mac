@@ -1937,6 +1937,18 @@ public enum DateFormatting {
 
     private static let lock = NSLock()
 
+    /// Lists sort, group and show the same few strings over and over; parsing them is slow.
+    private static var parsedDates: [String: Date?] = [:]
+    private static var displayTexts: [String: String] = [:]
+    static let cacheLimit = 4000
+
+    /// Number of remembered strings, for tests.
+    static var cachedDateCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return parsedDates.count
+    }
+
     /// Parses either a bare `YYYY-MM-DD` (in local timezone, avoiding UTC midnight drift) or an ISO-8601 timestamp.
     public static func parsePaperlessDate(_ raw: String?) -> Date? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
@@ -1944,7 +1956,14 @@ public enum DateFormatting {
         }
         lock.lock()
         defer { lock.unlock() }
+        if let known = parsedDates[raw] { return known }
+        let date = parseUncached(raw)
+        if parsedDates.count >= cacheLimit { parsedDates.removeAll(keepingCapacity: true) }
+        parsedDates[raw] = .some(date)
+        return date
+    }
 
+    private static func parseUncached(_ raw: String) -> Date? {
         if raw.count == 10, let date = dateOnlyParser.date(from: raw) {
             return date
         }
@@ -1964,12 +1983,20 @@ public enum DateFormatting {
     }
 
     public static func formatMediumGermanDate(_ raw: String?) -> String {
-        guard let date = parsePaperlessDate(raw) else {
-            return raw ?? "–"
+        guard let raw = raw else { return "–" }
+        lock.lock()
+        if let known = displayTexts[raw] {
+            lock.unlock()
+            return known
         }
+        lock.unlock()
+        guard let date = parsePaperlessDate(raw) else { return raw }
         lock.lock()
         defer { lock.unlock() }
-        return displayFormatter.string(from: date)
+        let text = displayFormatter.string(from: date)
+        if displayTexts.count >= cacheLimit { displayTexts.removeAll(keepingCapacity: true) }
+        displayTexts[raw] = text
+        return text
     }
 
     public static func formatISO8601(_ date: Date) -> String {

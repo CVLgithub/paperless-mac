@@ -43,7 +43,12 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
     private let emptyTitleLabel = NSTextField(labelWithString: "Keine Aufgaben")
     private let emptySubtitleLabel = NSTextField(labelWithString: "Hintergrundaufgaben des Servers erscheinen hier.")
 
-    private var filteredTasks: [PaperlessTask] = []
+    private struct Row: Equatable {
+        let task: PaperlessTask
+        let isAcknowledging: Bool
+    }
+
+    private var rows: [Row] = []
     private var acknowledgingTaskIDs: Set<Int> = []
     private var isAcknowledgingAll = false
 
@@ -241,7 +246,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
         let hasUnacknowledged = state.allTasks.contains { !$0.acknowledged } || counts.needsAttention > 0
 
         if state.isLoadingTasks && state.allTasks.isEmpty {
-            subtitleLabel.stringValue = "Aufgaben werden geladen …"
+            subtitleLabel.setText("Aufgaben werden geladen …")
         } else {
             var parts: [String] = []
             parts.append(allCount == 1 ? "1 Aufgabe" : "\(allCount) Aufgaben")
@@ -251,17 +256,34 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
             if counts.needsAttention > 0 {
                 parts.append("\(counts.needsAttention) mit Aufmerksamkeit")
             }
-            subtitleLabel.stringValue = parts.joined(separator: " · ")
+            if !state.isLoadingTasks, state.tasksTotalCount > state.allTasks.count {
+                parts.append("die neuesten \(state.allTasks.count) werden angezeigt")
+            }
+            subtitleLabel.setText(parts.joined(separator: " · "))
         }
 
-        acknowledgeAllButton.isEnabled = hasUnacknowledged && !isAcknowledgingAll
+        let canAcknowledge = hasUnacknowledged && !isAcknowledgingAll
+        if acknowledgeAllButton.isEnabled != canAcknowledge { acknowledgeAllButton.isEnabled = canAcknowledge }
 
         filterButtons[.all]?.configure(count: allCount, selected: selectedFilter == .all, emphasizeDanger: false)
         filterButtons[.active]?.configure(count: counts.inProgress, selected: selectedFilter == .active, emphasizeDanger: false)
         filterButtons[.attention]?.configure(count: counts.needsAttention, selected: selectedFilter == .attention, emphasizeDanger: counts.needsAttention > 0)
         filterButtons[.completed]?.configure(count: counts.completed, selected: selectedFilter == .completed, emphasizeDanger: false)
 
-        filteredTasks = state.allTasks.filter { task in
+        showRows()
+
+        let isEmpty = rows.isEmpty
+        emptyContainer.setIsHidden(!isEmpty)
+        if isEmpty {
+            let text = emptyText
+            emptyTitleLabel.setText(text.title)
+            emptySubtitleLabel.setText(text.subtitle)
+        }
+    }
+
+    private func showRows() {
+        let old = rows
+        rows = state.allTasks.filter { task in
             switch selectedFilter {
             case .all:
                 return true
@@ -272,32 +294,23 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
             case .completed:
                 return task.status == .success
             }
+        }.map { Row(task: $0, isAcknowledging: acknowledgingTaskIDs.contains($0.id)) }
+        tableView.showRows(rows, replacing: old, hasVariableHeights: true) { [weak self] view, row in
+            if let self = self, let cell = view as? TaskRowCellView { self.configure(cell, with: self.rows[row]) }
         }
+    }
 
-        tableView.reloadData()
-
-        let isEmpty = filteredTasks.isEmpty
-        emptyContainer.isHidden = !isEmpty
-        if isEmpty {
-            if state.isLoadingTasks {
-                emptyTitleLabel.stringValue = "Aufgaben werden geladen …"
-                emptySubtitleLabel.stringValue = "Bitte einen Moment Geduld."
-            } else {
-                switch selectedFilter {
-                case .all:
-                    emptyTitleLabel.stringValue = "Keine Aufgaben"
-                    emptySubtitleLabel.stringValue = "Hintergrundaufgaben des Servers erscheinen hier."
-                case .active:
-                    emptyTitleLabel.stringValue = "Gerade läuft nichts"
-                    emptySubtitleLabel.stringValue = "Alle aktiven Verarbeitungen wurden abgeschlossen."
-                case .attention:
-                    emptyTitleLabel.stringValue = "Alles in Ordnung"
-                    emptySubtitleLabel.stringValue = "Es gibt keine unquittierten Fehler oder Abbrüche."
-                case .completed:
-                    emptyTitleLabel.stringValue = "Keine abgeschlossenen Aufgaben"
-                    emptySubtitleLabel.stringValue = "Erfolgreiche Aufgaben werden hier aufgelistet."
-                }
-            }
+    private var emptyText: (title: String, subtitle: String) {
+        if state.isLoadingTasks { return ("Aufgaben werden geladen …", "Bitte einen Moment Geduld.") }
+        switch selectedFilter {
+        case .all:
+            return ("Keine Aufgaben", "Hintergrundaufgaben des Servers erscheinen hier.")
+        case .active:
+            return ("Gerade läuft nichts", "Alle aktiven Verarbeitungen wurden abgeschlossen.")
+        case .attention:
+            return ("Alles in Ordnung", "Es gibt keine unquittierten Fehler oder Abbrüche.")
+        case .completed:
+            return ("Keine abgeschlossenen Aufgaben", "Erfolgreiche Aufgaben werden hier aufgelistet.")
         }
     }
 
@@ -327,7 +340,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
     private func acknowledgeSingleTask(_ task: PaperlessTask) {
         guard !acknowledgingTaskIDs.contains(task.id) else { return }
         acknowledgingTaskIDs.insert(task.id)
-        tableView.reloadData()
+        showRows()
         state.acknowledgeTasks(ids: [task.id]) { [weak self] result in
             guard let self = self else { return }
             self.acknowledgingTaskIDs.remove(task.id)
@@ -344,29 +357,30 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
     // MARK: - NSTableViewDataSource / Delegate
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        filteredTasks.count
+        rows.count
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard row >= 0, row < filteredTasks.count else { return 86 }
-        let task = filteredTasks[row]
-        let hasMessage = TaskPresentation.message(for: task) != nil
-        return hasMessage ? 108 : 82
+        guard rows.indices.contains(row) else { return 86 }
+        return TaskPresentation.message(for: rows[row].task) != nil ? 108 : 82
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard row >= 0, row < filteredTasks.count else { return nil }
-        let task = filteredTasks[row]
+        guard rows.indices.contains(row) else { return nil }
         let cell = (tableView.makeView(withIdentifier: Self.rowCellID, owner: self) as? TaskRowCellView)
             ?? TaskRowCellView()
         cell.identifier = Self.rowCellID
-        cell.configure(
-            task: task,
-            isAcknowledging: acknowledgingTaskIDs.contains(task.id),
-            onOpenDocument: { [weak self] docID in self?.onOpenDocumentID(docID) },
-            onAcknowledge: { [weak self] in self?.acknowledgeSingleTask(task) }
-        )
+        configure(cell, with: rows[row])
         return cell
+    }
+
+    private func configure(_ cell: TaskRowCellView, with row: Row) {
+        cell.configure(
+            task: row.task,
+            isAcknowledging: row.isAcknowledging,
+            onOpenDocument: { [weak self] docID in self?.onOpenDocumentID(docID) },
+            onAcknowledge: { [weak self] in self?.acknowledgeSingleTask(row.task) }
+        )
     }
 }
 
@@ -553,7 +567,8 @@ private final class TaskFilterPillButton: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(count: Int, selected: Bool, emphasizeDanger: Bool) {
-        countLabel.stringValue = String(count)
+        countLabel.setText(String(count))
+        guard selected != isSelected || emphasizeDanger != self.emphasizeDanger else { return }
         isSelected = selected
         self.emphasizeDanger = emphasizeDanger
         applyColors()
@@ -600,7 +615,7 @@ private final class TaskFilterPillButton: NSView {
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPillActive, for: appearance)
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPillActive, for: appearance)
             titleLabel.textColor = RedesignTheme.textPillActive
-            countLabel.textColor = RedesignTheme.textPillActive.withAlphaComponent(0.85)
+            countLabel.textColor = RedesignTheme.textPillActive.faded(0.85)
         } else if emphasizeDanger {
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.dangerBorder : RedesignTheme.dangerSoft,
@@ -842,7 +857,7 @@ private final class TaskRowCellView: NSTableCellView {
             fg = RedesignTheme.textSecondary
         case .started:
             bg = RedesignTheme.accentSoft
-            border = RedesignTheme.accent.withAlphaComponent(0.30)
+            border = RedesignTheme.accent.faded(0.30)
             fg = RedesignTheme.accent
         case .success:
             bg = RedesignTheme.successSoft

@@ -23,25 +23,37 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         return q
     }()
 
-    private let inFlightLock = NSLock()
-    private var inFlightPrefetches: Set<Int> = []
+    /// Opening, prefetching and dragging the same document share one download, by target file.
+    private let downloads = RequestBundler<URL, Result<URL, PaperlessAPIError>>()
+    private let maintenanceQueue = DispatchQueue(label: "de.cvl.paperless-mac.drag-cache", qos: .utility)
+    private static let maxCacheBytes: Int64 = 150 * 1024 * 1024
+    /// Longest wait for a file dragged to the Finder or into a mail.
+    private static let promiseTimeout: TimeInterval = 90
+    /// A selection shorter than this is only passed by, for example with the arrow keys.
+    private static let prefetchDelay: TimeInterval = 0.4
+    private var pendingPrefetch: DispatchWorkItem?
 
-    weak var appState: AppState?
-
+    private let namespaceLock = NSLock()
     private var cacheNamespace = "demo"
 
     /// Separates cached files of different servers (and the demo), whose document ids overlap.
     func setCacheNamespace(_ namespace: String) {
-        inFlightLock.lock()
+        namespaceLock.lock()
         cacheNamespace = namespace
-        inFlightLock.unlock()
+        namespaceLock.unlock()
+        pendingPrefetch?.cancel()
+        pendingPrefetch = nil
+    }
+
+    private var currentNamespace: String {
+        namespaceLock.lock()
+        defer { namespaceLock.unlock() }
+        return cacheNamespace
     }
 
     /// Stable short key: a changed document (new version, OCR, rotation) never hits an old file.
     private func contentKey(for document: PaperlessDocument) -> String {
-        inFlightLock.lock()
-        let namespace = cacheNamespace
-        inFlightLock.unlock()
+        let namespace = currentNamespace
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in "\(namespace)|\(document.checksum ?? "")|\(document.modified ?? "")".utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x100000001b3
@@ -49,10 +61,47 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         return String(hash, radix: 16)
     }
 
+    /// Everything needed to write the dragged file off the main thread.
     private struct PromisePayload {
-        let document: PaperlessDocument
         let filename: String
-        let isDemo: Bool
+        let cacheURL: URL
+        let source: FileSource
+    }
+
+    /// Where a file comes from. Made on the main thread, used on any.
+    private enum FileSource {
+        case demo(DemoFile)
+        case server(client: PaperlessAPIClient, documentID: Int, original: Bool, versionID: Int?)
+    }
+
+    private struct DemoFile {
+        let document: PaperlessDocument
+        let correspondent: String?
+        let documentType: String?
+        let tags: [String]
+
+        func data() -> Data {
+            DemoPDFGenerator.shared.pdfData(
+                for: document,
+                correspondentName: correspondent,
+                documentTypeName: documentType,
+                tagNames: tags
+            )
+        }
+    }
+
+    private func source(
+        for document: PaperlessDocument, state: AppState, original: Bool = false, versionId: Int? = nil
+    ) -> FileSource {
+        if state.isDemoMode {
+            return .demo(DemoFile(
+                document: document,
+                correspondent: state.correspondentName(for: document.correspondent),
+                documentType: state.documentTypeName(for: document.documentType),
+                tags: state.tagNames(for: document.tags ?? [])
+            ))
+        }
+        return .server(client: state.apiClient, documentID: document.id, original: original, versionID: versionId)
     }
 
     override init() {
@@ -63,7 +112,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             .appendingPathComponent("DragCache", isDirectory: true)
         super.init()
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
-        pruneCacheIfNeeded(maxBytes: 150 * 1024 * 1024)
+        pruneCache()
     }
 
     func cacheURL(for document: PaperlessDocument, original: Bool = false, versionId: Int? = nil) -> URL {
@@ -94,13 +143,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
 
     func localFileURLIfCached(for document: PaperlessDocument, original: Bool = false, versionId: Int? = nil) -> URL? {
         let url = cacheURL(for: document, original: original, versionId: versionId)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let size = attrs[.size] as? NSNumber,
-           size.intValue > 0 {
-            return url
-        }
-        return nil
+        return Self.isUsableFile(url) ? url : nil
     }
 
     func ensureLocalFile(
@@ -115,78 +158,74 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             return
         }
 
-        let targetURL = cacheURL(for: document, original: original, versionId: versionId)
-        if state.isDemoMode {
-            promiseQueue.addOperation {
-                let data = DemoPDFGenerator.shared.pdfData(
-                    for: document,
-                    correspondentName: state.correspondentName(for: document.correspondent),
-                    documentTypeName: state.documentTypeName(for: document.documentType),
-                    tagNames: state.tagNames(for: document.tags ?? [])
-                )
-                do {
-                    try FileManager.default.createDirectory(
-                        at: targetURL.deletingLastPathComponent(),
-                        withIntermediateDirectories: true
-                    )
-                    try data.write(to: targetURL, options: .atomic)
-                    DispatchQueue.main.async { completion(.success(targetURL)) }
-                } catch {
-                    DispatchQueue.main.async {
-                        completion(.failure(.network("Demo-PDF konnte nicht geschrieben werden: \(error.localizedDescription)")))
-                    }
-                }
-            }
-            return
-        }
-
-        _ = state.apiClient.downloadDocument(
-            documentId: document.id,
-            original: original,
-            versionId: versionId,
-            destinationURL: targetURL
+        load(
+            source(for: document, state: state, original: original, versionId: versionId),
+            to: cacheURL(for: document, original: original, versionId: versionId)
         ) { result in
-            DispatchQueue.main.async {
-                completion(result)
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    /// Brings the file into the cache. The answer comes on any thread.
+    private func load(_ source: FileSource, to target: URL, completion: @escaping (Result<URL, PaperlessAPIError>) -> Void) {
+        guard downloads.join(target, waiter: completion) else { return }
+        switch source {
+        case .demo(let file):
+            DispatchQueue.global(qos: .userInitiated).async { [downloads] in
+                downloads.finish(target, with: Self.write(file, to: target))
+            }
+        case .server(let client, let documentID, let original, let versionID):
+            let namespace = currentNamespace
+            _ = client.downloadDocument(
+                documentId: documentID,
+                original: original,
+                versionId: versionID,
+                destinationURL: target
+            ) { [weak self, downloads] result in
+                guard let self = self, self.currentNamespace == namespace else {
+                    // Logged out in the meantime: nothing of that account may stay behind.
+                    try? FileManager.default.removeItem(at: target)
+                    downloads.finish(target, with: .failure(.cancelled))
+                    return
+                }
+                downloads.finish(target, with: result)
+                self.pruneCache()
             }
         }
     }
 
-    func prefetchInBackground(document: PaperlessDocument, state: AppState) {
-        if localFileURLIfCached(for: document) != nil { return }
-        inFlightLock.lock()
-        if inFlightPrefetches.contains(document.id) {
-            inFlightLock.unlock()
-            return
+    private static func write(_ file: DemoFile, to target: URL) -> Result<URL, PaperlessAPIError> {
+        do {
+            try FileManager.default.createDirectory(
+                at: target.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try file.data().write(to: target, options: .atomic)
+            return .success(target)
+        } catch {
+            return .failure(.network("Demo-PDF konnte nicht geschrieben werden: \(error.localizedDescription)"))
         }
-        inFlightPrefetches.insert(document.id)
-        inFlightLock.unlock()
+    }
 
-        ensureLocalFile(for: document, state: state) { [weak self] _ in
-            self?.inFlightLock.lock()
-            self?.inFlightPrefetches.remove(document.id)
-            self?.inFlightLock.unlock()
+    /// Fetches the document that stays selected, so it can be dragged into a browser right away.
+    func prefetchInBackground(document: PaperlessDocument, state: AppState) {
+        pendingPrefetch?.cancel()
+        let work = DispatchWorkItem { [weak self, weak state] in
+            guard let self = self, let state = state, self.localFileURLIfCached(for: document) == nil else { return }
+            self.ensureLocalFile(for: document, state: state) { _ in }
         }
+        pendingPrefetch = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.prefetchDelay, execute: work)
     }
 
     func makePasteboardWriter(for document: PaperlessDocument, state: AppState) -> NSPasteboardWriting {
-        self.appState = state
+        let source = self.source(for: document, state: state)
+        let target = cacheURL(for: document)
 
         // In Demo mode we can materialize the tiny vector PDF synchronously in a few milliseconds
         // so dragging works immediately everywhere including browser upload fields.
-        if state.isDemoMode, localFileURLIfCached(for: document) == nil {
-            let targetURL = cacheURL(for: document)
-            let data = DemoPDFGenerator.shared.pdfData(
-                for: document,
-                correspondentName: state.correspondentName(for: document.correspondent),
-                documentTypeName: state.documentTypeName(for: document.documentType),
-                tagNames: state.tagNames(for: document.tags ?? [])
-            )
-            try? FileManager.default.createDirectory(
-                at: targetURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try? data.write(to: targetURL, options: .atomic)
+        if case .demo(let file) = source, localFileURLIfCached(for: document) == nil {
+            _ = Self.write(file, to: target)
         }
 
         if let localURL = localFileURLIfCached(for: document) {
@@ -195,14 +234,16 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
 
         // Not yet cached locally: provide an NSFilePromiseProvider for Finder/Mail AND start caching
         // in the background so a subsequent drag to a browser upload field has a real local file.
-        prefetchInBackground(document: document, state: state)
+        ensureLocalFile(for: document, state: state) { _ in }
 
-        let uti = FilenameBuilder.utiString(for: document.mimeType)
-        let provider = NSFilePromiseProvider(fileType: uti, delegate: self)
+        let provider = NSFilePromiseProvider(
+            fileType: FilenameBuilder.utiString(for: document.mimeType),
+            delegate: self
+        )
         provider.userInfo = PromisePayload(
-            document: document,
             filename: FilenameBuilder.suggestedFilename(for: document),
-            isDemo: state.isDemoMode
+            cacheURL: target,
+            source: source
         )
         return provider
     }
@@ -225,68 +266,47 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         writePromiseTo url: URL,
         completionHandler: @escaping (Error?) -> Void
     ) {
-        guard let payload = filePromiseProvider.userInfo as? PromisePayload,
-              let state = appState else {
-            completionHandler(NSError(domain: "PaperlessMac", code: -1, userInfo: [NSLocalizedDescriptionKey: "Dokument nicht verfügbar."]))
+        guard let payload = filePromiseProvider.userInfo as? PromisePayload else {
+            completionHandler(Self.error("Dokument nicht verfügbar."))
             return
         }
 
-        if let cached = localFileURLIfCached(for: payload.document) {
-            do {
-                if FileManager.default.fileExists(atPath: url.path) {
-                    try FileManager.default.removeItem(at: url)
-                }
-                try FileManager.default.copyItem(at: cached, to: url)
-                completionHandler(nil)
-            } catch {
-                completionHandler(error)
+        // The queue belongs to file promises, so waiting here blocks nothing else.
+        if !Self.isUsableFile(payload.cacheURL) {
+            let finished = DispatchSemaphore(value: 0)
+            let failure = Atomic<String?>(nil)
+            load(payload.source, to: payload.cacheURL) { result in
+                if case .failure(let error) = result { failure.value = error.userMessage }
+                finished.signal()
             }
-            return
+            guard finished.wait(timeout: .now() + Self.promiseTimeout) == .success else {
+                completionHandler(Self.error("Das Dokument konnte nicht rechtzeitig vom Server geladen werden."))
+                return
+            }
+            if let message = failure.value {
+                completionHandler(Self.error(message))
+                return
+            }
         }
 
-        if payload.isDemo {
-            let data = DemoPDFGenerator.shared.pdfData(
-                for: payload.document,
-                correspondentName: state.correspondentName(for: payload.document.correspondent),
-                documentTypeName: state.documentTypeName(for: payload.document.documentType),
-                tagNames: state.tagNames(for: payload.document.tags ?? [])
-            )
-            do {
-                try data.write(to: url, options: .atomic)
-                completionHandler(nil)
-            } catch {
-                completionHandler(error)
+        do {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
             }
-            return
+            try FileManager.default.copyItem(at: payload.cacheURL, to: url)
+            completionHandler(nil)
+        } catch {
+            completionHandler(error)
         }
+    }
 
-        let semaphore = DispatchSemaphore(value: 0)
-        var capturedError: Error?
-        let cacheTarget = cacheURL(for: payload.document)
+    private static func error(_ message: String) -> NSError {
+        NSError(domain: "PaperlessMac", code: -1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
 
-        _ = state.apiClient.downloadDocument(documentId: payload.document.id, original: false, destinationURL: cacheTarget) { result in
-            switch result {
-            case .success(let savedURL):
-                do {
-                    if FileManager.default.fileExists(atPath: url.path) {
-                        try FileManager.default.removeItem(at: url)
-                    }
-                    try FileManager.default.copyItem(at: savedURL, to: url)
-                } catch {
-                    capturedError = error
-                }
-            case .failure(let apiError):
-                capturedError = NSError(
-                    domain: "PaperlessMac",
-                    code: -2,
-                    userInfo: [NSLocalizedDescriptionKey: apiError.userMessage]
-                )
-            }
-            semaphore.signal()
-        }
-
-        _ = semaphore.wait(timeout: .now() + 90)
-        completionHandler(capturedError)
+    private static func isUsableFile(_ url: URL) -> Bool {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return ((attributes?[.size] as? NSNumber)?.intValue ?? 0) > 0
     }
 
     /// Bytes on disk; call off the main thread.
@@ -299,32 +319,34 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
     }
 
-    private func pruneCacheIfNeeded(maxBytes: Int64) {
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: cacheRoot,
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
-
-        var entries: [(url: URL, size: Int64, date: Date)] = []
-        var totalSize: Int64 = 0
-
-        for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
-                  values.isRegularFile == true else { continue }
-            let size = Int64(values.fileSize ?? 0)
-            let date = values.contentModificationDate ?? .distantPast
-            entries.append((fileURL, size, date))
-            totalSize += size
+    /// Reading the whole folder takes a while, so it never happens on the main thread.
+    private func pruneCache() {
+        let root = cacheRoot
+        maintenanceQueue.async {
+            CacheLimit.enforce(in: root, limit: Self.maxCacheBytes, target: Self.maxCacheBytes / 2)
         }
+    }
+}
 
-        guard totalSize > maxBytes else { return }
-        entries.sort { $0.date < $1.date }
-        for entry in entries {
-            try? fm.removeItem(at: entry.url)
-            totalSize -= entry.size
-            if totalSize <= maxBytes / 2 { break }
+/// A value that one thread writes and another reads.
+private final class Atomic<Value> {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) {
+        stored = value
+    }
+
+    var value: Value {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        set {
+            lock.lock()
+            stored = newValue
+            lock.unlock()
         }
     }
 }

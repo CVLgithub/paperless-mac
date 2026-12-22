@@ -8,7 +8,8 @@ import PaperlessCore
 final class DocumentDetailViewController: NSViewController,
     NSTextFieldDelegate,
     NSSearchFieldDelegate,
-    NSTextViewDelegate {
+    NSTextViewDelegate,
+    NSMenuDelegate {
 
     private enum InspectorTab: Int, CaseIterable {
         case details = 0
@@ -28,40 +29,76 @@ final class DocumentDetailViewController: NSViewController,
         }
     }
 
-    private struct DocumentFormDraft: Equatable {
-        var title: String
-        var createdDate: String
-        var correspondent: Int?
-        var documentType: Int?
-        var storagePath: Int?
-        var archiveSerialNumberText: String
-        var tags: [Int]
-        var customFields: [CustomFieldInstance]
-        var content: String
+    /// Parts of the inspector outside the details tab. They are filled only while their tab is shown.
+    private enum InspectorSection: CaseIterable {
+        case notes, versions, content, metadata, shareLinks, history
 
-        static func from(_ doc: PaperlessDocument) -> DocumentFormDraft {
-            let dateOnly: String
-            if let raw = doc.effectiveCreatedDateString, raw.count >= 10 {
-                dateOnly = String(raw.prefix(10))
-            } else {
-                dateOnly = doc.effectiveCreatedDateString ?? ""
+        var tab: InspectorTab {
+            switch self {
+            case .notes: return .notes
+            case .versions: return .versions
+            case .content: return .content
+            case .metadata, .shareLinks, .history: return .info
             }
-            let normalizedFields = (doc.customFields ?? []).map {
-                CustomFieldInstance(field: $0.field, value: $0.value)
-            }
-            return DocumentFormDraft(
-                title: doc.title ?? "",
-                createdDate: dateOnly,
-                correspondent: doc.correspondent,
-                documentType: doc.documentType,
-                storagePath: doc.storagePath,
-                archiveSerialNumberText: doc.archiveSerialNumber.map { String($0) } ?? "",
-                tags: Array(Set(doc.tags ?? [])).sorted(),
-                customFields: normalizedFields,
-                content: doc.content ?? ""
-            )
         }
     }
+
+    private struct Lookups: Equatable {
+        let tags: [Tag]
+        let correspondents: [Correspondent]
+        let documentTypes: [DocumentType]
+        let storagePaths: [StoragePath]
+        let customFields: [CustomField]
+    }
+
+    private struct TagChip: Equatable {
+        let id: Int
+        let name: String
+        let color: String?
+    }
+
+    /// What a click on a suggestion changes.
+    private enum Suggestion: Equatable {
+        case correspondent(Int, name: String)
+        case documentType(Int, name: String)
+        case storagePath(Int, name: String)
+        case tag(Int, name: String)
+        case date(String)
+
+        var label: String {
+            switch self {
+            case .correspondent(_, let name): return "Korrespondent: \(name)"
+            case .documentType(_, let name): return "Typ: \(name)"
+            case .storagePath(_, let name): return "Pfad: \(name)"
+            case .tag(_, let name): return "+ Tag: \(name)"
+            case .date(let date): return "Datum: \(DateFormatting.formatMediumGermanDate(date))"
+            }
+        }
+    }
+
+    /// Contents of the downloaded file, read off the main thread.
+    private enum ViewerContent {
+        case pdf(PDFDocument)
+        case image(PDFDocument)
+        case text(String)
+        case unsupported
+
+        init(contentsOf url: URL) {
+            if let pdf = PDFDocument(url: url) {
+                self = .pdf(pdf)
+            } else if let image = NSImage(contentsOf: url), let page = PDFPage(image: image) {
+                let document = PDFDocument()
+                document.insert(page, at: 0)
+                self = .image(document)
+            } else if let text = try? String(contentsOf: url, encoding: .utf8) {
+                self = .text(text)
+            } else {
+                self = .unsupported
+            }
+        }
+    }
+
+    private static let viewerQueue = DispatchQueue(label: "de.cvl.paperless-mac.viewer", qos: .userInitiated)
 
     private let detailInspectorWidth: CGFloat = 340
 
@@ -90,8 +127,8 @@ final class DocumentDetailViewController: NSViewController,
     private var isLoadingInfo: Bool = false
 
     // Form draft & dirty tracking
-    private var originalDraft: DocumentFormDraft?
-    private var draft: DocumentFormDraft?
+    private var originalDraft: DocumentDraft?
+    private var draft: DocumentDraft?
     private var isSavingDocument: Bool = false
     /// List entries carry truncated OCR text. It must never be editable or saved.
     private var isContentComplete = false {
@@ -99,6 +136,22 @@ final class DocumentDetailViewController: NSViewController,
     }
     private var isPopulatingForm: Bool = false
     private var activeTab: InspectorTab = .details
+    private var builtTabs: Set<InspectorTab> = [.details]
+    private var staleSections = Set(InspectorSection.allCases)
+    /// History and share links are fetched when their tab is opened.
+    private var isInfoLoaded = false
+    /// Counts the files shown, so a late one never replaces a newer one.
+    private var viewerGeneration = 0
+
+    // What the inspector shows. It is rebuilt only where this differs from the draft.
+    private var shownLookups: Lookups?
+    private var lookupEntries: (correspondents: [PopUpMenuFiller.Entry], documentTypes: [PopUpMenuFiller.Entry], storagePaths: [PopUpMenuFiller.Entry]) = ([], [], [])
+    private var shownTagChips: [TagChip]?
+    private var shownSuggestions: [Suggestion]?
+    private var shownCustomFields: (values: [CustomFieldInstance], definitions: [CustomField])?
+    private var customFieldInputs: [Int: CustomFieldTextField] = [:]
+    private var shownInspectorOpen: Bool?
+    private var tabTitles: [InspectorTab: String] = [:]
 
     // OCR search state
     private var ocrMatchRanges: [NSRange] = []
@@ -202,6 +255,10 @@ final class DocumentDetailViewController: NSViewController,
     private let customFieldsStack = NSStackView()
     private let addCustomFieldPopup = NSPopUpButton()
     private let studiumSlotStack = NSStackView()
+    private var studiumView: NSView?
+    private lazy var correspondentMenu = PopUpMenuFiller(correspondentPopup, placeholder: "Keiner")
+    private lazy var documentTypeMenu = PopUpMenuFiller(documentTypePopup, placeholder: "Keiner")
+    private lazy var storagePathMenu = PopUpMenuFiller(storagePathPopup, placeholder: "Keiner")
 
     // Notes tab
     private let notesScroll = NSScrollView()
@@ -242,8 +299,6 @@ final class DocumentDetailViewController: NSViewController,
     private let saveButton = PillTextButton(title: "Speichern", primary: true)
     private let saveNextButton = PillTextButton(title: "Speichern & Weiter", primary: false)
     private let trashButton = PillIconButton(icon: .trash, title: nil)
-
-    private var inspectorDividers: [NSView] = []
 
     // MARK: - Init
 
@@ -316,11 +371,6 @@ final class DocumentDetailViewController: NSViewController,
         NotificationCenter.default.removeObserver(self)
     }
 
-    override func viewDidLayout() {
-        super.viewDidLayout()
-        applyColors()
-    }
-
     // MARK: - Public API
 
     func updateGlass(_ enabled: Bool) {
@@ -357,6 +407,7 @@ final class DocumentDetailViewController: NSViewController,
             originalDraft = nil
             draft = nil
             lockedPDFDocument = nil
+            viewerGeneration += 1
             pdfView.document = nil
             passwordOverlayCard.isHidden = true
             return
@@ -364,25 +415,22 @@ final class DocumentDetailViewController: NSViewController,
 
         if currentDocument?.id != doc.id {
             loadDocument(doc)
-        } else {
-            // Same document still open: avoid clobbering user's unsaved form edits.
-            if !hasUnsavedChanges && doc != currentDocument {
-                let versionsChanged = (doc.versions ?? []).map { $0.id } != (currentDocument?.versions ?? []).map { $0.id }
-                currentDocument = doc
-                let fresh = DocumentFormDraft.from(doc)
-                originalDraft = fresh
-                draft = fresh
-                populateFormControlsFromDraft()
-                rebuildStudiumSlot(for: doc)
-                if versionsChanged, let versions = doc.versions, !versions.isEmpty {
-                    documentVersions = DocumentVersionsView.sortNewestFirst(versions)
-                    selectVersion(documentVersions[0].id)
-                    updateTabBadges()
-                }
-            }
-            updateFooterButtons()
-            refreshPopupsForTaxonomyChanges()
+            return
         }
+        // Same document still open: avoid clobbering user's unsaved form edits.
+        if !hasUnsavedChanges && doc != currentDocument {
+            let versionsChanged = (doc.versions ?? []).map { $0.id } != (currentDocument?.versions ?? []).map { $0.id }
+            currentDocument = doc
+            let fresh = DocumentDraft.from(doc)
+            originalDraft = fresh
+            draft = fresh
+            showStudiumSection(for: doc)
+            if versionsChanged, let versions = doc.versions, !versions.isEmpty {
+                documentVersions = DocumentVersionsView.sortNewestFirst(versions)
+                selectVersion(documentVersions[0].id)
+            }
+        }
+        showDraft()
     }
 
     func printCurrentDocument() {
@@ -710,10 +758,6 @@ final class DocumentDetailViewController: NSViewController,
         inspectorPanel.addSubview(tabContentArea)
 
         setupDetailsTab(in: tabContentArea)
-        setupNotesTab(in: tabContentArea)
-        setupVersionsTab(in: tabContentArea)
-        setupOCRTab(in: tabContentArea)
-        setupInfoTab(in: tabContentArea)
 
         NSLayoutConstraint.activate([
             tabContentArea.topAnchor.constraint(equalTo: tabBarDivider.bottomAnchor),
@@ -914,6 +958,9 @@ final class DocumentDetailViewController: NSViewController,
         createdDateField.delegate = self
         detailsStack.addArrangedSubview(makeFieldGroup(label: "Erstellungsdatum", control: createdDateField))
 
+        for menu in [correspondentMenu, documentTypeMenu, storagePathMenu] {
+            menu.onMissedUpdate = { [weak self] in self?.showDraft() }
+        }
         correspondentPopup.target = self
         correspondentPopup.action = #selector(correspondentChanged)
         detailsStack.addArrangedSubview(makeFieldGroup(label: "Korrespondent", control: correspondentPopup))
@@ -955,6 +1002,7 @@ final class DocumentDetailViewController: NSViewController,
         tagsContainer.widthAnchor.constraint(equalTo: detailsStack.widthAnchor, constant: -28).isActive = true
 
         addTagPopup.pullsDown = false
+        addTagPopup.menu?.delegate = self
         addTagPopup.target = self
         addTagPopup.action = #selector(addTagPopupSelected)
         addTagPopup.translatesAutoresizingMaskIntoConstraints = false
@@ -975,6 +1023,7 @@ final class DocumentDetailViewController: NSViewController,
         customFieldsStack.widthAnchor.constraint(equalTo: detailsStack.widthAnchor, constant: -28).isActive = true
 
         addCustomFieldPopup.pullsDown = false
+        addCustomFieldPopup.menu?.delegate = self
         addCustomFieldPopup.target = self
         addCustomFieldPopup.action = #selector(addCustomFieldPopupSelected)
         addCustomFieldPopup.translatesAutoresizingMaskIntoConstraints = false
@@ -1060,12 +1109,9 @@ final class DocumentDetailViewController: NSViewController,
             let nextId = preferredId ?? self.documentVersions.first?.id
             self.selectedVersionId = nextId
             self.updateVersionBanner()
+            self.updateTabBadges()
             if let doc = self.currentDocument {
-                self.versionsView.configure(
-                    document: doc,
-                    versions: self.documentVersions,
-                    selectedVersionId: self.selectedVersionId
-                )
+                self.update(.versions)
                 self.loadViewerFile(for: doc)
                 self.loadMetadata(for: doc)
             }
@@ -1309,22 +1355,28 @@ final class DocumentDetailViewController: NSViewController,
     }
 
     private func makeInspectorDivider() -> NSView {
-        let line = NSView()
-        line.wantsLayer = true
+        let line = InspectorDividerView()
         line.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             line.heightAnchor.constraint(equalToConstant: 1),
             line.widthAnchor.constraint(equalToConstant: detailInspectorWidth - 28)
         ])
-        inspectorDividers.append(line)
         return line
     }
 
     private func updateInspectorVisibility() {
         let open = state.isInspectorOpen
+        guard open != shownInspectorOpen else { return }
+        let isFirst = shownInspectorOpen == nil
+        shownInspectorOpen = open
         inspectorPanel.isHidden = !open
-        stageTrailingToInspectorConstraint?.isActive = open
-        stageTrailingToEdgeConstraint?.isActive = !open
+        // One of the two is off at any time, otherwise they contradict each other for a moment.
+        (open ? stageTrailingToEdgeConstraint : stageTrailingToInspectorConstraint)?.isActive = false
+        (open ? stageTrailingToInspectorConstraint : stageTrailingToEdgeConstraint)?.isActive = true
+        if open && !isFirst {
+            Motion.fadeIn(inspectorPanel)
+            Motion.slide(inspectorPanel, fromX: 24)
+        }
     }
 
     // MARK: - Document Loading
@@ -1337,6 +1389,8 @@ final class DocumentDetailViewController: NSViewController,
         showOriginal = false
         suggestions = nil
         notes = document.notes ?? []
+        isLoadingNotes = document.notes == nil
+        isInfoLoaded = false
         metadata = nil
         historyEntries = []
         shareLinks = []
@@ -1360,7 +1414,7 @@ final class DocumentDetailViewController: NSViewController,
         }
         selectedVersionId = documentVersions.first?.id
 
-        let initialDraft = DocumentFormDraft.from(document)
+        let initialDraft = DocumentDraft.from(document)
         originalDraft = initialDraft
         draft = initialDraft
 
@@ -1370,18 +1424,14 @@ final class DocumentDetailViewController: NSViewController,
 
         updateVersionBanner()
         updateDragChip(for: document, isReady: false)
-        populateFormControlsFromDraft()
-        rebuildSuggestionsUI()
-        rebuildNotesListUI()
-        versionsView.configure(document: document, versions: documentVersions, selectedVersionId: selectedVersionId)
-        rebuildMetadataUI()
-        rebuildShareLinksUI()
-        rebuildHistoryUI()
-        rebuildStudiumSlot(for: document)
-        updateFooterButtons()
+        InspectorSection.allCases.forEach(update)
+        showStudiumSection(for: document)
+        showDraft()
+        updateTabBadges()
 
         loadViewerFile(for: document)
         fetchRemoteDocumentDetails(for: document)
+        if activeTab == .info { loadInfoIfNeeded() }
     }
 
     private func effectiveVersionParamForAPI() -> Int? {
@@ -1406,60 +1456,64 @@ final class DocumentDetailViewController: NSViewController,
         loadingLabel.stringValue = "Dokument wird geladen …"
         updateDragChip(for: document, isReady: false)
 
-        let versionParam = effectiveVersionParamForAPI()
-        let requestOriginal = showOriginal
-        let requestedDocID = document.id
-
+        viewerGeneration += 1
+        let generation = viewerGeneration
         DragFileManager.shared.ensureLocalFile(
             for: document,
             state: state,
-            original: requestOriginal,
-            versionId: versionParam
+            original: showOriginal,
+            versionId: effectiveVersionParamForAPI()
         ) { [weak self] result in
-            guard let self = self,
-                  self.currentDocument?.id == requestedDocID,
-                  self.showOriginal == requestOriginal,
-                  self.effectiveVersionParamForAPI() == versionParam else { return }
-
+            guard let self = self, self.viewerGeneration == generation else { return }
             switch result {
             case .success(let fileURL):
                 self.loadedLocalFileURL = fileURL
                 self.updateDragChip(for: document, isReady: true)
-
-                if let pdfDoc = PDFDocument(url: fileURL) {
-                    self.loadingLabel.isHidden = true
-                    if pdfDoc.isLocked {
-                        self.presentPasswordOverlay(for: pdfDoc)
-                    } else {
-                        self.displayUnlockedPDF(pdfDoc)
+                // Large files take a while to open.
+                Self.viewerQueue.async { [weak self] in
+                    let content = ViewerContent(contentsOf: fileURL)
+                    DispatchQueue.main.async {
+                        guard let self = self, self.viewerGeneration == generation else { return }
+                        self.show(content)
                     }
-                } else if let image = NSImage(contentsOf: fileURL), let page = PDFPage(image: image) {
-                    self.loadingLabel.isHidden = true
-                    let imageDocument = PDFDocument()
-                    imageDocument.insert(page, at: 0)
-                    self.displayUnlockedPDF(imageDocument)
-                    self.editPagesBtn.isEnabled = false
-                } else if let text = try? String(contentsOf: fileURL, encoding: .utf8) {
-                    self.loadingLabel.isHidden = true
-                    self.pdfView.isHidden = true
-                    self.fallbackTextView.isHidden = false
-                    self.fallbackTextContent.string = text
-                    self.thumbnailStripWidthConstraint?.constant = 0
-                    self.thumbnailStrip.isHidden = true
-                    self.updatePillForNonPDF()
-                } else {
-                    self.loadingLabel.stringValue = "Vorschau für dieses Dateiformat nicht verfügbar. Datei kann exportiert oder herausgezogen werden."
-                    self.thumbnailStripWidthConstraint?.constant = 0
-                    self.thumbnailStrip.isHidden = true
-                    self.updatePillForNonPDF()
                 }
-
             case .failure(let error):
                 self.loadingLabel.stringValue = error.userMessage
-                self.thumbnailStripWidthConstraint?.constant = 0
-                self.thumbnailStrip.isHidden = true
+                self.hideThumbnailStrip()
             }
         }
+    }
+
+    private func show(_ content: ViewerContent) {
+        switch content {
+        case .pdf(let document):
+            loadingLabel.isHidden = true
+            if document.isLocked {
+                presentPasswordOverlay(for: document)
+            } else {
+                displayUnlockedPDF(document)
+            }
+        case .image(let document):
+            loadingLabel.isHidden = true
+            displayUnlockedPDF(document)
+            editPagesBtn.isEnabled = false
+        case .text(let text):
+            loadingLabel.isHidden = true
+            pdfView.isHidden = true
+            fallbackTextView.isHidden = false
+            fallbackTextContent.string = text
+            hideThumbnailStrip()
+            updatePillForNonPDF()
+        case .unsupported:
+            loadingLabel.stringValue = "Vorschau für dieses Dateiformat nicht verfügbar. Datei kann exportiert oder herausgezogen werden."
+            hideThumbnailStrip()
+            updatePillForNonPDF()
+        }
+    }
+
+    private func hideThumbnailStrip() {
+        thumbnailStripWidthConstraint?.constant = 0
+        thumbnailStrip.isHidden = true
     }
 
     private func presentPasswordOverlay(for pdfDoc: PDFDocument) {
@@ -1468,14 +1522,12 @@ final class DocumentDetailViewController: NSViewController,
         pdfView.isHidden = true
         fallbackTextView.isHidden = true
         viewerPill.isHidden = true
-        thumbnailStripWidthConstraint?.constant = 0
-        thumbnailStrip.isHidden = true
+        hideThumbnailStrip()
 
         passwordField.stringValue = ""
         passwordErrorLabel.stringValue = ""
         passwordErrorLabel.isHidden = true
         passwordOverlayCard.isHidden = false
-        applyColors()
         view.window?.makeFirstResponder(passwordField)
     }
 
@@ -1519,79 +1571,71 @@ final class DocumentDetailViewController: NSViewController,
             guard let self = self, self.currentDocument?.id == docID else { return }
             if case .success(let fullDoc) = result {
                 self.currentDocument = fullDoc
-                if !self.hasUnsavedChanges {
-                    let fresh = DocumentFormDraft.from(fullDoc)
-                    self.originalDraft = fresh
-                    self.draft = fresh
-                    self.populateFormControlsFromDraft()
-                } else {
-                    // Keep the user's edits, but swap the truncated text for the complete one.
-                    let fullContent = fullDoc.content ?? ""
-                    self.originalDraft?.content = fullContent
-                    self.draft?.content = fullContent
-                    self.ocrTextView.string = fullContent
-                }
+                // Fields edited in the meantime stay as they are, the others follow the server.
+                self.adoptServerDraft(DocumentDraft.from(fullDoc), sent: self.originalDraft)
                 self.isContentComplete = true
-                if let versions = fullDoc.versions, !versions.isEmpty {
-                    self.documentVersions = DocumentVersionsView.sortNewestFirst(versions)
-                    if self.selectedVersionId == nil {
-                        self.selectedVersionId = self.documentVersions.first?.id
-                    }
-                    self.updateVersionBanner()
-                    self.versionsView.configure(
-                        document: fullDoc,
-                        versions: self.documentVersions,
-                        selectedVersionId: self.selectedVersionId
-                    )
-                }
+                self.update(.metadata)
                 self.state.adoptFullDocument(fullDoc)
+            }
+            let fullDoc = try? result.get()
+            if let known = fullDoc?.notes {
+                self.showNotes(known)
+            } else {
+                self.fetchNotes(docID: docID)
+            }
+            if let versions = fullDoc?.versions, !versions.isEmpty {
+                self.adoptVersions(versions)
+            } else {
+                self.fetchVersions(docID: docID)
             }
         }
 
-        // Suggestions
         state.fetchDocumentSuggestions(id: docID) { [weak self] result in
             guard let self = self, self.currentDocument?.id == docID else { return }
             if case .success(let sug) = result {
                 self.suggestions = sug
-                self.rebuildSuggestionsUI()
+                self.showSuggestions()
             }
         }
 
-        // Notes
-        isLoadingNotes = true
+        loadMetadata(for: document)
+    }
+
+    private func fetchNotes(docID: Int) {
         state.fetchDocumentNotes(id: docID) { [weak self] result in
             guard let self = self, self.currentDocument?.id == docID else { return }
-            self.isLoadingNotes = false
-            if case .success(let fetchedNotes) = result {
-                self.notes = fetchedNotes
-                self.rebuildNotesListUI()
-                self.updateTabBadges()
-            }
+            self.showNotes((try? result.get()) ?? self.notes)
         }
+    }
 
-        // Versions
+    private func showNotes(_ newNotes: [DocumentNote]) {
+        let isChanged = notes != newNotes || isLoadingNotes
+        isLoadingNotes = false
+        notes = newNotes
+        guard isChanged else { return }
+        update(.notes)
+        updateTabBadges()
+    }
+
+    private func fetchVersions(docID: Int) {
         state.fetchDocumentVersions(id: docID) { [weak self] result in
             guard let self = self, self.currentDocument?.id == docID else { return }
-            if case .success(let fetchedVersions) = result, !fetchedVersions.isEmpty {
-                self.documentVersions = DocumentVersionsView.sortNewestFirst(fetchedVersions)
-                if let sel = self.selectedVersionId, !self.documentVersions.contains(where: { $0.id == sel }) {
-                    self.selectedVersionId = self.documentVersions.first?.id
-                } else if self.selectedVersionId == nil {
-                    self.selectedVersionId = self.documentVersions.first?.id
-                }
-                self.updateVersionBanner()
-                self.versionsView.configure(
-                    document: self.currentDocument ?? document,
-                    versions: self.documentVersions,
-                    selectedVersionId: self.selectedVersionId
-                )
-                self.updateTabBadges()
+            if case .success(let versions) = result, !versions.isEmpty {
+                self.adoptVersions(versions)
             }
         }
+    }
 
-        // Metadata, History & Share Links
-        loadMetadata(for: document)
-        loadHistoryAndShareLinks(for: document)
+    private func adoptVersions(_ versions: [DocumentVersionInfo]) {
+        let showsLatest = selectedVersionId == latestVersionId
+        documentVersions = DocumentVersionsView.sortNewestFirst(versions)
+        // The viewer loads the latest version without naming it, so the selection follows a new one.
+        if showsLatest || !documentVersions.contains(where: { $0.id == selectedVersionId }) {
+            selectedVersionId = latestVersionId
+        }
+        updateVersionBanner()
+        update(.versions)
+        updateTabBadges()
     }
 
     private func loadMetadata(for document: PaperlessDocument) {
@@ -1602,30 +1646,75 @@ final class DocumentDetailViewController: NSViewController,
             if case .success(let meta) = result {
                 self.metadata = meta
                 self.updateVariantToggleAvailability(with: meta)
-                self.rebuildMetadataUI()
+                self.update(.metadata)
             }
         }
     }
 
-    private func loadHistoryAndShareLinks(for document: PaperlessDocument) {
-        let docID = document.id
+    private func loadInfoIfNeeded() {
+        guard let docID = currentDocument?.id, !isInfoLoaded else { return }
+        isInfoLoaded = true
         isLoadingInfo = true
+        update(.history)
         state.fetchDocumentHistory(id: docID) { [weak self] result in
             guard let self = self, self.currentDocument?.id == docID else { return }
             self.isLoadingInfo = false
-            if case .success(let entries) = result {
-                self.historyEntries = entries
-                self.rebuildHistoryUI()
-            }
+            if case .success(let entries) = result { self.historyEntries = entries }
+            self.update(.history)
         }
 
         state.fetchDocumentShareLinks(documentId: docID) { [weak self] result in
             guard let self = self, self.currentDocument?.id == docID else { return }
             if case .success(let links) = result {
                 self.shareLinks = links
-                self.rebuildShareLinksUI()
+                self.update(.shareLinks)
             }
         }
+    }
+
+    /// The document was changed on the server, so its history has a new entry.
+    private func reloadInfo() {
+        isInfoLoaded = false
+        if activeTab == .info { loadInfoIfNeeded() }
+    }
+
+    // MARK: - Inspector Sections
+
+    /// Brings a section up to date, right away if it can be seen, otherwise when its tab is opened.
+    private func update(_ section: InspectorSection) {
+        guard section.tab == activeTab, builtTabs.contains(activeTab) else {
+            staleSections.insert(section)
+            return
+        }
+        staleSections.remove(section)
+        switch section {
+        case .notes:
+            rebuildNotesListUI()
+        case .versions:
+            guard let doc = currentDocument else { return }
+            versionsView.configure(document: doc, versions: documentVersions, selectedVersionId: selectedVersionId)
+        case .content:
+            let content = draft?.content ?? ""
+            if ocrTextView.string != content { ocrTextView.string = content }
+        case .metadata:
+            rebuildMetadataUI()
+        case .shareLinks:
+            rebuildShareLinksUI()
+        case .history:
+            rebuildHistoryUI()
+        }
+    }
+
+    private func buildTabIfNeeded(_ tab: InspectorTab) {
+        guard builtTabs.insert(tab).inserted else { return }
+        switch tab {
+        case .details: break
+        case .notes: setupNotesTab(in: tabContentArea)
+        case .versions: setupVersionsTab(in: tabContentArea)
+        case .content: setupOCRTab(in: tabContentArea)
+        case .info: setupInfoTab(in: tabContentArea)
+        }
+        applyColors()
     }
 
     // MARK: - Version Banner & Variant Toggle
@@ -1634,7 +1723,8 @@ final class DocumentDetailViewController: NSViewController,
         guard let doc = currentDocument else { return }
         selectedVersionId = versionId
         updateVersionBanner()
-        versionsView.configure(document: doc, versions: documentVersions, selectedVersionId: selectedVersionId)
+        update(.versions)
+        updateTabBadges()
         loadViewerFile(for: doc)
         loadMetadata(for: doc)
     }
@@ -1663,7 +1753,6 @@ final class DocumentDetailViewController: NSViewController,
 
         versionBanner.isHidden = !isOlderVersion
         versionBannerHeightConstraint?.constant = isOlderVersion ? 40 : 0
-        applyColors()
     }
 
     private func updateVariantToggleAvailability(with meta: DocumentMetadata) {
@@ -1690,153 +1779,112 @@ final class DocumentDetailViewController: NSViewController,
         revealQuickBtn.isEnabled = isReady
     }
 
-    private func populateFormControlsFromDraft() {
+    /// Shows the draft. Controls that show the right thing already are left alone, so typing,
+    /// focus and open menus survive updates from the background.
+    private func showDraft() {
         guard let draft = draft else { return }
         isPopulatingForm = true
         defer { isPopulatingForm = false }
 
-        titleField.stringValue = draft.title
-        createdDateField.stringValue = draft.createdDate
-        asnField.stringValue = draft.archiveSerialNumberText
+        titleField.setText(draft.title)
+        createdDateField.setText(draft.createdDate)
+        asnField.setText(draft.archiveSerialNumberText)
 
-        populateTaxonomyPopup(
-            correspondentPopup,
-            items: state.correspondents.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.map { ($0.id, $0.name) },
-            selectedID: draft.correspondent
-        )
-        populateTaxonomyPopup(
-            documentTypePopup,
-            items: state.documentTypes.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.map { ($0.id, $0.name) },
-            selectedID: draft.documentType
-        )
-        populateTaxonomyPopup(
-            storagePathPopup,
-            items: state.storagePaths.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.map { ($0.id, $0.name) },
-            selectedID: draft.storagePath
-        )
+        updateLookups()
+        correspondentMenu.show(lookupEntries.correspondents, selectedID: draft.correspondent)
+        documentTypeMenu.show(lookupEntries.documentTypes, selectedID: draft.documentType)
+        storagePathMenu.show(lookupEntries.storagePaths, selectedID: draft.storagePath)
 
-        rebuildTagsUI()
-        rebuildCustomFieldsUI()
-
-        if ocrTextView.string != draft.content {
-            ocrTextView.string = draft.content
-        }
+        showTags()
+        showCustomFields()
+        showSuggestions()
+        update(.content)
         updateFooterButtons()
-        updateTabBadges()
     }
 
-    private func refreshPopupsForTaxonomyChanges() {
-        guard let draft = draft else { return }
-        isPopulatingForm = true
-        defer { isPopulatingForm = false }
-        populateTaxonomyPopup(
-            correspondentPopup,
-            items: state.correspondents.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.map { ($0.id, $0.name) },
-            selectedID: draft.correspondent
+    private func updateLookups() {
+        let lookups = Lookups(
+            tags: state.tags,
+            correspondents: state.correspondents,
+            documentTypes: state.documentTypes,
+            storagePaths: state.storagePaths,
+            customFields: state.customFields
         )
-        populateTaxonomyPopup(
-            documentTypePopup,
-            items: state.documentTypes.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.map { ($0.id, $0.name) },
-            selectedID: draft.documentType
-        )
-        populateTaxonomyPopup(
-            storagePathPopup,
-            items: state.storagePaths.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }.map { ($0.id, $0.name) },
-            selectedID: draft.storagePath
-        )
-        rebuildAddTagPopup()
-        rebuildAddCustomFieldPopup()
-    }
+        guard lookups != shownLookups else { return }
+        shownLookups = lookups
 
-    private func populateTaxonomyPopup(_ popup: NSPopUpButton, items: [(Int, String)], selectedID: Int?) {
-        popup.removeAllItems()
-        let noneItem = NSMenuItem(title: "Keiner", action: nil, keyEquivalent: "")
-        noneItem.tag = -1
-        popup.menu?.addItem(noneItem)
-
-        var selectedIdx = 0
-        for (offset, entry) in items.enumerated() {
-            let item = NSMenuItem(title: entry.1, action: nil, keyEquivalent: "")
-            item.tag = entry.0
-            popup.menu?.addItem(item)
-            if entry.0 == selectedID {
-                selectedIdx = offset + 1
-            }
+        func entries(_ items: [(id: Int, name: String)]) -> [PopUpMenuFiller.Entry] {
+            items
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                .map { PopUpMenuFiller.Entry(id: $0.id, title: $0.name) }
         }
-        popup.selectItem(at: selectedIdx)
+        lookupEntries = (
+            entries(lookups.correspondents.map { ($0.id, $0.name) }),
+            entries(lookups.documentTypes.map { ($0.id, $0.name) }),
+            entries(lookups.storagePaths.map { ($0.id, $0.name) })
+        )
+    }
+
+    /// Takes over what the server has, except where the user has typed since `sent`.
+    private func adoptServerDraft(_ server: DocumentDraft, sent: DocumentDraft?) {
+        if let current = draft, let sent = sent {
+            draft = DocumentDraft.merged(sent: sent, current: current, server: server)
+        } else {
+            draft = server
+        }
+        originalDraft = server
+        showDraft()
+    }
+
+    // MARK: - NSMenuDelegate
+
+    /// The lists of what can be added are long and differ per document, so they are built on opening.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let entries: [PopUpMenuFiller.Entry]
+        if menu === addTagPopup.menu {
+            entries = availableTags.map { PopUpMenuFiller.Entry(id: $0.id, title: $0.name) }
+        } else if menu === addCustomFieldPopup.menu {
+            entries = availableCustomFields.map {
+                PopUpMenuFiller.Entry(id: $0.id, title: "\($0.name) (\($0.dataType.displayName))")
+            }
+        } else {
+            return
+        }
+        while menu.numberOfItems > 1 { menu.removeItem(at: menu.numberOfItems - 1) }
+        for entry in entries.sorted(by: { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }) {
+            menu.addItem(PopUpMenuFiller.item(title: entry.title, tag: entry.id))
+        }
+    }
+
+    private var availableTags: [Tag] {
+        let used = Set(draft?.tags ?? [])
+        return state.tags.filter { !used.contains($0.id) }
+    }
+
+    private var availableCustomFields: [CustomField] {
+        let used = Set((draft?.customFields ?? []).map { $0.field })
+        return state.customFields.filter { !used.contains($0.id) }
+    }
+
+    private func showPlaceholder(_ title: String, in popup: NSPopUpButton, isEnabled: Bool) {
+        if popup.numberOfItems == 0 {
+            popup.menu?.addItem(PopUpMenuFiller.item(title: title, tag: -1))
+        } else if popup.item(at: 0)?.title != title {
+            popup.item(at: 0)?.title = title
+        }
+        if popup.indexOfSelectedItem != 0 { popup.selectItem(at: 0) }
+        if popup.isEnabled != isEnabled { popup.isEnabled = isEnabled }
     }
 
     // MARK: - Suggestions UI
 
-    private func rebuildSuggestionsUI() {
+    private func showSuggestions() {
+        let items = currentSuggestions()
+        guard items != shownSuggestions else { return }
+        shownSuggestions = items
         clearStack(suggestionsStack)
 
-        guard let sug = suggestions, let draft = draft else {
-            suggestionsContainer.isHidden = true
-            return
-        }
-
-        var chipItems: [(label: String, action: () -> Void)] = []
-
-        for corrID in sug.correspondents ?? [] where draft.correspondent != corrID {
-            if let corr = state.correspondent(for: corrID) {
-                chipItems.append(("Korrespondent: \(corr.name)", { [weak self] in
-                    self?.draft?.correspondent = corrID
-                    self?.populateFormControlsFromDraft()
-                    self?.rebuildSuggestionsUI()
-                }))
-            }
-        }
-
-        for dtID in sug.documentTypes ?? [] where draft.documentType != dtID {
-            if let dt = state.documentType(for: dtID) {
-                chipItems.append(("Typ: \(dt.name)", { [weak self] in
-                    self?.draft?.documentType = dtID
-                    self?.populateFormControlsFromDraft()
-                    self?.rebuildSuggestionsUI()
-                }))
-            }
-        }
-
-        for spID in sug.storagePaths ?? [] where draft.storagePath != spID {
-            if let sp = state.storagePath(for: spID) {
-                chipItems.append(("Pfad: \(sp.name)", { [weak self] in
-                    self?.draft?.storagePath = spID
-                    self?.populateFormControlsFromDraft()
-                    self?.rebuildSuggestionsUI()
-                }))
-            }
-        }
-
-        for tagID in sug.tags ?? [] where !draft.tags.contains(tagID) {
-            if let tag = state.tag(for: tagID) {
-                chipItems.append(("+ Tag: \(tag.name)", { [weak self] in
-                    guard var d = self?.draft else { return }
-                    if !d.tags.contains(tagID) {
-                        d.tags.append(tagID)
-                        d.tags.sort()
-                        self?.draft = d
-                        self?.rebuildTagsUI()
-                        self?.rebuildSuggestionsUI()
-                        self?.updateFooterButtons()
-                    }
-                }))
-            }
-        }
-
-        for rawDate in sug.dates ?? [] {
-            let shortDate = rawDate.count >= 10 ? String(rawDate.prefix(10)) : rawDate
-            if !shortDate.isEmpty && draft.createdDate != shortDate {
-                chipItems.append(("Datum: \(DateFormatting.formatMediumGermanDate(shortDate))", { [weak self] in
-                    self?.draft?.createdDate = shortDate
-                    self?.createdDateField.stringValue = shortDate
-                    self?.rebuildSuggestionsUI()
-                    self?.updateFooterButtons()
-                }))
-            }
-        }
-
-        guard !chipItems.isEmpty else {
+        guard !items.isEmpty else {
             suggestionsContainer.isHidden = true
             return
         }
@@ -1858,20 +1906,62 @@ final class DocumentDetailViewController: NSViewController,
         header.addArrangedSubview(title)
         suggestionsStack.addArrangedSubview(header)
 
-        for chip in chipItems {
-            let btn = DetailChipButton(title: chip.label, dotColor: nil, showsRemove: false, onClick: chip.action)
+        for item in items {
+            let btn = DetailChipButton(title: item.label, dotColor: nil, showsRemove: false) { [weak self] in
+                self?.apply(item)
+            }
             suggestionsStack.addArrangedSubview(btn)
         }
-        applyColors()
+    }
+
+    private func currentSuggestions() -> [Suggestion] {
+        guard let sug = suggestions, let draft = draft else { return [] }
+        var items: [Suggestion] = []
+        for id in sug.correspondents ?? [] where draft.correspondent != id {
+            if let name = state.correspondent(for: id)?.name { items.append(.correspondent(id, name: name)) }
+        }
+        for id in sug.documentTypes ?? [] where draft.documentType != id {
+            if let name = state.documentType(for: id)?.name { items.append(.documentType(id, name: name)) }
+        }
+        for id in sug.storagePaths ?? [] where draft.storagePath != id {
+            if let name = state.storagePath(for: id)?.name { items.append(.storagePath(id, name: name)) }
+        }
+        for id in sug.tags ?? [] where !draft.tags.contains(id) {
+            if let name = state.tag(for: id)?.name { items.append(.tag(id, name: name)) }
+        }
+        for rawDate in sug.dates ?? [] {
+            let shortDate = rawDate.count >= 10 ? String(rawDate.prefix(10)) : rawDate
+            if !shortDate.isEmpty && draft.createdDate != shortDate { items.append(.date(shortDate)) }
+        }
+        return items
+    }
+
+    private func apply(_ suggestion: Suggestion) {
+        switch suggestion {
+        case .correspondent(let id, _): draft?.correspondent = id
+        case .documentType(let id, _): draft?.documentType = id
+        case .storagePath(let id, _): draft?.storagePath = id
+        case .tag(let id, _): addTag(id)
+        case .date(let date): draft?.createdDate = date
+        }
+        showDraft()
     }
 
     // MARK: - Tags UI
 
-    private func rebuildTagsUI() {
+    private func showTags() {
+        showPlaceholder(
+            availableTags.isEmpty ? "Alle Tags zugewiesen" : "Tag hinzufügen…",
+            in: addTagPopup,
+            isEnabled: !availableTags.isEmpty
+        )
+        let resolvedTags = (draft?.tags ?? []).compactMap { state.tag(for: $0) }.map {
+            TagChip(id: $0.id, name: $0.name, color: $0.color)
+        }
+        guard resolvedTags != shownTagChips else { return }
+        shownTagChips = resolvedTags
         clearStack(tagsContainer)
-        guard let draft = draft else { return }
 
-        let resolvedTags = draft.tags.compactMap { state.tag(for: $0) }
         if resolvedTags.isEmpty {
             let empty = NSTextField(labelWithString: "Keine Tags zugewiesen")
             empty.font = NSFont.systemFont(ofSize: 12)
@@ -1911,48 +2001,40 @@ final class DocumentDetailViewController: NSViewController,
                 tagsContainer.addArrangedSubview(currentRow)
             }
         }
-
-        rebuildAddTagPopup()
     }
 
-    private func rebuildAddTagPopup() {
-        let selectedSet = Set(draft?.tags ?? [])
-        let available = state.tags
-            .filter { !selectedSet.contains($0.id) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-
-        addTagPopup.removeAllItems()
-        let placeholder = NSMenuItem(
-            title: available.isEmpty ? "Alle Tags zugewiesen" : "Tag hinzufügen…",
-            action: nil,
-            keyEquivalent: ""
-        )
-        placeholder.tag = -1
-        addTagPopup.menu?.addItem(placeholder)
-
-        for tag in available {
-            let item = NSMenuItem(title: tag.name, action: nil, keyEquivalent: "")
-            item.tag = tag.id
-            addTagPopup.menu?.addItem(item)
-        }
-        addTagPopup.selectItem(at: 0)
-        addTagPopup.isEnabled = !available.isEmpty
+    private func addTag(_ tagID: Int) {
+        guard var d = draft, !d.tags.contains(tagID) else { return }
+        d.tags.append(tagID)
+        d.tags.sort()
+        draft = d
     }
 
     private func removeTag(_ tagID: Int) {
-        guard var d = draft else { return }
-        d.tags.removeAll { $0 == tagID }
-        draft = d
-        rebuildTagsUI()
-        rebuildSuggestionsUI()
-        updateFooterButtons()
+        draft?.tags.removeAll { $0 == tagID }
+        showDraft()
     }
 
     // MARK: - Custom Fields UI
 
-    private func rebuildCustomFieldsUI() {
-        clearStack(customFieldsStack)
+    private func showCustomFields() {
         guard let draft = draft else { return }
+        showPlaceholder(
+            availableCustomFields.isEmpty ? "Keine weiteren Felder verfügbar" : "Feld hinzufügen…",
+            in: addCustomFieldPopup,
+            isEnabled: !availableCustomFields.isEmpty
+        )
+        if let shown = shownCustomFields, shown.values == draft.customFields, shown.definitions == state.customFields {
+            return
+        }
+        shownCustomFields = (draft.customFields, state.customFields)
+        let focusedField = (view.window?.firstResponder as? NSTextView)?.delegate as? CustomFieldTextField
+        let focusedID = focusedField?.customFieldID
+        clearStack(customFieldsStack)
+        defer {
+            if let id = focusedID, let field = customFieldInputs[id] { view.window?.makeFirstResponder(field) }
+        }
+        customFieldInputs = [:]
 
         if draft.customFields.isEmpty {
             let empty = NSTextField(labelWithString: "Keine benutzerdefinierten Felder")
@@ -2011,8 +2093,6 @@ final class DocumentDetailViewController: NSViewController,
                 customFieldsStack.addArrangedSubview(block)
             }
         }
-
-        rebuildAddCustomFieldPopup()
     }
 
     private func makeCustomFieldControl(
@@ -2055,6 +2135,7 @@ final class DocumentDetailViewController: NSViewController,
             let textField = CustomFieldTextField()
             textField.customFieldID = instance.field
             textField.customFieldType = dataType
+            customFieldInputs[instance.field] = textField
             textField.font = NSFont.systemFont(ofSize: 12.5)
             textField.delegate = self
 
@@ -2090,55 +2171,33 @@ final class DocumentDetailViewController: NSViewController,
         }
     }
 
-    private func rebuildAddCustomFieldPopup() {
-        let usedIDs = Set((draft?.customFields ?? []).map { $0.field })
-        let available = state.customFields
-            .filter { !usedIDs.contains($0.id) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-
-        addCustomFieldPopup.removeAllItems()
-        let placeholder = NSMenuItem(
-            title: available.isEmpty ? "Keine weiteren Felder verfügbar" : "Feld hinzufügen…",
-            action: nil,
-            keyEquivalent: ""
-        )
-        placeholder.tag = -1
-        addCustomFieldPopup.menu?.addItem(placeholder)
-
-        for field in available {
-            let item = NSMenuItem(title: "\(field.name) (\(field.dataType.displayName))", action: nil, keyEquivalent: "")
-            item.tag = field.id
-            addCustomFieldPopup.menu?.addItem(item)
-        }
-        addCustomFieldPopup.selectItem(at: 0)
-        addCustomFieldPopup.isEnabled = !available.isEmpty
-    }
-
     private func removeCustomField(fieldID: Int) {
-        guard var d = draft else { return }
-        d.customFields.removeAll { $0.field == fieldID }
-        draft = d
-        rebuildCustomFieldsUI()
-        updateFooterButtons()
+        draft?.customFields.removeAll { $0.field == fieldID }
+        showDraft()
     }
 
+    /// The control shows the value already, so it is not built again.
     private func setCustomFieldValue(fieldID: Int, value: AnyCodableValue) {
-        guard var d = draft else { return }
-        if let idx = d.customFields.firstIndex(where: { $0.field == fieldID }) {
-            d.customFields[idx] = CustomFieldInstance(field: fieldID, value: value)
-            draft = d
-            updateFooterButtons()
-        }
+        guard var d = draft, let idx = d.customFields.firstIndex(where: { $0.field == fieldID }) else { return }
+        d.customFields[idx] = CustomFieldInstance(field: fieldID, value: value)
+        draft = d
+        shownCustomFields?.values = d.customFields
+        updateFooterButtons()
     }
 
     // MARK: - Studium Slot
 
-    private func rebuildStudiumSlot(for document: PaperlessDocument) {
+    private func showStudiumSection(for document: PaperlessDocument) {
+        if let shown = studiumView as? StudiumDocumentEventView {
+            shown.update(document: document)
+            return
+        }
         clearStack(studiumSlotStack)
         guard let builder = studiumSectionBuilder, let customView = builder(document) else {
             studiumSlotStack.isHidden = true
             return
         }
+        studiumView = customView
         studiumSlotStack.isHidden = false
         studiumSlotStack.addArrangedSubview(makeInspectorDivider())
         customView.translatesAutoresizingMaskIntoConstraints = false
@@ -2457,41 +2516,44 @@ final class DocumentDetailViewController: NSViewController,
 
     private func selectInspectorTab(_ tab: InspectorTab) {
         activeTab = tab
+        buildTabIfNeeded(tab)
         detailsScroll.isHidden = (tab != .details)
         notesScroll.isHidden = (tab != .notes)
         versionsScroll.isHidden = (tab != .versions)
         ocrContainer.isHidden = (tab != .content)
         infoScroll.isHidden = (tab != .info)
+        staleSections.filter { $0.tab == tab }.forEach(update)
+        if tab == .info { loadInfoIfNeeded() }
         updateTabAppearance()
     }
 
     private func updateTabBadges() {
-        tabButtons[.notes]?.title = notes.isEmpty ? "Notizen" : "Not. (\(notes.count))"
-        tabButtons[.versions]?.title = documentVersions.count > 1 ? "Vers. (\(documentVersions.count))" : "Versionen"
+        let titles: [InspectorTab: String] = [
+            .notes: notes.isEmpty ? "Notizen" : "Not. (\(notes.count))",
+            .versions: documentVersions.count > 1 ? "Vers. (\(documentVersions.count))" : "Versionen"
+        ]
+        guard titles != tabTitles else { return }
+        tabTitles = titles
         updateTabAppearance()
     }
 
     private func updateFooterButtons() {
         let dirty = hasUnsavedChanges
-        discardButton.isEnabled = dirty && !isSavingDocument
-        saveButton.isEnabled = dirty && !isSavingDocument
-        saveNextButton.isEnabled = (dirty || state.canNavigateNextDocument) && !isSavingDocument
-        trashButton.isEnabled = (currentDocument != nil) && !isSavingDocument
+        setEnabled(discardButton, dirty && !isSavingDocument)
+        setEnabled(saveButton, dirty && !isSavingDocument)
+        setEnabled(saveNextButton, (dirty || state.canNavigateNextDocument) && !isSavingDocument)
+        setEnabled(trashButton, (currentDocument != nil) && !isSavingDocument)
 
-        discardButton.alphaValue = discardButton.isEnabled ? 1.0 : 0.45
-        saveButton.alphaValue = saveButton.isEnabled ? 1.0 : 0.45
-        saveNextButton.alphaValue = saveNextButton.isEnabled ? 1.0 : 0.45
-        trashButton.alphaValue = trashButton.isEnabled ? 1.0 : 0.45
+        let text = isSavingDocument ? "Änderungen werden gespeichert …" : (dirty ? "Ungespeicherte Änderungen" : "")
+        guard dirtyIndicatorLabel.stringValue != text else { return }
+        dirtyIndicatorLabel.stringValue = text
+        dirtyIndicatorLabel.textColor = isSavingDocument ? RedesignTheme.accent : RedesignTheme.warning
+    }
 
-        if isSavingDocument {
-            dirtyIndicatorLabel.stringValue = "Änderungen werden gespeichert …"
-            dirtyIndicatorLabel.textColor = RedesignTheme.accent
-        } else if dirty {
-            dirtyIndicatorLabel.stringValue = "Ungespeicherte Änderungen"
-            dirtyIndicatorLabel.textColor = RedesignTheme.warning
-        } else {
-            dirtyIndicatorLabel.stringValue = ""
-        }
+    private func setEnabled(_ button: NSButton, _ isEnabled: Bool) {
+        let alpha: CGFloat = isEnabled ? 1.0 : 0.45
+        if button.isEnabled != isEnabled { button.isEnabled = isEnabled }
+        if button.alphaValue != alpha { button.alphaValue = alpha }
     }
 
     // MARK: - Dynamic Appearance
@@ -2512,8 +2574,8 @@ final class DocumentDetailViewController: NSViewController,
         tabBarDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         footerDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
 
-        suggestionsContainer.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.08), for: appearance)
-        suggestionsContainer.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.24), for: appearance)
+        suggestionsContainer.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.08), for: appearance)
+        suggestionsContainer.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.24), for: appearance)
 
         noteInputScroll.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: appearance)
         noteInputView.backgroundColor = RedesignTheme.bgSurface
@@ -2524,10 +2586,6 @@ final class DocumentDetailViewController: NSViewController,
         for div in pillDividers {
             div.layer?.backgroundColor = divCG
         }
-        for div in inspectorDividers {
-            div.layer?.backgroundColor = divCG
-        }
-
         updateTabAppearance()
     }
 
@@ -2541,7 +2599,7 @@ final class DocumentDetailViewController: NSViewController,
             let font = NSFont.systemFont(ofSize: 11, weight: isActive ? .semibold : .medium)
             let color = isActive ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
             btn.attributedTitle = NSAttributedString(
-                string: btn.title,
+                string: tabTitles[tab] ?? tab.title,
                 attributes: [.font: font, .foregroundColor: color]
             )
         }
@@ -2644,6 +2702,7 @@ final class DocumentDetailViewController: NSViewController,
 
         isSavingDocument = true
         updateFooterButtons()
+        let sentDraft = draft
 
         // Saving may drop the document from the current list (e.g. inbox), so remember its neighbour.
         let nextDocument: PaperlessDocument? = {
@@ -2662,12 +2721,9 @@ final class DocumentDetailViewController: NSViewController,
             case .success(let updated):
                 if self.currentDocument?.id == updated.id {
                     self.currentDocument = updated
-                    let synced = DocumentFormDraft.from(updated)
-                    self.originalDraft = synced
-                    self.draft = synced
-                    self.populateFormControlsFromDraft()
-                    self.rebuildSuggestionsUI()
-                    self.loadHistoryAndShareLinks(for: updated)
+                    // What was typed while the save was running stays, and stays unsaved.
+                    self.adoptServerDraft(DocumentDraft.from(updated), sent: sentDraft)
+                    self.reloadInfo()
                 }
                 self.state.showToast("Dokument gespeichert.")
                 if let next = nextDocument, self.state.openDocument?.id == updated.id {
@@ -2757,6 +2813,7 @@ final class DocumentDetailViewController: NSViewController,
                 DragFileManager.shared.invalidateCache(for: current.id)
                 self.fetchRemoteDocumentDetails(for: current)
                 self.loadViewerFile(for: current)
+                self.reloadInfo()
             }
         )
         activePageEditor = editor
@@ -2794,7 +2851,7 @@ final class DocumentDetailViewController: NSViewController,
         guard !isPopulatingForm else { return }
         let tag = correspondentPopup.selectedItem?.tag ?? -1
         draft?.correspondent = (tag >= 0) ? tag : nil
-        rebuildSuggestionsUI()
+        showSuggestions()
         updateFooterButtons()
     }
 
@@ -2802,7 +2859,7 @@ final class DocumentDetailViewController: NSViewController,
         guard !isPopulatingForm else { return }
         let tag = documentTypePopup.selectedItem?.tag ?? -1
         draft?.documentType = (tag >= 0) ? tag : nil
-        rebuildSuggestionsUI()
+        showSuggestions()
         updateFooterButtons()
     }
 
@@ -2810,7 +2867,7 @@ final class DocumentDetailViewController: NSViewController,
         guard !isPopulatingForm else { return }
         let tag = storagePathPopup.selectedItem?.tag ?? -1
         draft?.storagePath = (tag >= 0) ? tag : nil
-        rebuildSuggestionsUI()
+        showSuggestions()
         updateFooterButtons()
     }
 
@@ -2833,15 +2890,9 @@ final class DocumentDetailViewController: NSViewController,
 
     @objc private func addTagPopupSelected() {
         let tagID = addTagPopup.selectedItem?.tag ?? -1
-        guard tagID >= 0, var d = draft else { return }
-        if !d.tags.contains(tagID) {
-            d.tags.append(tagID)
-            d.tags.sort()
-            draft = d
-            rebuildTagsUI()
-            rebuildSuggestionsUI()
-            updateFooterButtons()
-        }
+        guard tagID >= 0 else { return }
+        addTag(tagID)
+        showDraft()
     }
 
     @objc private func addCustomFieldPopupSelected() {
@@ -2858,8 +2909,7 @@ final class DocumentDetailViewController: NSViewController,
         }
         d.customFields.append(CustomFieldInstance(field: fieldID, value: defaultVal))
         draft = d
-        rebuildCustomFieldsUI()
-        updateFooterButtons()
+        showDraft()
     }
 
     @objc private func customFieldCheckboxChanged(_ sender: CustomFieldCheckButton) {
@@ -2887,9 +2937,7 @@ final class DocumentDetailViewController: NSViewController,
             switch result {
             case .success(let updatedNotes):
                 self.noteInputView.string = ""
-                self.notes = updatedNotes
-                self.rebuildNotesListUI()
-                self.updateTabBadges()
+                self.showNotes(updatedNotes)
                 self.state.showToast("Notiz hinzugefügt.")
             case .failure(let error):
                 self.state.showToast(error.userMessage, isError: true)
@@ -2903,9 +2951,7 @@ final class DocumentDetailViewController: NSViewController,
             guard let self = self, self.currentDocument?.id == doc.id else { return }
             switch result {
             case .success(let updatedNotes):
-                self.notes = updatedNotes
-                self.rebuildNotesListUI()
-                self.updateTabBadges()
+                self.showNotes(updatedNotes)
                 self.state.showToast("Notiz gelöscht.")
             case .failure(let error):
                 self.state.showToast(error.userMessage, isError: true)
@@ -2931,7 +2977,7 @@ final class DocumentDetailViewController: NSViewController,
             switch result {
             case .success(let link):
                 self.shareLinks.insert(link, at: 0)
-                self.rebuildShareLinksUI()
+                self.update(.shareLinks)
                 let url = self.state.publicShareURL(for: link.slug)
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(url, forType: .string)
@@ -2949,7 +2995,7 @@ final class DocumentDetailViewController: NSViewController,
             switch result {
             case .success:
                 self.shareLinks.removeAll { $0.id == id }
-                self.rebuildShareLinksUI()
+                self.update(.shareLinks)
                 self.state.showToast("Freigabelink gelöscht.")
             case .failure(let error):
                 self.state.showToast(error.userMessage, isError: true)
@@ -2960,8 +3006,7 @@ final class DocumentDetailViewController: NSViewController,
     @objc private func discardChangesClicked() {
         guard let orig = originalDraft else { return }
         draft = orig
-        populateFormControlsFromDraft()
-        rebuildSuggestionsUI()
+        showDraft()
         state.showToast("Änderungen verworfen.")
     }
 
@@ -3046,6 +3091,11 @@ final class DocumentDetailViewController: NSViewController,
         let safeIdx = ((index % ocrMatchRanges.count) + ocrMatchRanges.count) % ocrMatchRanges.count
         ocrCurrentMatchIndex = safeIdx
         let range = ocrMatchRanges[safeIdx]
+        guard NSMaxRange(range) <= (ocrTextView.string as NSString).length else {
+            // The text was changed since the search.
+            performOCRSearch()
+            return
+        }
         ocrMatchLabel.stringValue = "\(safeIdx + 1) / \(ocrMatchRanges.count) Treffer"
         ocrTextView.setSelectedRange(range)
         ocrTextView.scrollRangeToVisible(range)
@@ -3143,6 +3193,35 @@ private final class DetailAppearanceRootView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange?()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { onAppearanceChange?() }
+    }
+}
+
+private final class InspectorDividerView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        applyColor()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColor()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyColor()
+    }
+
+    private func applyColor() {
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: effectiveAppearance)
     }
 }
 
@@ -3408,7 +3487,7 @@ final class DraggableFileChipView: NSView, NSDraggingSource {
     private func applyColors() {
         let appearance = effectiveAppearance
         layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.withAlphaComponent(0.30), for: appearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.30), for: appearance)
     }
 
     override func mouseDown(with event: NSEvent) {

@@ -20,12 +20,13 @@ final class FilterBarView: NSView {
     private var sortButtons: [SortField: SortSegmentButton] = [:]
 
     private let docTypeScroll = NSScrollView()
-    private let docTypeStack = NSStackView()
+    private let docTypeRow = FilterPillRowView()
 
     private let correspondentScroll = NSScrollView()
-    private let correspondentStack = NSStackView()
+    private let correspondentRow = FilterPillRowView()
 
-    private let advancedFilterPanel: AdvancedFilterPanelView
+    /// Built when it is opened for the first time; it then keeps its unsaved input.
+    private var advancedFilterPanel: AdvancedFilterPanelView?
 
     private let errorBanner = NSView()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -33,7 +34,6 @@ final class FilterBarView: NSView {
     init(state: AppState, onRequestSaveView: @escaping () -> Void) {
         self.state = state
         self.onRequestSaveView = onRequestSaveView
-        self.advancedFilterPanel = AdvancedFilterPanelView(state: state, onRequestSaveView: onRequestSaveView)
         super.init(frame: .zero)
         setup()
     }
@@ -76,8 +76,13 @@ final class FilterBarView: NSView {
         headerRow.addSubview(subtitleLabel)
 
         resetLinkButton.isBordered = false
-        resetLinkButton.title = "Filter zurücksetzen"
-        resetLinkButton.font = RedesignTheme.fontMetaMedium
+        resetLinkButton.attributedTitle = NSAttributedString(
+            string: "Filter zurücksetzen",
+            attributes: [
+                .font: RedesignTheme.fontMetaMedium,
+                .foregroundColor: RedesignTheme.accent
+            ]
+        )
         resetLinkButton.target = self
         resetLinkButton.action = #selector(resetFiltersClicked)
         resetLinkButton.translatesAutoresizingMaskIntoConstraints = false
@@ -154,21 +159,29 @@ final class FilterBarView: NSView {
         ])
 
         // Quick filter pill rows
-        configurePillScroll(docTypeScroll, stack: docTypeStack)
+        docTypeRow.onClick = { [weak self] id, exclude in
+            guard let id = id else {
+                self?.state.clearDocumentTypeFilters()
+                return
+            }
+            self?.state.toggleDocumentType(id, exclude: exclude)
+        }
+        docTypeRow.install(in: docTypeScroll)
         rootStack.addArrangedSubview(docTypeScroll)
         docTypeScroll.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
         docTypeScroll.heightAnchor.constraint(equalToConstant: 30).isActive = true
 
-        configurePillScroll(correspondentScroll, stack: correspondentStack)
+        correspondentRow.onClick = { [weak self] id, exclude in
+            guard let id = id else {
+                self?.state.clearCorrespondentFilters()
+                return
+            }
+            self?.state.toggleCorrespondent(id, exclude: exclude)
+        }
+        correspondentRow.install(in: correspondentScroll)
         rootStack.addArrangedSubview(correspondentScroll)
         correspondentScroll.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
         correspondentScroll.heightAnchor.constraint(equalToConstant: 30).isActive = true
-
-        // Collapsible Advanced Filter Panel
-        advancedFilterPanel.isHidden = true
-        advancedFilterPanel.translatesAutoresizingMaskIntoConstraints = false
-        rootStack.addArrangedSubview(advancedFilterPanel)
-        advancedFilterPanel.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Error banner (hidden unless API/TLS error)
         errorBanner.wantsLayer = true
@@ -194,153 +207,101 @@ final class FilterBarView: NSView {
         applyColors()
     }
 
-    private func configurePillScroll(_ scroll: NSScrollView, stack: NSStackView) {
-        stack.orientation = .horizontal
-        stack.spacing = 7
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 8)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let docView = FlippedContainerView()
-        docView.translatesAutoresizingMaskIntoConstraints = false
-        docView.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: docView.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: docView.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: docView.bottomAnchor),
-            stack.heightAnchor.constraint(equalToConstant: 29)
-        ])
-
-        scroll.documentView = docView
-        scroll.drawsBackground = false
-        scroll.hasHorizontalScroller = false
-        scroll.hasVerticalScroller = false
-        scroll.borderType = .noBorder
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-
-        NSLayoutConstraint.activate([
-            docView.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            docView.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            docView.heightAnchor.constraint(equalToConstant: 29)
-        ])
-    }
-
+    /// Changes only what differs from what is shown.
     func refresh() {
-        titleLabel.stringValue = state.pageTitle
+        titleLabel.setText(state.pageTitle)
 
         if state.isLoading {
-            subtitleLabel.stringValue = "Dokumente werden geladen …"
+            subtitleLabel.setText("Dokumente werden geladen …")
         } else {
             let count = state.totalCount
             let countText = count == 1 ? "1 Dokument" : "\(count) Dokumente"
-            let extra = state.hasActiveFilters ? " ·" : ""
-            subtitleLabel.stringValue = countText + extra
+            subtitleLabel.setText(countText + (state.hasActiveFilters ? " ·" : ""))
         }
 
-        resetLinkButton.isHidden = !state.hasActiveFilters
-        resetLinkButton.attributedTitle = NSAttributedString(
-            string: "Filter zurücksetzen",
-            attributes: [
-                .font: RedesignTheme.fontMetaMedium,
-                .foregroundColor: RedesignTheme.accent
-            ]
-        )
+        resetLinkButton.setIsHidden(!state.hasActiveFilters)
 
-        selectModeButton.title = state.isSelectionMode ? " Fertig " : " Auswählen "
+        selectModeButton.setTitle(state.isSelectionMode ? " Fertig " : " Auswählen ")
         selectModeButton.isActiveState = state.isSelectionMode
-        selectModeButton.invalidateIntrinsicContentSize()
 
         let hasAdv = !state.advancedFilter.isEmpty || state.moreLikeDocumentID != nil
         advancedFilterButton.isActiveState = state.isAdvancedFilterOpen || hasAdv
-
-        let showPanel = state.isAdvancedFilterOpen || state.moreLikeDocumentID != nil
-        advancedFilterPanel.isHidden = !showPanel
-        if showPanel {
-            advancedFilterPanel.refresh()
-        }
+        showAdvancedPanel(state.isAdvancedFilterOpen || state.moreLikeDocumentID != nil)
 
         for (field, btn) in sortButtons {
             btn.update(isActive: state.sortField == field, descending: state.sortReverse)
         }
 
-        rebuildDocumentTypePills()
-        rebuildCorrespondentPills()
+        updatePills(
+            docTypeRow, in: docTypeScroll,
+            allTitle: "Alle Typen",
+            items: state.documentTypes.map { (id: $0.id, name: $0.name) },
+            showsDots: false,
+            selected: state.selectedDocumentTypeIDs,
+            excluded: state.excludedDocumentTypeIDs
+        )
+        updatePills(
+            correspondentRow, in: correspondentScroll,
+            allTitle: "Alle Korrespondenten",
+            items: state.correspondents.map { (id: $0.id, name: $0.name) },
+            showsDots: true,
+            selected: state.selectedCorrespondentIDs,
+            excluded: state.excludedCorrespondentIDs
+        )
 
-        if let err = state.errorMessage, !err.isEmpty {
-            errorBanner.isHidden = false
-            errorLabel.stringValue = err
-        } else {
-            errorBanner.isHidden = true
-        }
-
-        applyColors()
+        let error = state.errorMessage ?? ""
+        if !error.isEmpty { errorLabel.setText(error) }
+        errorBanner.setIsHidden(error.isEmpty)
     }
 
-    private func rebuildDocumentTypePills() {
-        for sub in docTypeStack.arrangedSubviews {
-            docTypeStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
+    private func showAdvancedPanel(_ isVisible: Bool) {
+        guard isVisible else {
+            advancedFilterPanel?.setIsHidden(true)
+            return
         }
-
-        docTypeScroll.isHidden = state.documentTypes.isEmpty
-        guard !state.documentTypes.isEmpty else { return }
-
-        let allActive = state.selectedDocumentTypeIDs.isEmpty && state.excludedDocumentTypeIDs.isEmpty
-        let allPill = FilterPillButton(title: "Alle Typen", dotColor: nil)
-        allPill.pillState = allActive ? .active : .normal
-        allPill.onClick = { [weak self] _ in self?.state.clearDocumentTypeFilters() }
-        docTypeStack.addArrangedSubview(allPill)
-
-        for dt in state.documentTypes {
-            let pill = FilterPillButton(title: dt.name, dotColor: nil)
-            if state.excludedDocumentTypeIDs.contains(dt.id) {
-                pill.pillState = .excluded
-            } else if state.selectedDocumentTypeIDs.contains(dt.id) {
-                pill.pillState = .active
-            } else {
-                pill.pillState = .normal
-            }
-            pill.toolTip = "Klicken zum Filtern · Rechtsklick oder ⌥-Klick zum Ausschließen"
-            pill.onClick = { [weak self] exclude in
-                self?.state.toggleDocumentType(dt.id, exclude: exclude)
-            }
-            docTypeStack.addArrangedSubview(pill)
+        guard let panel = advancedFilterPanel else {
+            let panel = AdvancedFilterPanelView(state: state, onRequestSaveView: onRequestSaveView)
+            panel.translatesAutoresizingMaskIntoConstraints = false
+            advancedFilterPanel = panel
+            let index = rootStack.arrangedSubviews.firstIndex(of: errorBanner) ?? rootStack.arrangedSubviews.count
+            rootStack.insertArrangedSubview(panel, at: index)
+            panel.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+            present(panel)
+            return
+        }
+        panel.refresh()
+        if panel.isHidden {
+            panel.isHidden = false
+            present(panel)
         }
     }
 
-    private func rebuildCorrespondentPills() {
-        for sub in correspondentStack.arrangedSubviews {
-            correspondentStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
+    private func present(_ panel: NSView) {
+        Motion.fadeIn(panel)
+        Motion.slide(panel, fromY: 10)
+    }
 
-        correspondentScroll.isHidden = state.correspondents.isEmpty
-        guard !state.correspondents.isEmpty else { return }
-
-        let allActive = state.selectedCorrespondentIDs.isEmpty && state.excludedCorrespondentIDs.isEmpty
-        let allPill = FilterPillButton(title: "Alle Korrespondenten", dotColor: nil)
-        allPill.pillState = allActive ? .active : .normal
-        allPill.onClick = { [weak self] _ in self?.state.clearCorrespondentFilters() }
-        correspondentStack.addArrangedSubview(allPill)
-
-        for corr in state.correspondents {
-            let pill = FilterPillButton(
-                title: corr.name,
-                dotColor: RedesignTheme.correspondentColor(for: corr.id)
+    private func updatePills(
+        _ row: FilterPillRowView,
+        in scroll: NSScrollView,
+        allTitle: String,
+        items: [(id: Int, name: String)],
+        showsDots: Bool,
+        selected: Set<Int>,
+        excluded: Set<Int>
+    ) {
+        scroll.setIsHidden(items.isEmpty)
+        guard !items.isEmpty else { return }
+        let all = FilterPill(
+            id: nil, title: allTitle, showsDot: false,
+            state: selected.isEmpty && excluded.isEmpty ? .active : .normal
+        )
+        row.show([all] + items.map { item in
+            FilterPill(
+                id: item.id, title: item.name, showsDot: showsDots,
+                state: excluded.contains(item.id) ? .excluded : (selected.contains(item.id) ? .active : .normal)
             )
-            if state.excludedCorrespondentIDs.contains(corr.id) {
-                pill.pillState = .excluded
-            } else if state.selectedCorrespondentIDs.contains(corr.id) {
-                pill.pillState = .active
-            } else {
-                pill.pillState = .normal
-            }
-            pill.toolTip = "Klicken zum Filtern · Rechtsklick oder ⌥-Klick zum Ausschließen"
-            pill.onClick = { [weak self] exclude in
-                self?.state.toggleCorrespondent(corr.id, exclude: exclude)
-            }
-            correspondentStack.addArrangedSubview(pill)
-        }
+        })
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -377,8 +338,102 @@ final class FilterBarView: NSView {
     }
 }
 
-private final class FlippedContainerView: NSView {
+private struct FilterPill: Equatable {
+    enum State {
+        case normal
+        case active
+        case excluded
+    }
+
+    /// `nil` stands for "all".
+    let id: Int?
+    let title: String
+    let showsDot: Bool
+    let state: State
+}
+
+/// One line of filter pills. There may be hundreds of correspondents, so only the pills
+/// in the visible part exist, and they are reused while scrolling.
+private final class FilterPillRowView: NSView {
+    var onClick: ((_ id: Int?, _ exclude: Bool) -> Void)?
+
+    private static let height: CGFloat = 29
+    private static let spacing: CGFloat = 7
+    private static let trailingInset: CGFloat = 8
+    /// Pills are ready this far outside the visible part.
+    private static let overscan: CGFloat = 160
+
+    private var pills: [FilterPill] = []
+    private var frames: [NSRect] = []
+    private var shownPills: [Int: FilterPillButton] = [:]
+    private var sparePills: [FilterPillButton] = []
+
     override var isFlipped: Bool { true }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    func install(in scroll: NSScrollView) {
+        scroll.documentView = self
+        scroll.drawsBackground = false
+        scroll.hasHorizontalScroller = false
+        scroll.hasVerticalScroller = false
+        scroll.borderType = .noBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+
+        let clip = scroll.contentView
+        clip.postsBoundsChangedNotifications = true
+        clip.postsFrameChangedNotifications = true
+        for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(visiblePartChanged), name: name, object: clip)
+        }
+    }
+
+    func show(_ newPills: [FilterPill]) {
+        guard newPills != pills else { return }
+        pills = newPills
+        var x: CGFloat = 0
+        frames = pills.map { pill in
+            let width = FilterPillButton.width(of: pill)
+            defer { x += width + Self.spacing }
+            return NSRect(x: x, y: 0, width: width, height: Self.height)
+        }
+        setFrameSize(NSSize(width: max(0, x - Self.spacing) + Self.trailingInset, height: Self.height))
+        for (index, button) in shownPills where index < pills.count {
+            button.configure(pills[index])
+            button.frame = frames[index]
+        }
+        visiblePartChanged()
+    }
+
+    @objc private func visiblePartChanged() {
+        guard let clip = enclosingScrollView?.contentView, clip.bounds.width > 0 else { return }
+        let visible = clip.bounds.insetBy(dx: -Self.overscan, dy: 0)
+        for (index, button) in shownPills where index >= frames.count || !isVisible(index, in: visible) {
+            button.isHidden = true
+            sparePills.append(button)
+            shownPills[index] = nil
+        }
+        for index in frames.indices where shownPills[index] == nil && isVisible(index, in: visible) {
+            let button = sparePills.popLast() ?? makePill()
+            button.configure(pills[index])
+            button.frame = frames[index]
+            button.isHidden = false
+            shownPills[index] = button
+        }
+    }
+
+    private func isVisible(_ index: Int, in visible: NSRect) -> Bool {
+        frames[index].maxX >= visible.minX && frames[index].minX <= visible.maxX
+    }
+
+    private func makePill() -> FilterPillButton {
+        let button = FilterPillButton()
+        button.onClick = { [weak self] pill, exclude in self?.onClick?(pill.id, exclude) }
+        addSubview(button)
+        return button
+    }
 }
 
 private final class SortSegmentButton: NSButton {
@@ -406,7 +461,11 @@ private final class SortSegmentButton: NSButton {
         return NSSize(width: base.width + (isActive ? 26 : 22), height: 26)
     }
 
+    private var isConfigured = false
+
     func update(isActive: Bool, descending: Bool) {
+        guard !isConfigured || isActive != self.isActive || (isActive && descending != isDescending) else { return }
+        isConfigured = true
         self.isActive = isActive
         self.isDescending = descending
         image = isActive ? VectorIcons.icon(descending ? .arrowDown : .arrowUp, size: 11, template: true) : nil
@@ -445,68 +504,75 @@ private final class SortSegmentButton: NSButton {
 }
 
 private final class FilterPillButton: NSView {
-    enum PillState {
-        case normal
-        case active
-        case excluded
-    }
+    var onClick: ((_ pill: FilterPill, _ exclude: Bool) -> Void)?
 
-    var pillState: PillState = .normal {
-        didSet { applyColors() }
-    }
-
-    var onClick: ((_ exclude: Bool) -> Void)?
+    private static let regularFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+    private static let boldFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    private static let sizingLabel = NSTextField(labelWithString: "")
+    private static var textWidths: [NSFont: [String: CGFloat]] = [:]
 
     private let dotView = NSView()
     private let label = NSTextField(labelWithString: "")
-    private let dotColor: NSColor?
-    private let rawTitle: String
+    private var pill: FilterPill?
     private var isHovered = false
     private var tracking: NSTrackingArea?
 
-    init(title: String, dotColor: NSColor?) {
-        self.rawTitle = title
-        self.dotColor = dotColor
-        super.init(frame: .zero)
+    static func width(of pill: FilterPill) -> CGFloat {
+        textX(of: pill) + textWidth(of: pill) + 11
+    }
+
+    private static func font(of pill: FilterPill) -> NSFont {
+        pill.state == .normal ? regularFont : boldFont
+    }
+
+    private static func hasDot(_ pill: FilterPill) -> Bool {
+        pill.showsDot && pill.state != .excluded
+    }
+
+    private static func textX(of pill: FilterPill) -> CGFloat {
+        hasDot(pill) ? 11 + 8 + 6 : 11
+    }
+
+    private static func textWidth(of pill: FilterPill) -> CGFloat {
+        let font = self.font(of: pill)
+        if let known = textWidths[font]?[pill.title] { return known }
+        sizingLabel.font = font
+        sizingLabel.stringValue = pill.title
+        let width = sizingLabel.intrinsicContentSize.width
+        if textWidths[font, default: [:]].count > 2000 { textWidths[font] = [:] }
+        textWidths[font, default: [:]][pill.title] = width
+        return width
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         wantsLayer = true
         layer?.cornerRadius = 14.5
         layer?.borderWidth = 1
 
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        dotView.wantsLayer = true
+        dotView.layer?.cornerRadius = 2.5
+        dotView.frame = NSRect(x: 11, y: 10.5, width: 8, height: 8)
+        addSubview(dotView)
 
-        if let dotColor = dotColor {
-            dotView.wantsLayer = true
-            dotView.layer?.cornerRadius = 2.5
-            dotView.layer?.backgroundColor = dotColor.cgColor
-            dotView.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                dotView.widthAnchor.constraint(equalToConstant: 8),
-                dotView.heightAnchor.constraint(equalToConstant: 8)
-            ])
-            stack.addArrangedSubview(dotView)
-        }
-
-        label.stringValue = title
-        label.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
         label.lineBreakMode = .byTruncatingTail
-        stack.addArrangedSubview(label)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 29),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-
-        applyColors()
+        addSubview(label)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ new: FilterPill) {
+        guard new != pill else { return }
+        if new.id != pill?.id { isHovered = false }
+        pill = new
+        toolTip = new.id == nil ? nil : "Klicken zum Filtern · Rechtsklick oder ⌥-Klick zum Ausschließen"
+        dotView.isHidden = !Self.hasDot(new)
+        applyColors()
+        let height = label.intrinsicContentSize.height
+        label.place(NSRect(
+            x: Self.textX(of: new), y: (29 - height) / 2, width: Self.textWidth(of: new), height: height
+        ))
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -520,16 +586,16 @@ private final class FilterPillButton: NSView {
     override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
 
     override func mouseUp(with event: NSEvent) {
-        let local = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(local) else { return }
-        let exclude = event.modifierFlags.contains(.option)
-        onClick?(exclude)
+        click(event, exclude: event.modifierFlags.contains(.option))
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        let local = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(local) else { return }
-        onClick?(true)
+        click(event, exclude: true)
+    }
+
+    private func click(_ event: NSEvent, exclude: Bool) {
+        guard let pill = pill, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        onClick?(pill, exclude)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -538,45 +604,30 @@ private final class FilterPillButton: NSView {
     }
 
     private func applyColors() {
+        guard let pill = pill else { return }
         let appearance = effectiveAppearance
-        switch pillState {
+        if let id = pill.id, pill.showsDot {
+            dotView.layer?.backgroundColor = RedesignTheme.correspondentColor(for: id).cgColor
+        }
+        var attributes: [NSAttributedString.Key: Any] = [.font: Self.font(of: pill)]
+        switch pill.state {
         case .normal:
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill,
                 for: appearance
             )
             layer?.borderColor = NSColor.clear.cgColor
-            dotView.isHidden = (dotColor == nil)
-            label.attributedStringValue = NSAttributedString(
-                string: rawTitle,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
-                    .foregroundColor: RedesignTheme.textPrimary
-                ]
-            )
+            attributes[.foregroundColor] = RedesignTheme.textPrimary
         case .active:
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPillActive, for: appearance)
             layer?.borderColor = NSColor.clear.cgColor
-            dotView.isHidden = (dotColor == nil)
-            label.attributedStringValue = NSAttributedString(
-                string: rawTitle,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
-                    .foregroundColor: RedesignTheme.textPillActive
-                ]
-            )
+            attributes[.foregroundColor] = RedesignTheme.textPillActive
         case .excluded:
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: appearance)
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
-            dotView.isHidden = true
-            label.attributedStringValue = NSAttributedString(
-                string: rawTitle,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
-                    .foregroundColor: RedesignTheme.danger,
-                    .strikethroughStyle: NSUnderlineStyle.single.rawValue
-                ]
-            )
+            attributes[.foregroundColor] = RedesignTheme.danger
+            attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         }
+        label.attributedStringValue = NSAttributedString(string: pill.title, attributes: attributes)
     }
 }
