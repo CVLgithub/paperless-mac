@@ -229,6 +229,7 @@ final class ChoicePopover: NSObject, NSPopoverDelegate {
     }
 
     private var popover: NSPopover?
+    private var focus: FocusKeeper?
     private(set) var picker: ChoicePickerController?
 
     /// - Parameter onCreate: Makes a new entry of what was typed. Without it only known ones can be picked.
@@ -254,6 +255,7 @@ final class ChoicePopover: NSObject, NSPopoverDelegate {
         popover.delegate = self
         self.popover = popover
         self.picker = picker
+        focus = FocusKeeper(view.window)
         popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
     }
 
@@ -264,6 +266,8 @@ final class ChoicePopover: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         popover = nil
         picker = nil
+        focus?.restore()
+        focus = nil
     }
 }
 

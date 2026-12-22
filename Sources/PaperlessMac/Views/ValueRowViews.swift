@@ -123,6 +123,39 @@ final class ValueBackdropView: NSView {
     }
 }
 
+/// Puts the focus back where it was before a popover. Without it, AppKit hands the focus to the first
+/// field of the window, which selects the whole title of the document for whatever is typed next.
+final class FocusKeeper {
+    private weak var window: NSWindow?
+    private weak var former: NSResponder?
+
+    init(_ window: NSWindow?) {
+        self.window = window
+        former = Self.owner(of: window?.firstResponder)
+    }
+
+    func restore() {
+        apply()
+        // The window may become the key window only after the popover is gone.
+        DispatchQueue.main.async { self.apply() }
+    }
+
+    private func apply() {
+        guard let window = window, let current = Self.owner(of: window.firstResponder), current !== former else { return }
+        // Somebody who closes the popover with a click into a field wants to go on there.
+        if let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseUp, event.window === window,
+           let view = current as? NSView, view.convert(view.bounds, to: nil).contains(event.locationInWindow) { return }
+        let isStillThere = (former as? NSView)?.window === window
+        window.makeFirstResponder(isStillThere ? former : nil)
+    }
+
+    /// Fields share one editor, so the field itself is what counts.
+    private static func owner(of responder: NSResponder?) -> NSResponder? {
+        if let editor = responder as? NSTextView, editor.isFieldEditor { return editor.delegate as? NSResponder }
+        return responder
+    }
+}
+
 /// Follows the mouse for a view; its area is always as big as the view.
 final class HoverTracker: NSObject {
     private let onChange: (Bool) -> Void
@@ -283,6 +316,7 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
 final class DateValueView: TextValueView, NSPopoverDelegate {
     private let calendarButton = NSButton()
     private var popover: NSPopover?
+    private var focus: FocusKeeper?
     private let isOptional: Bool
 
     override var accessoryWidth: CGFloat { 20 }
@@ -361,11 +395,14 @@ final class DateValueView: TextValueView, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
         self.popover = popover
+        focus = FocusKeeper(window)
         popover.show(relativeTo: calendarButton.bounds, of: calendarButton, preferredEdge: .minY)
     }
 
     func popoverDidClose(_ notification: Notification) {
         popover = nil
+        focus?.restore()
+        focus = nil
     }
 }
 

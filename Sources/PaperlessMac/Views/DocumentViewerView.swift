@@ -209,6 +209,7 @@ final class DocumentViewerView: NSView {
         pdfView.document = document
         pdfView.autoScales = true
         useOverlayScrollers()
+        scrollToTop()
         pageOrScaleChanged()
         onPagesShown?(document.pageCount)
     }
@@ -291,6 +292,13 @@ final class DocumentViewerView: NSView {
         }
         passwordCard?.reset()
         showPages(of: locked.document, source: .mappedFile(locked.file, password: password))
+    }
+
+    /// PDFKit scales the page after it has placed it, which would hide the margin above the first one.
+    private func scrollToTop() {
+        pdfView.layoutDocumentView()
+        guard let pages = pdfView.documentView else { return }
+        pages.scroll(NSPoint(x: pages.bounds.minX, y: pages.isFlipped ? pages.bounds.minY : pages.bounds.maxY))
     }
 
     /// Like everywhere else in the app: with a mouse, PDFKit would show a light strip along the edge.

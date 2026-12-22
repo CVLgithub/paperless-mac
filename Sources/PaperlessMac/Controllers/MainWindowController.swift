@@ -1461,6 +1461,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             (0.6, {
                 check("new tag", self.detailVC.demoTagCount == tagsBefore + 1 && !self.topBar.demoSaveTitles.isEmpty,
                       "\(self.detailVC.demoTagCount)")
+                check("no field takes the focus", !(window.firstResponder is NSTextView))
                 snap("05i-detail-new-tag-light.png")
                 self.perform(.discard, from: self.topBar)
                 self.state.openDocumentDetail(invoice)
