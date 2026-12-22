@@ -666,6 +666,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         alert.beginSheetModal(for: win, completionHandler: nil)
     }
 
+    private func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent? {
+        NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        )
+    }
+
     /// The top bar reaches into the area of the invisible title bar, which must not swallow clicks.
     private func checkClicksAtTopEdge() -> Bool {
         guard let window = window else { return false }
@@ -676,13 +683,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // 2 pt below the button's upper edge, well inside the title bar
         let local = NSPoint(x: button.bounds.midX, y: button.isFlipped ? 2 : button.bounds.maxY - 2)
         let point = button.convert(local, to: nil)
-        func event(_ type: NSEvent.EventType) -> NSEvent? {
-            return NSEvent.mouseEvent(
-                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            )
+        guard let down = mouseEvent(.leftMouseDown, at: point), let up = mouseEvent(.leftMouseUp, at: point) else {
+            return false
         }
-        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return false }
         NSApp.postEvent(up, atStart: false)
         window.sendEvent(down)
         print("Point \(point), content layout \(window.contentLayoutRect)")
@@ -738,6 +741,129 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
         }
+    }
+
+    /// Clicks filter pills the way the mouse does and compares with the rules of the web interface.
+    private func checkFilterPills() -> Bool {
+        let types = state.documentTypes.map { $0.id }
+        guard types.count >= 2 else { return false }
+
+        func click(_ id: Int, right: Bool = false) {
+            refreshAllUI()
+            window?.layoutIfNeeded()
+            guard let point = filterBar.pointOnPill(documentType: id),
+                  let down = mouseEvent(right ? .rightMouseDown : .leftMouseDown, at: point),
+                  let up = mouseEvent(right ? .rightMouseUp : .leftMouseUp, at: point) else {
+                print("Filter pill \(id) cannot be clicked")
+                return
+            }
+            window?.sendEvent(down)
+            window?.sendEvent(up)
+        }
+        func isRight(_ step: String, _ expected: QuickFilter) -> Bool {
+            let ok = state.documentTypeFilter == expected
+            if !ok { print("Filter pills failed: \(step), \(state.documentTypeFilter)") }
+            return ok
+        }
+
+        state.clearDocumentTypeFilters()
+        click(types[0], right: true)
+        var ok = isRight("right click excludes", QuickFilter(excluded: [types[0]]))
+        click(types[1])
+        ok = isRight("click excludes as well", QuickFilter(excluded: [types[0], types[1]])) && ok
+        click(types[0], right: true)
+        click(types[1])
+        ok = isRight("both are back", QuickFilter()) && ok
+        click(types[0])
+        ok = isRight("click filters", QuickFilter(selected: [types[0]])) && ok
+        click(types[0])
+        ok = isRight("second click excludes", QuickFilter(excluded: [types[0]])) && ok
+        click(types[0])
+        return isRight("third click resets", QuickFilter()) && ok
+    }
+
+    /// Filters, favourites and sections of the sidebar in their less common states.
+    private func captureFiltersAndSidebar(snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void) {
+        var arePillsRight = false
+        var areRowsRight = true
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+
+        func checkRows(_ step: String) {
+            guard !sidebarVC.showsCurrentRows else { return }
+            areRowsRight = false
+            print("Sidebar rows failed: \(step)")
+        }
+
+        let steps: [() -> Void] = [
+            {
+                self.window?.setContentSize(NSSize(width: 1320, height: 840))
+                self.window?.appearance = light
+                self.state.displayMode = .grid
+                self.state.selectDestination(.allDocuments)
+                self.sidebarVC.toggleAllSections()
+            },
+            {
+                checkRows("sections toggled")
+                arePillsRight = self.checkFilterPills()
+                if let type = self.state.documentTypes.first?.id { self.state.toggleDocumentType(type, exclude: true) }
+                if let one = self.state.correspondents.dropFirst().first?.id { self.state.toggleCorrespondent(one) }
+            },
+            {
+                snap("11-filter-excluded-light.png")
+                self.window?.appearance = dark
+                self.sidebarVC.toggleAllSections()
+                self.state.clearCorrespondentFilters()
+                for item in self.state.correspondents.prefix(2) {
+                    self.state.toggleCorrespondent(item.id, exclude: true)
+                }
+            },
+            {
+                checkRows("sections toggled back")
+                snap("11b-filter-excluded-dark.png")
+                self.state.resetFilters()
+                for number in 1...14 {
+                    let name = number == 2 ? "Rechnungen und Belege für die Steuererklärung" : "Beispielansicht \(number)"
+                    self.state.createSavedView(SavedViewPayload(name: name, showInSidebar: true)) { _ in }
+                }
+            },
+            {
+                checkRows("many favourites")
+                if let view = self.state.sidebarSavedViews.first(where: { $0.name.hasPrefix("Rechnungen") }) {
+                    self.state.selectDestination(.savedView(view.id))
+                }
+                self.window?.setContentSize(NSSize(width: 1060, height: 620))
+            },
+            {
+                snap("12-sidebar-many-favorites-dark.png")
+                self.window?.setContentSize(NSSize(width: 960, height: 620))
+                self.state.isSidebarCollapsed = true
+            },
+            {
+                checkRows("collapsed")
+                snap("12b-sidebar-many-favorites-collapsed-dark.png")
+                self.state.isSidebarCollapsed = false
+                self.window?.appearance = light
+                self.state.selectDestination(.dashboard)
+                self.state.showDemoOfFailedViews()
+            },
+            {
+                checkRows("views not loaded")
+                snap("13-views-not-loaded-light.png")
+            }
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                print("Filter pills: \(arePillsRight ? "ok" : "WRONG")")
+                print("Sidebar rows: \(areRowsRight ? "ok" : "WRONG")")
+                completion(arePillsRight && areRowsRight)
+                return
+            }
+            steps[index]()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { run(index + 1) }
+        }
+        run(0)
     }
 
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
@@ -884,7 +1010,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                     print("Clicks at the top edge: \(ok ? "ok" : "BLOCKED")")
                                                     self.checkPartialUpdates(in: [.grid, .list]) { isCurrent in
                                                         print("Partial updates: \(isCurrent ? "ok" : "WRONG")")
-                                                        completion(ok && isCurrent)
+                                                        self.captureFiltersAndSidebar(snap: snap) { areRight in
+                                                            completion(ok && isCurrent && areRight)
+                                                        }
                                                     }
                                                 }
                                             }
