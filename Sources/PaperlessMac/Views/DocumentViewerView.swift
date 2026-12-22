@@ -82,6 +82,10 @@ final class DocumentViewerView: NSView {
         for name in [Notification.Name.PDFViewPageChanged, .PDFViewScaleChanged] {
             NotificationCenter.default.addObserver(self, selector: #selector(pageOrScaleChanged), name: name, object: pdfView)
         }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrollerPreferenceChanged),
+            name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil
+        )
         applyColors()
     }
 
@@ -204,6 +208,7 @@ final class DocumentViewerView: NSView {
         layoutSubtreeIfNeeded()
         pdfView.document = document
         pdfView.autoScales = true
+        useOverlayScrollers()
         pageOrScaleChanged()
         onPagesShown?(document.pageCount)
     }
@@ -286,6 +291,18 @@ final class DocumentViewerView: NSView {
         }
         passwordCard?.reset()
         showPages(of: locked.document, source: .mappedFile(locked.file, password: password))
+    }
+
+    /// Like everywhere else in the app: with a mouse, PDFKit would show a light strip along the edge.
+    @objc private func useOverlayScrollers() {
+        guard let scroll = pdfView.documentView?.enclosingScrollView else { return }
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+    }
+
+    @objc private func scrollerPreferenceChanged() {
+        // PDFKit follows the new preference first.
+        DispatchQueue.main.async { [weak self] in self?.useOverlayScrollers() }
     }
 
     // MARK: - Pages and Scale
@@ -437,7 +454,9 @@ private final class ViewerPillView: NSView {
         put(zoomButton, width: Self.zoomWidth, height: size)
         put(zoomInButton, width: size, height: size, gap: 10)
         put(divider, width: 1, height: 16, gap: 12)
-        put(pageLabel, width: pageWidth, height: ValueStyle.lineHeight(of: Self.textFont), gap: 8)
+        let lineHeight = ValueStyle.lineHeight(of: Self.textFont)
+        pageLabel.place(NSRect(x: x, y: (bounds.height - lineHeight) / 2, width: pageWidth, height: lineHeight))
+        x += pageWidth + 8
         put(fullScreenButton, width: size, height: size)
     }
 

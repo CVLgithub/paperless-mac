@@ -680,10 +680,14 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     private func configureTextBox(_ scroll: OverlayScrollView, containing text: NSTextView) {
-        scroll.documentView = text
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
+        // The text grows along with the box, so both start equally wide.
+        scroll.frame = NSRect(x: 0, y: 0, width: Self.contentWidth, height: text.frame.height)
+        scroll.tile()
+        text.frame = NSRect(origin: .zero, size: scroll.contentSize)
+        scroll.documentView = text
         scroll.wantsLayer = true
         scroll.layer?.cornerRadius = RedesignTheme.radiusSM
         scroll.layer?.borderWidth = 1

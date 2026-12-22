@@ -172,15 +172,6 @@ final class StudiumDocumentEventView: NSView {
             problemLabel.bottomAnchor.constraint(equalTo: problemBox.bottomAnchor, constant: -7)
         ])
 
-        // Hints stack
-        hintsStack.orientation = .vertical
-        hintsStack.alignment = .leading
-        hintsStack.spacing = 5
-        hintsStack.isHidden = true
-        hintsStack.translatesAutoresizingMaskIntoConstraints = false
-        rootStack.addArrangedSubview(hintsStack)
-        hintsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
-
         unsavedLabel.font = RedesignTheme.fontMeta
         unsavedLabel.textColor = RedesignTheme.textTertiary
         unsavedLabel.isHidden = true
@@ -212,6 +203,15 @@ final class StudiumDocumentEventView: NSView {
         rootStack.addArrangedSubview(actionsRow)
         rootStack.addArrangedSubview(renameButton)
 
+        // Hints stack
+        hintsStack.orientation = .vertical
+        hintsStack.alignment = .leading
+        hintsStack.spacing = 5
+        hintsStack.isHidden = true
+        hintsStack.translatesAutoresizingMaskIntoConstraints = false
+        rootStack.addArrangedSubview(hintsStack)
+        hintsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+
         applyAppearance()
     }
 
@@ -224,6 +224,7 @@ final class StudiumDocumentEventView: NSView {
         let hasEvent = assignment?.event != nil
         chooseButton.title = hasEvent ? "Ändern" : "Termin wählen…"
         chooseButton.pillStyle = hasEvent ? .neutral : .accentSoft
+        chooseButton.imagePosition = hasEvent ? .noImage : .imageLeading
 
         guard let assignment = assignment else {
             colorDot.isHidden = true

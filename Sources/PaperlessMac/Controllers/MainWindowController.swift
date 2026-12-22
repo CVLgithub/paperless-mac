@@ -87,7 +87,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case studiumCalendar, studiumEvents, studiumProblems, studiumSettings, settings
     }
 
+    /// Pages stretch with the window only while they are shown. Hidden ones keep their size: they cost
+    /// nothing when the window is resized, and their contents cannot keep it from getting narrower.
+    private struct PageConstraints {
+        let stretching: [NSLayoutConstraint]
+        let width: NSLayoutConstraint
+        let height: NSLayoutConstraint
+    }
+
     private var pageViews: [Page: NSView] = [:]
+    private var pageConstraints: [Page: PageConstraints] = [:]
     private var shownPage: Page?
     private let listWorkspace = ListWorkspaceView()
     private var documentViews: [DisplayMode: NSView] = [:]
@@ -273,9 +282,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Only a real page change touches visibility: hiding a view takes the focus from its fields.
     private func show(_ page: Page) {
         guard page != shownPage else { return }
-        if let old = shownPage { pageViews[old]?.isHidden = true }
+        if let old = shownPage, let view = pageViews[old] {
+            view.isHidden = true
+            setStretching(false, old, view)
+        }
         shownPage = page
         if let view = pageViews[page] {
+            setStretching(true, page, view)
             view.isHidden = false
             if page == .documents, listWorkspace.bounds.width > 100,
                abs(listWorkspace.bounds.width - filterBarWidth) > 0.5 {
@@ -292,10 +305,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let topAnchorTarget = (page == .documents) ? workspaceContainer.topAnchor : topBar.bottomAnchor
         NSLayoutConstraint.activate([
             view.topAnchor.constraint(equalTo: topAnchorTarget),
-            view.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
-            view.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor)
+            view.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor)
         ])
+        let constraints = PageConstraints(
+            stretching: [
+                view.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
+                view.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor)
+            ],
+            width: view.widthAnchor.constraint(equalToConstant: 0),
+            height: view.heightAnchor.constraint(equalToConstant: 0)
+        )
+        pageConstraints[page] = constraints
+        NSLayoutConstraint.activate(constraints.stretching)
+    }
+
+    private func setStretching(_ isStretching: Bool, _ page: Page, _ view: NSView) {
+        guard let constraints = pageConstraints[page] else { return }
+        if isStretching {
+            NSLayoutConstraint.deactivate([constraints.width, constraints.height])
+            NSLayoutConstraint.activate(constraints.stretching)
+            // The window may have another size now than when the page was last seen.
+            if abs(view.frame.width - workspaceContainer.bounds.width) > 0.5 { workspaceContainer.layoutSubtreeIfNeeded() }
+        } else if view.frame.width > 100 { // otherwise it has never been laid out
+            constraints.width.constant = view.frame.width
+            constraints.height.constant = view.frame.height
+            NSLayoutConstraint.deactivate(constraints.stretching)
+            NSLayoutConstraint.activate([constraints.width, constraints.height])
+        }
     }
 
     /// X5: Full-height grid/list scroll view glides underneath `topBar`; `filterBar` tracks
@@ -1778,6 +1814,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                     snapComposited("10b-detail-minimum-size-composited.png")
                                                     let detailWidth = window.contentView?.bounds.width ?? 0
                                                     let fits = listWidth == 960 && detailWidth == 1060
+                                                    let widths = self.pageViews.map { "\($0.key) \(Int($0.value.fittingSize.width))" }
+                                                    print("Narrowest pages: \(widths.sorted().joined(separator: ", ")), top bar \(Int(self.topBar.fittingSize.width))")
                                                     print("Smallest windows: \(fits ? "ok" : "WRONG (\(listWidth), \(detailWidth))")")
                                                     self.state.closeDocumentDetail()
                                                     let ok = self.checkClicksAtTopEdge()
