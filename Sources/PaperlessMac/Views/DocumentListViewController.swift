@@ -33,7 +33,14 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
     private var groups: [DocumentTimeGroup] = []
     private var shownListIdentity: Int?
     private var isRestoringSelection = false
+    private var topContentInset: CGFloat = 0
+    private var hasScrolledToInitialTop = false
+    private var emptyStateCenterYConstraint: NSLayoutConstraint?
     private lazy var emptyState = DocumentEmptyStateView(onRetry: { [weak self] in self?.state.reloadDocuments() })
+
+    var contentScrollView: NSScrollView { scrollView }
+    var onScrollOffsetChanged: ((CGFloat) -> Void)?
+    var currentScrollOffset: CGFloat { scrollView.contentView.bounds.origin.y + topContentInset }
 
     init(
         state: AppState,
@@ -77,6 +84,8 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 84, right: 0)
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(scrollView)
@@ -90,15 +99,54 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         emptyState.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(emptyState)
 
+        let centerY = emptyState.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: -24)
+        emptyStateCenterYConstraint = centerY
+
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
+            scrollView.topAnchor.constraint(equalTo: root.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
             emptyState.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            emptyState.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: -24)
+            centerY
         ])
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        if !hasScrolledToInitialTop, topContentInset > 0, scrollView.contentView.bounds.height > 0 {
+            hasScrolledToInitialTop = true
+            scrollToTop()
+        }
+    }
+
+    /// Reserves room at the top for the translucent top bar and scrolling filter header (X5).
+    func setTopInset(_ inset: CGFloat) {
+        let clamped = max(0, inset)
+        guard abs(clamped - topContentInset) > 0.5 || abs(scrollView.contentInsets.top - clamped) > 0.5 else { return }
+        let hadInset = scrollView.contentInsets.top > 0
+        let oldOffset = hadInset ? (scrollView.contentView.bounds.origin.y + topContentInset) : 0
+        topContentInset = clamped
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: clamped, left: 0, bottom: 84, right: 0)
+        scrollView.scrollerInsets = NSEdgeInsets(top: RedesignTheme.topbarHeight, left: 0, bottom: 0, right: 0)
+        let targetY = max(-clamped, oldOffset - clamped)
+        if abs(scrollView.contentView.bounds.origin.y - targetY) > 0.5 {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        emptyStateCenterYConstraint?.constant = max(0, clamped - RedesignTheme.topbarHeight) * 0.35
+    }
+
+    func scrollToOffset(_ offset: CGFloat) {
+        let docHeight = tableView.bounds.height
+        let visibleHeight = scrollView.contentView.bounds.height
+        let maxOffset = max(0, docHeight + topContentInset + 84 - visibleHeight)
+        let targetY = min(max(0, offset), maxOffset) - topContentInset
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        onScrollOffsetChanged?(currentScrollOffset)
     }
 
     deinit {
@@ -123,7 +171,7 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         case .reload:
             reload(with: newGroups)
         }
-        if isNewList, shownListIdentity != nil, update != .unchanged { scrollToTop() }
+        if isNewList && (shownListIdentity == nil || update != .unchanged) { scrollToTop() }
         shownListIdentity = state.listIdentity
     }
 
@@ -217,13 +265,19 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         }
     }
 
-    private func scrollToTop() {
-        guard scrollView.contentView.bounds.origin.y != 0 else { return }
-        scrollView.contentView.scroll(to: .zero)
+    func scrollToTop() {
+        let topY = -topContentInset
+        guard abs(scrollView.contentView.bounds.origin.y - topY) > 0.5 else {
+            onScrollOffsetChanged?(0)
+            return
+        }
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: topY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        onScrollOffsetChanged?(0)
     }
 
     @objc private func scrollBoundsDidChange(_ notification: Notification) {
+        onScrollOffsetChanged?(currentScrollOffset)
         let clip = scrollView.contentView
         let docHeight = tableView.bounds.height
         let visibleBottom = clip.bounds.origin.y + clip.bounds.height

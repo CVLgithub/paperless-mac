@@ -102,16 +102,7 @@ final class NavigationHistoryTests: XCTestCase {
 
     func testDemoStoreSortsByDocumentTypeName() {
         let store = DemoStore()
-        let asc = store.filteredDocuments(
-            searchText: "",
-            inboxOnly: false,
-            savedView: nil,
-            selectedTagIDs: [],
-            selectedCorrespondentIDs: [],
-            excludedCorrespondentIDs: [],
-            selectedDocumentTypeIDs: [],
-            excludedDocumentTypeIDs: [],
-            advancedFilter: nil,
+        let asc = store.filterDocuments(
             sortField: "document_type__name",
             sortReverse: false
         )
@@ -123,16 +114,7 @@ final class NavigationHistoryTests: XCTestCase {
                 XCTAssertTrue(pair.0.localizedCaseInsensitiveCompare(pair.1) != .orderedDescending, "\(pair.0) > \(pair.1)")
             }
         }
-        let desc = store.filteredDocuments(
-            searchText: "",
-            inboxOnly: false,
-            savedView: nil,
-            selectedTagIDs: [],
-            selectedCorrespondentIDs: [],
-            excludedCorrespondentIDs: [],
-            selectedDocumentTypeIDs: [],
-            excludedDocumentTypeIDs: [],
-            advancedFilter: nil,
+        let desc = store.filterDocuments(
             sortField: "document_type__name",
             sortReverse: true
         )

@@ -86,8 +86,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private var pageViews: [Page: NSView] = [:]
     private var shownPage: Page?
-    private let listWorkspace = NSView()
+    private let listWorkspace = ListWorkspaceView()
     private var documentViews: [DisplayMode: NSView] = [:]
+    private var filterBarHeight: CGFloat = 0
+    private var filterBarWidth: CGFloat = 0
+    private var isUpdatingFilterBarMetrics = false
     private var bulkBarPresenter: FadingPresenter?
 
     // Overlays & Banners
@@ -148,6 +151,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             return false
         }
+        window.onNavigateBack = { [weak self] in self?.state.goBack() }
+        window.onNavigateForward = { [weak self] in self?.state.goForward() }
 
         openLoginClosure = { [weak self] in self?.presentLoginSheet(showsCancel: true) }
         exportCurrentClosure = { [weak self] in
@@ -279,43 +284,128 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         pageViews[page] = view
         view.isHidden = false
         view.translatesAutoresizingMaskIntoConstraints = false
-        workspaceContainer.addSubview(view, positioned: .below, relativeTo: toastBanner)
+        // Place pages below topBar so the document workspace can glide under the translucent topBar (X5).
+        workspaceContainer.addSubview(view, positioned: .below, relativeTo: topBar)
+        let topAnchorTarget = (page == .documents) ? workspaceContainer.topAnchor : topBar.bottomAnchor
         NSLayoutConstraint.activate([
-            view.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            view.topAnchor.constraint(equalTo: topAnchorTarget),
             view.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
             view.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor)
         ])
     }
 
-    /// Filter bar on top of grid or list, with the floating bulk bar.
+    /// X5: Full-height grid/list scroll view glides underneath `topBar`; `filterBar` tracks
+    /// scroll position via manual frame updates (no second scroll view, no Auto Layout during scroll).
     private func makeListWorkspace() -> NSView {
-        filterBar.translatesAutoresizingMaskIntoConstraints = false
+        listWorkspace.wantsLayer = true
+        listWorkspace.onWidthChanged = { [weak self] _ in
+            self?.updateFilterBarMetrics()
+        }
+
+        filterBar.translatesAutoresizingMaskIntoConstraints = true
+        filterBar.onHeightMayHaveChanged = { [weak self] in
+            self?.updateFilterBarMetrics()
+        }
+        filterBar.scrollForwardTarget = { [weak self] in
+            self?.activeDocumentScrollView
+        }
         listWorkspace.addSubview(filterBar)
-        NSLayoutConstraint.activate([
-            filterBar.topAnchor.constraint(equalTo: listWorkspace.topAnchor),
-            filterBar.leadingAnchor.constraint(equalTo: listWorkspace.leadingAnchor),
-            filterBar.trailingAnchor.constraint(equalTo: listWorkspace.trailingAnchor)
-        ])
         return listWorkspace
+    }
+
+    private var activeDocumentScrollView: NSScrollView? {
+        if state.displayMode == .grid {
+            return documentViews[.grid] != nil ? gridVC.contentScrollView : nil
+        }
+        return documentViews[.list] != nil ? listVC.contentScrollView : nil
+    }
+
+    private var activeDocumentScrollOffset: CGFloat {
+        if state.displayMode == .grid {
+            return documentViews[.grid] != nil ? gridVC.currentScrollOffset : 0
+        }
+        return documentViews[.list] != nil ? listVC.currentScrollOffset : 0
     }
 
     private func showDocumentView(_ mode: DisplayMode) {
         for (other, view) in documentViews where other != mode { view.setIsHidden(true) }
         if let view = documentViews[mode] {
             view.setIsHidden(false)
+            if filterBarHeight > 0 {
+                let inset = RedesignTheme.topbarHeight + filterBarHeight
+                if mode == .grid { gridVC.setTopInset(inset) } else { listVC.setTopInset(inset) }
+            }
+            positionFilterBar(forScrollOffset: activeDocumentScrollOffset)
             return
         }
-        let view = mode == .grid ? gridVC.view : listVC.view
+        let view: NSView
+        if mode == .grid {
+            view = gridVC.view
+            gridVC.onScrollOffsetChanged = { [weak self] offset in
+                guard self?.state.displayMode == .grid else { return }
+                self?.positionFilterBar(forScrollOffset: offset)
+            }
+        } else {
+            view = listVC.view
+            listVC.onScrollOffsetChanged = { [weak self] offset in
+                guard self?.state.displayMode == .list else { return }
+                self?.positionFilterBar(forScrollOffset: offset)
+            }
+        }
         documentViews[mode] = view
         view.translatesAutoresizingMaskIntoConstraints = false
-        listWorkspace.addSubview(view, positioned: .above, relativeTo: filterBar)
+        listWorkspace.addSubview(view, positioned: .below, relativeTo: filterBar)
         NSLayoutConstraint.activate([
-            view.topAnchor.constraint(equalTo: filterBar.bottomAnchor),
+            view.topAnchor.constraint(equalTo: listWorkspace.topAnchor),
             view.leadingAnchor.constraint(equalTo: listWorkspace.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: listWorkspace.trailingAnchor),
             view.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor)
         ])
+        if filterBarHeight > 0 {
+            let inset = RedesignTheme.topbarHeight + filterBarHeight
+            if mode == .grid { gridVC.setTopInset(inset) } else { listVC.setTopInset(inset) }
+        }
+    }
+
+    private func updateFilterBarMetrics() {
+        guard !isUpdatingFilterBarMetrics, pageViews[.documents] != nil else { return }
+        let sidebar = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
+        let fallbackWidth = max(320, (window?.contentView?.bounds.width ?? 1320) - sidebar - 2 * RedesignTheme.shellGap)
+        let width = listWorkspace.bounds.width > 100 ? listWorkspace.bounds.width : fallbackWidth
+        isUpdatingFilterBarMetrics = true
+        let height = filterBar.fittingHeight(forWidth: width)
+        isUpdatingFilterBarMetrics = false
+
+        let changed = abs(height - filterBarHeight) > 0.5 || abs(width - filterBarWidth) > 0.5
+        filterBarHeight = height
+        filterBarWidth = width
+        if changed {
+            let inset = RedesignTheme.topbarHeight + height
+            if documentViews[.grid] != nil { gridVC.setTopInset(inset) }
+            if documentViews[.list] != nil { listVC.setTopInset(inset) }
+        }
+        positionFilterBar(forScrollOffset: activeDocumentScrollOffset)
+    }
+
+    private func positionFilterBar(forScrollOffset scrollOffset: CGFloat) {
+        let height = filterBarHeight
+        guard height > 0 else { return }
+        let y = RedesignTheme.topbarHeight - scrollOffset
+        if y + height <= 0 {
+            if !filterBar.isHidden { filterBar.isHidden = true }
+            return
+        }
+        if filterBar.isHidden { filterBar.isHidden = false }
+        let target = NSRect(
+            x: 0,
+            y: listWorkspace.roundedToPixel(y),
+            width: filterBarWidth,
+            height: height
+        )
+        if filterBar.frame != target {
+            filterBar.frame = target
+        }
     }
 
     private func refreshBulkBar() {
@@ -474,7 +564,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static let sidebarIgnores: StateChange = [
         .documents, .selection, .listStatus, .filters, .badges, .uploads, .versionInbox
     ]
-    private static let topBarIgnores: StateChange = [.badges, .selection, .trash, .counters, .studium]
+    private static let topBarIgnores: StateChange = [.badges, .trash, .counters, .studium]
     private static let documentsIgnore: StateChange = [.tasks, .uploads, .trash, .versionInbox, .counters, .studium]
     private static let detailIgnores: StateChange = [
         .selection, .listStatus, .badges, .counters, .tasks, .uploads, .trash, .versionInbox
@@ -526,11 +616,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func refreshDocumentsPage() {
         showDocumentView(state.displayMode)
         filterBar.refresh()
+        if filterBarHeight == 0 {
+            updateFilterBarMetrics()
+        }
         if state.displayMode == .grid {
             gridVC.refresh()
         } else {
             listVC.refresh()
         }
+        positionFilterBar(forScrollOffset: activeDocumentScrollOffset)
         refreshBulkBar()
     }
 
@@ -767,6 +861,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         state.clearDocumentTypeFilters()
+        gridVC.scrollToTop()
         click(types[0], right: true)
         var ok = isRight("right click excludes", QuickFilter(excluded: [types[0]]))
         click(types[1])
@@ -862,6 +957,126 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             steps[index]()
             state.flushPendingChanges()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { run(index + 1) }
+        }
+        run(0)
+    }
+
+    /// Step 2 verification: history navigation (T1), wrapping correspondents (F3), upload ring (T7),
+    /// scrolling header under translucent / solid top bar (X5, T6).
+    private func captureStep2States(snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void) {
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+        var historyOk = false
+        var correspondentsOk = false
+        var scrollHeaderOk = false
+
+        let steps: [() -> Void] = [
+            {
+                // Restore clean demo state after views-not-loaded test.
+                self.state.activateDemoMode()
+                self.window?.setContentSize(NSSize(width: 1320, height: 840))
+                self.window?.appearance = light
+                self.state.isGlassEnabled = true
+                self.state.isSidebarCollapsed = false
+                self.state.displayMode = .grid
+
+                // T1: Navigate pages, filters and open document, then step back and forward.
+                self.state.selectDestination(.dashboard)
+                self.state.selectDestination(.allDocuments)
+                if let typeID = self.state.documentTypes.first?.id {
+                    self.state.toggleDocumentType(typeID)
+                }
+                if let doc = self.state.documents.first {
+                    self.state.openDocumentDetail(doc)
+                }
+                let canBackFromDoc = self.state.canGoBack && self.state.openDocument != nil
+                self.state.goBack()
+                let backToFiltered = self.state.openDocument == nil && !self.state.documentTypeFilter.isEmpty
+                self.state.goBack()
+                let backToUnfiltered = self.state.documentTypeFilter.isEmpty && self.state.destination == .allDocuments
+                self.state.goBack()
+                let backToDashboard = self.state.destination == .dashboard
+                self.state.goForward()
+                self.state.goForward()
+                let forwardToFiltered = self.state.destination == .allDocuments && !self.state.documentTypeFilter.isEmpty
+                self.state.goForward()
+                let forwardToDoc = self.state.openDocument != nil
+                historyOk = canBackFromDoc && backToFiltered && backToUnfiltered && backToDashboard && forwardToFiltered && forwardToDoc
+                if !historyOk {
+                    print("History navigation failed: \(canBackFromDoc) \(backToFiltered) \(backToUnfiltered) \(backToDashboard) \(forwardToFiltered) \(forwardToDoc)")
+                }
+                self.state.closeDocumentDetail()
+                self.state.resetFilters()
+                self.state.selectDestination(.allDocuments)
+            },
+            {
+                // X5: Scroll down so filter bar scrolls completely out of sight under topBar.
+                self.window?.layoutIfNeeded()
+                self.gridVC.scrollToOffset(280)
+                self.window?.layoutIfNeeded()
+                scrollHeaderOk = self.filterBar.isHidden && self.gridVC.currentScrollOffset >= 200
+                if !scrollHeaderOk {
+                    print("Scroll header failed: hidden=\(self.filterBar.isHidden) offset=\(self.gridVC.currentScrollOffset)")
+                }
+                snap("14-scrolled-light.png")
+                self.window?.appearance = dark
+                self.refreshAllUI()
+            },
+            {
+                snap("14b-scrolled-dark.png")
+                self.window?.appearance = light
+                self.gridVC.scrollToTop()
+                // F3: Activate last correspondent at narrow-ish width so it is hidden in row 1 -> blue expand button.
+                self.window?.setContentSize(NSSize(width: 1060, height: 620))
+                self.window?.layoutIfNeeded()
+                if let lastCorr = self.state.correspondents.last?.id {
+                    self.state.toggleCorrespondent(lastCorr)
+                }
+            },
+            {
+                self.window?.layoutIfNeeded()
+                let overflow = self.filterBar.hasCorrespondentOverflow
+                let hiddenActive = self.filterBar.hasHiddenActiveCorrespondent
+                snap("15-correspondents-overflow-hidden-active-light.png")
+                self.filterBar.setCorrespondentsExpanded(true)
+                self.window?.layoutIfNeeded()
+                let expandedClearsHidden = !self.filterBar.hasHiddenActiveCorrespondent
+                correspondentsOk = overflow && hiddenActive && expandedClearsHidden
+                if !correspondentsOk {
+                    print("Correspondents overflow failed: overflow=\(overflow) hiddenActive=\(hiddenActive) expandedClears=\(expandedClearsHidden)")
+                }
+            },
+            {
+                snap("15b-correspondents-expanded-light.png")
+                self.filterBar.setCorrespondentsExpanded(false)
+                self.state.resetFilters()
+                // T7 + T6: Active upload ring pill + glass disabled (solid topBar fallback) while scrolled.
+                self.window?.setContentSize(NSSize(width: 1320, height: 840))
+                self.state.isGlassEnabled = false
+                self.state.setDemoUploads([
+                    UploadQueueItem(id: UUID(), fileName: "Beispielrechnung.pdf", progress: 0.64, status: .uploading, taskId: nil)
+                ])
+                self.window?.layoutIfNeeded()
+                self.gridVC.scrollToOffset(240)
+            },
+            {
+                snap("16-upload-ring-and-no-glass-light.png")
+                self.state.setDemoUploads([])
+                self.state.isGlassEnabled = true
+                self.gridVC.scrollToTop()
+            }
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                print("History navigation: \(historyOk ? "ok" : "WRONG")")
+                print("Correspondents overflow: \(correspondentsOk ? "ok" : "WRONG")")
+                print("Scroll header: \(scrollHeaderOk ? "ok" : "WRONG")")
+                completion(historyOk && correspondentsOk && scrollHeaderOk)
+                return
+            }
+            steps[index]()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { run(index + 1) }
         }
         run(0)
     }
@@ -1011,7 +1226,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                     self.checkPartialUpdates(in: [.grid, .list]) { isCurrent in
                                                         print("Partial updates: \(isCurrent ? "ok" : "WRONG")")
                                                         self.captureFiltersAndSidebar(snap: snap) { areRight in
-                                                            completion(ok && isCurrent && areRight)
+                                                            self.captureStep2States(snap: snap) { step2Right in
+                                                                completion(ok && isCurrent && areRight && step2Right)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1151,10 +1368,42 @@ private final class ToastBannerView: NSView {
     }
 }
 
+private final class ListWorkspaceView: NSView {
+    var onWidthChanged: ((CGFloat) -> Void)?
+    private var lastWidth: CGFloat = 0
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        if bounds.width > 100, abs(bounds.width - lastWidth) > 0.5 {
+            lastWidth = bounds.width
+            onWidthChanged?(bounds.width)
+        }
+    }
+}
+
 private final class EscHandlingWindow: NSWindow {
     var onEscapeKey: (() -> Bool)?
+    var onNavigateBack: (() -> Void)?
+    var onNavigateForward: (() -> Void)?
     /// CI runners have small displays; screenshots still need the real window size.
     var ignoresScreenBounds = false
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if attachedSheet == nil, mods == .command, !(firstResponder is NSTextView) {
+            if event.keyCode == 123 { // Left arrow
+                onNavigateBack?()
+                return true
+            }
+            if event.keyCode == 124 { // Right arrow
+                onNavigateForward?()
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         return ignoresScreenBounds ? frameRect : super.constrainFrameRect(frameRect, to: screen)

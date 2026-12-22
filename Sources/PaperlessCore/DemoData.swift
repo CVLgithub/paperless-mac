@@ -769,7 +769,7 @@ public struct DemoDataset {
         case "title":
             return order({ $0.displayTitle }, { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
         case "document_type__name":
-            let typeNames = Dictionary(uniqueKeysWithValues: dataset.documentTypes.map { ($0.id, $0.name) })
+            let typeNames = Dictionary(uniqueKeysWithValues: documentTypes.map { ($0.id, $0.name) })
             return order({ doc -> (Int, String) in
                 if let id = doc.documentType, let name = typeNames[id], !name.isEmpty {
                     return (0, name)
