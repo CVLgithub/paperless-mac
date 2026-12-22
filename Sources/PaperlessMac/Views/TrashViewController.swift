@@ -675,7 +675,8 @@ private final class TrashRowCellView: NSTableCellView {
 
             deletedDateLabel.leadingAnchor.constraint(equalTo: titleRowStack.leadingAnchor),
             deletedDateLabel.topAnchor.constraint(equalTo: metaLabel.bottomAnchor, constant: 2),
-            deletedDateLabel.trailingAnchor.constraint(lessThanOrEqualTo: pagesLabel.leadingAnchor, constant: -12),
+            // Runs below the number of pages, so the time is not cut off in a narrow window.
+            deletedDateLabel.trailingAnchor.constraint(lessThanOrEqualTo: actionsStack.leadingAnchor, constant: -12),
 
             actionsStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
             actionsStack.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),

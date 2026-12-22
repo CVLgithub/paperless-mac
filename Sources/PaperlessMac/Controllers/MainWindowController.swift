@@ -1914,7 +1914,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 window.appearance = dark
             },
             {
-                snap("31c-loading-dark.png")
+                Self.capture(["-o", "-l", String(window.windowNumber)], to: file("31c-loading-dark-composited.png"))
                 self.gridVC.setDemoLoading(false)
                 window.appearance = light
                 self.state.selectDestination(.studiumCalendar)
