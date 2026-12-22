@@ -799,6 +799,11 @@ private final class CardRootView: NSView {
     var onAppearanceChanged: (() -> Void)?
     var onLayout: (() -> Void)?
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         onLayout?()

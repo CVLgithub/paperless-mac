@@ -570,6 +570,11 @@ private final class FilterPillButton: NSView {
         needsLayout = true
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         guard let pill = pill else { return }

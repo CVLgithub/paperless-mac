@@ -524,6 +524,11 @@ private final class DocumentListRowCellView: NSTableCellView {
         super.setFrameSize(newSize)
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         cardView.frame = NSRect(x: 0, y: 1, width: bounds.width, height: max(0, bounds.height - 2))
@@ -570,7 +575,9 @@ private final class DocumentListRowCellView: NSTableCellView {
 
         if let badge = studiumBadge, !badge.isHidden {
             let size = badge.fittingSize
-            badge.frame = NSRect(x: right - size.width, y: centered(size.height), width: size.width, height: size.height)
+            badge.frame = roundedToPixels(
+                NSRect(x: right - size.width, y: centered(size.height), width: size.width, height: size.height)
+            )
             right -= size.width
         } else {
             right -= Self.emptyBadgeWidth

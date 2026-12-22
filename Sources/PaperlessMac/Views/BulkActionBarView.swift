@@ -87,9 +87,6 @@ final class BulkActionBarView: NSView {
     private func setup() {
         wantsLayer = true
         layer?.masksToBounds = false
-        layer?.shadowOpacity = 0.22
-        layer?.shadowRadius = 20
-        layer?.shadowOffset = NSSize(width: 0, height: -8)
 
         glassSurface.isGlassEnabled = state.isGlassEnabled
         glassSurface.translatesAutoresizingMaskIntoConstraints = false
@@ -201,23 +198,6 @@ final class BulkActionBarView: NSView {
         ])
     }
 
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if bounds.width >= 40 && bounds.height >= 40 {
-            layer?.shadowPath = CGPath(
-                roundedRect: bounds,
-                cornerWidth: 20,
-                cornerHeight: 20,
-                transform: nil
-            )
-        } else {
-            layer?.shadowPath = nil
-        }
-        CATransaction.commit()
-    }
-
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyColors()
@@ -228,7 +208,6 @@ final class BulkActionBarView: NSView {
         let dividerColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         leftDivider.layer?.backgroundColor = dividerColor
         rightDivider.layer?.backgroundColor = dividerColor
-        layer?.shadowColor = RedesignTheme.resolveCGColor(NSColor.black, for: appearance)
     }
 
     // MARK: - Actions

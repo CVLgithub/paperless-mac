@@ -255,7 +255,7 @@ final class DocumentEmptyStateView: NSView {
 extension NSView {
     /// Sets the frame from the rectangle the layout engine would use for the visible contents.
     func place(_ alignmentRect: NSRect) {
-        let scale = window?.backingScaleFactor ?? 2
+        let scale = pixelsPerPoint
         let newFrame = frame(forAlignmentRect: NSRect(
             x: roundedToPixel(alignmentRect.minX),
             y: roundedToPixel(alignmentRect.minY),
@@ -272,8 +272,13 @@ extension NSView {
         return NSRect(x: x, y: y, width: roundedToPixel(rect.maxX) - x, height: roundedToPixel(rect.maxY) - y)
     }
 
+    /// Views are often laid out before they are in a window.
+    private var pixelsPerPoint: CGFloat {
+        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    }
+
     func roundedToPixel(_ value: CGFloat) -> CGFloat {
-        let scale = window?.backingScaleFactor ?? 2
+        let scale = pixelsPerPoint
         return floor(value * scale + 0.5) / scale
     }
 }
