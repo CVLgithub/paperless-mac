@@ -67,7 +67,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         var saveViewClosure: (() -> Void)?
         var hostWindowClosure: (() -> NSWindow?)?
 
-        self.sidebarVC = SidebarViewController(state: state, windowStyle: window.styleMask)
+        self.sidebarVC = SidebarViewController(state: state)
 
         self.settingsVC = SettingsViewController(
             state: state,
@@ -192,7 +192,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         setupLayout()
-        WindowButtonsView.setOriginalsHidden(true, in: window)
+        window.hidesSystemButtons = true
         setupGlobalDragIn()
         observeState()
         refreshAllUI()
@@ -397,7 +397,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func setFullScreenChrome(_ fullScreen: Bool) {
         sidebarVC.showsWindowButtons = !fullScreen
-        if let window = window { WindowButtonsView.setOriginalsHidden(!fullScreen, in: window) }
+        (window as? EscHandlingWindow)?.hidesSystemButtons = !fullScreen
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) {
@@ -959,6 +959,24 @@ private final class EscHandlingWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         return ignoresScreenBounds ? frameRect : super.constrainFrameRect(frameRect, to: screen)
     }
+
+    /// The sidebar shows its own buttons. In full screen the originals slide in with the menu bar.
+    var hidesSystemButtons = false {
+        didSet {
+            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                standardWindowButton(type)?.isHidden = hidesSystemButtons
+            }
+        }
+    }
+
+    // The `perform…` variants simulate a click on the system buttons; don't depend on hidden ones.
+    override func performClose(_ sender: Any?) {
+        guard attachedSheet == nil else { NSSound.beep(); return }
+        if delegate?.windowShouldClose?(self) ?? true { close() }
+    }
+
+    override func performMiniaturize(_ sender: Any?) { miniaturize(sender) }
+    override func performZoom(_ sender: Any?) { zoom(sender) }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, onEscapeKey?() == true {

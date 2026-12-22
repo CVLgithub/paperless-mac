@@ -1,24 +1,18 @@
 import AppKit
 
-/// Close, minimise and zoom as ordinary subviews, so they can sit in the sidebar header.
-/// AppKit resets the position of a window's own buttons on every title bar layout; these are
-/// separate system buttons, while the originals stay hidden.
+/// Close, minimise and zoom for the sidebar header.
+/// Drawn by the app: AppKit moves its own buttons back on every title bar layout, and copies of them
+/// behave differently between macOS versions. The originals are hidden and only return in full screen.
 final class WindowButtonsView: NSView {
-    static let size = NSSize(width: 54, height: 16)
-    private static let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+    static let size = NSSize(width: 52, height: 14)
 
-    private var buttons: [NSButton] = []
-    private var isHovered = false
+    private let buttons = TrafficLightButton.Kind.allCases.map { TrafficLightButton(kind: $0) }
     private var tracking: NSTrackingArea?
 
-    init(styleMask: NSWindow.StyleMask) {
-        super.init(frame: NSRect(origin: .zero, size: Self.size))
-        buttons = Self.types.compactMap { NSWindow.standardWindowButton($0, for: styleMask) }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         for (index, button) in buttons.enumerated() {
-            button.setFrameOrigin(NSPoint(
-                x: CGFloat(index) * 20,
-                y: ((Self.size.height - button.frame.height) / 2).rounded()
-            ))
+            button.frame = NSRect(x: CGFloat(index) * 20, y: 1, width: 12, height: 12)
             addSubview(button)
         }
     }
@@ -27,19 +21,7 @@ final class WindowButtonsView: NSView {
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
-    override var intrinsicContentSize: NSSize { return Self.size }
     override var mouseDownCanMoveWindow: Bool { return false }
-
-    /// In full screen the originals are needed: they slide in together with the menu bar.
-    static func setOriginalsHidden(_ hidden: Bool, in window: NSWindow) {
-        for type in types { window.standardWindowButton(type)?.isHidden = hidden }
-    }
-
-    /// The system buttons ask their superview whether to show their symbols (×, –, +).
-    @objc(_mouseInGroup:)
-    func mouseInGroup(_ button: NSButton) -> Bool {
-        return isHovered
-    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -62,11 +44,109 @@ final class WindowButtonsView: NSView {
         tracking = area
     }
 
-    override func mouseEntered(with event: NSEvent) { isHovered = true; redrawButtons() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; redrawButtons() }
+    override func mouseEntered(with event: NSEvent) { buttons.forEach { $0.showsSymbol = true } }
+    override func mouseExited(with event: NSEvent) { buttons.forEach { $0.showsSymbol = false } }
 
     @objc private func redrawButtons() {
         buttons.forEach { $0.needsDisplay = true }
+    }
+}
+
+private final class TrafficLightButton: NSButton {
+    enum Kind: CaseIterable {
+        case close, minimize, zoom
+    }
+
+    var showsSymbol = false {
+        didSet { needsDisplay = true }
+    }
+
+    private let kind: Kind
+
+    init(kind: Kind) {
+        self.kind = kind
+        super.init(frame: .zero)
+        title = ""
+        isBordered = false
+        focusRingType = .none
+        target = self
+        action = #selector(clicked)
+        switch kind {
+        case .close:
+            setAccessibilitySubrole(.closeButton)
+            setAccessibilityLabel("Fenster schließen")
+        case .minimize:
+            setAccessibilitySubrole(.minimizeButton)
+            setAccessibilityLabel("Im Dock ablegen")
+        case .zoom:
+            setAccessibilitySubrole(.fullScreenButton)
+            setAccessibilityLabel("Vollbild")
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var mouseDownCanMoveWindow: Bool { return false }
+
+    /// Like the system buttons: usable while the window is in the background.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { return true }
+
+    @objc private func clicked() {
+        switch kind {
+        case .close: window?.performClose(nil)
+        case .minimize: window?.performMiniaturize(nil)
+        case .zoom:
+            if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
+                window?.performZoom(nil)
+            } else {
+                window?.toggleFullScreen(nil)
+            }
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let circle = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.25, dy: 0.25))
+        let isActive = window?.isKeyWindow == true || window?.isMainWindow == true || showsSymbol
+        var fill = RedesignTheme.borderStrong
+        if isActive {
+            switch kind {
+            case .close: fill = NSColor(srgbRed: 1.0, green: 0.37, blue: 0.34, alpha: 1)
+            case .minimize: fill = NSColor(srgbRed: 1.0, green: 0.74, blue: 0.18, alpha: 1)
+            case .zoom: fill = NSColor(srgbRed: 0.16, green: 0.79, blue: 0.26, alpha: 1)
+            }
+        }
+        fill.setFill()
+        circle.fill()
+        if isHighlighted {
+            NSColor(white: 0, alpha: 0.25).setFill()
+            circle.fill()
+        }
+        if showsSymbol { drawSymbol() }
+    }
+
+    private func drawSymbol() {
+        let color = NSColor(white: 0, alpha: 0.55)
+        color.setStroke()
+        color.setFill()
+        let path = NSBezierPath()
+        path.lineWidth = 1.2
+        path.lineCapStyle = .round
+        switch kind {
+        case .close:
+            path.move(to: NSPoint(x: 4, y: 4)); path.line(to: NSPoint(x: 8, y: 8))
+            path.move(to: NSPoint(x: 4, y: 8)); path.line(to: NSPoint(x: 8, y: 4))
+            path.stroke()
+        case .minimize:
+            path.move(to: NSPoint(x: 3.2, y: 6)); path.line(to: NSPoint(x: 8.8, y: 6))
+            path.stroke()
+        case .zoom:
+            // Two triangles pointing to opposite corners. NSButton is flipped, so y grows downwards.
+            path.move(to: NSPoint(x: 3.4, y: 4.6)); path.line(to: NSPoint(x: 3.4, y: 8.6))
+            path.line(to: NSPoint(x: 7.4, y: 8.6)); path.close()
+            path.move(to: NSPoint(x: 8.6, y: 7.4)); path.line(to: NSPoint(x: 8.6, y: 3.4))
+            path.line(to: NSPoint(x: 4.6, y: 3.4)); path.close()
+            path.fill()
+        }
     }
 }
 

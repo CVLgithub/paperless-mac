@@ -36,7 +36,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     )
 
     private let header = WindowDragView()
-    private let windowButtons: WindowButtonsView
+    private let windowButtons = WindowButtonsView()
     private var headerHeight: NSLayoutConstraint?
     private var brandLeading: NSLayoutConstraint?
     private var collapseButtonCenterY: NSLayoutConstraint?
@@ -62,9 +62,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private var expandedConstraints: [NSLayoutConstraint] = []
     private var collapsedConstraints: [NSLayoutConstraint] = []
 
-    init(state: AppState, windowStyle: NSWindow.StyleMask) {
+    init(state: AppState) {
         self.state = state
-        self.windowButtons = WindowButtonsView(styleMask: windowStyle)
         super.init(nibName: nil, bundle: nil)
     }
 
