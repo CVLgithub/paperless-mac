@@ -107,11 +107,18 @@ enum VectorIcons {
         let drawing = self.drawing(of: name)
         let lines = drawing.lines.flatMap { IconOutline($0) }
         let dots = drawing.dots.flatMap { IconOutline($0) }
-        let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
+        let lineWidth = Self.lineWidth(for: size)
+        func paths(scale: CGFloat) -> (lines: CGPath?, dots: CGPath?) {
+            (lines?.path(size: size, scale: scale, lineWidth: lineWidth), dots?.path(size: size, scale: scale, lineWidth: lineWidth))
+        }
+        // Icons are drawn again for every row that scrolls into view, so the displays' paths are ready.
+        var ready: [CGFloat: (lines: CGPath?, dots: CGPath?)] = [:]
+        for scale in Set(NSScreen.screens.map { $0.backingScaleFactor }) { ready[scale] = paths(scale: scale) }
+        let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { [ready] _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             let device = context.userSpaceToDeviceSpaceTransform
             let scale = max(1, hypot(device.a, device.b))
-            let lineWidth = Self.lineWidth(for: size)
+            let shapes = ready[scale] ?? paths(scale: scale)
             // The outlines start at the top left.
             context.translateBy(x: 0, y: size)
             context.scaleBy(x: 1, y: -1)
@@ -120,12 +127,12 @@ enum VectorIcons {
             context.setLineWidth(lineWidth)
             context.setLineCap(.round)
             context.setLineJoin(.round)
-            if let lines = lines {
-                context.addPath(lines.path(size: size, scale: scale, lineWidth: lineWidth))
+            if let lines = shapes.lines {
+                context.addPath(lines)
                 context.strokePath()
             }
-            if let dots = dots {
-                context.addPath(dots.path(size: size, scale: scale, lineWidth: lineWidth))
+            if let dots = shapes.dots {
+                context.addPath(dots)
                 context.fillPath()
             }
             return true
