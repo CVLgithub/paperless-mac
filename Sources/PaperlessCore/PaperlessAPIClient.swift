@@ -1785,6 +1785,7 @@ public final class PaperlessAPIClient {
         ordering: String = "-date_created",
         statuses: [PaperlessTaskStatus]? = nil,
         acknowledged: Bool? = nil,
+        taskId: String? = nil,
         completion: @escaping (Result<Results<PaperlessTask>, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
         var query: [String: String] = [
@@ -1792,6 +1793,7 @@ public final class PaperlessAPIClient {
             "page_size": String(pageSize),
             "ordering": ordering
         ]
+        if let taskId = taskId { query["task_id"] = taskId }
         if let acknowledged = acknowledged {
             query["acknowledged"] = acknowledged ? "true" : "false"
         }

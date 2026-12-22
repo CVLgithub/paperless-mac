@@ -1,0 +1,43 @@
+import Foundation
+
+/// Follows server tasks that were started by uploads. An accepted upload is not a document yet:
+/// the server may still turn the file down, for example as a duplicate. Whatever depends on the
+/// new documents (such as deleting the original) has to wait for `succeeded`.
+public struct ServerTaskWait: Equatable {
+    public enum Outcome: Equatable {
+        case waiting
+        case succeeded
+        case failed(PaperlessTask)
+    }
+
+    /// Not finished yet, in the order of the uploads.
+    public private(set) var open: [String]
+    public private(set) var outcome: Outcome
+
+    public init(taskIds: [String]) {
+        open = taskIds
+        outcome = taskIds.isEmpty ? .succeeded : .waiting
+    }
+
+    /// Takes in what the server answered. Unknown tasks keep waiting: the server may need a moment
+    /// to list them. The first failure decides.
+    public mutating func update(with tasks: [PaperlessTask]) {
+        guard case .waiting = outcome else { return }
+        for task in tasks where open.contains(task.taskId) {
+            switch task.status {
+            case .pending, .started:
+                continue
+            case .success:
+                if let original = task.resultData?["duplicate_of"], !original.isNull {
+                    outcome = .failed(task)
+                    return
+                }
+                open.removeAll { $0 == task.taskId }
+            case .failure, .revoked:
+                outcome = .failed(task)
+                return
+            }
+        }
+        if open.isEmpty { outcome = .succeeded }
+    }
+}

@@ -1411,7 +1411,8 @@ public final class DemoStore {
         fileName: String,
         mimeType: String = "application/pdf",
         fields: PostDocumentFields = PostDocumentFields(),
-        contentPreview: String? = nil
+        contentPreview: String? = nil,
+        pageCount: Int? = nil
     ) -> (document: PaperlessDocument, task: PaperlessTask) {
         synced {
             let now = Date()
@@ -1445,7 +1446,7 @@ public final class DemoStore {
                 originalFileName: fileName,
                 archivedFileName: "\(todayDate)_\(fileName)",
                 archiveSerialNumber: fields.archiveSerialNumber,
-                pageCount: 1,
+                pageCount: max(1, pageCount ?? 1),
                 notes: [],
                 versions: nil,
                 customFields: customFieldInstances,
@@ -1488,7 +1489,11 @@ public final class DemoStore {
     }
 
     @discardableResult
-    public func addVersion(documentId: Int, versionLabel: String? = nil) -> DocumentVersionInfo? {
+    public func addVersion(
+        documentId: Int,
+        versionLabel: String? = nil,
+        pageCount: Int? = nil
+    ) -> DocumentVersionInfo? {
         synced {
             guard let idx = _documents.firstIndex(where: { $0.id == documentId }) else { return nil }
             let doc = _documents[idx]
@@ -1514,7 +1519,12 @@ public final class DemoStore {
                 isRoot: false
             )
             versions.append(newVersion)
-            _documents[idx] = replacing(doc, versions: .some(versions), modified: nowISO)
+            _documents[idx] = replacing(
+                doc,
+                pageCount: pageCount ?? doc.pageCount,
+                versions: .some(versions),
+                modified: nowISO
+            )
             appendHistoryLocked(
                 docId: documentId,
                 action: "update",
@@ -2695,6 +2705,7 @@ public final class DemoStore {
         documentType: Int?? = nil,
         storagePath: Int?? = nil,
         tags: [Int]? = nil,
+        pageCount: Int? = nil,
         notes: [DocumentNote]? = nil,
         versions: [DocumentVersionInfo]?? = nil,
         customFields: [CustomFieldInstance]?? = nil,
@@ -2718,7 +2729,7 @@ public final class DemoStore {
             originalFileName: doc.originalFileName,
             archivedFileName: doc.archivedFileName,
             archiveSerialNumber: doc.archiveSerialNumber,
-            pageCount: doc.pageCount,
+            pageCount: pageCount ?? doc.pageCount,
             notes: notes ?? doc.notes,
             versions: versions ?? doc.versions,
             customFields: customFields ?? doc.customFields,
