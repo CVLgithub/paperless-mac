@@ -162,3 +162,46 @@ Verglichen wurden alle 16 Demo-Bilder mit Lauf 51065995856 (`feat/thumbs-setting
 - Lauf auf einem echten Mac mit Catalina.
 - Betrieb gegen einen echten Server; Netzwerkverhalten ist nur über Unit-Tests mit erfundenen Antworten abgesichert.
 - Die Animationen (P11) sind im Code geprüft, aber nicht im Bewegtbild angesehen.
+
+## 10. Nachprüfung nach dem UI-Umbau
+
+Branch `feat/performance-nach-ui`, ausgehend von `feat/ui-modernisierung` (`304a22d`).
+
+**Stand: umgesetzt, aber noch nicht gebaut, getestet oder nachgemessen.** GitHub hat seit dem 22.12.2026, 21:14 Uhr UTC, für dieses Repo keine macOS-Runner mehr zugeteilt. Die Läufe 51171575261 (CI), 51171910243 (Editor-Benchmark) und 51171910181 (UI-Benchmark) endeten nach etwa 4 Sekunden ohne einen einzigen Schritt. Vermutlich ist das Actions-Kontingent aufgebraucht; die Abrechnung ist mit dem vorhandenen Token nicht lesbar. Bis zu einem grünen Lauf gilt kein Punkt dieses Abschnitts als abgenommen.
+
+**Messung:** `PaperlessMac --benchmark-editor <datei>` (`WorkflowBenchmark.swift`, Workflow `editor-benchmark.yml`) misst, was der UI-Benchmark auslässt: den PDF-Editor mit einer erfundenen Datei von 300 Seiten und die Seite „Probleme“ mit 100 Karten gegen einen erfundenen Server auf demselben Rechner. Der Workflow baut den Stand vor den Änderungen (`1966a4e`) und den neuen und lässt beide abwechselnd laufen.
+
+**Vorher-Werte** aus Lauf 51169924864, Median aus 3 Runden. „Nachher“ fehlt aus dem genannten Grund.
+
+| Messung | Vorher | Nachher |
+|---|---:|---|
+| Schnell getippte Suche (10 Buchstaben), Rechenzeit des Prozesses | 775 ms | offen |
+| Scrollen mit 9000 Treffern, p95 je Schritt (ohne Treffer: 1,1 ms) | 6,6 ms | offen |
+| Freihandstrich, 500 Punkte / 2000 Punkte | 66 ms / 697 ms | offen |
+| Klick auf eine Karte in „Probleme“, Rechenzeit des Main Threads | 382 ms | offen |
+| Klick auf eine Karte, längste Blockade | 96 ms | offen |
+| Klick auf eine Karte, GET-Anfragen (davon `problems/` ohne Filter) | 16 (3) | offen |
+| Aktion in „Termine“ / „Kalender“ / „Einstellungen“, GET-Anfragen | 4 / 3 / 8 | offen |
+| Tastaturfokus bleibt nach dem Klick auf eine andere Karte | nein | offen |
+| Vorschauen nach dem Neuladen der Seitenliste vollständig | nein | offen |
+| Speicher beim Lesen / im Bearbeitungsmodus | 68 / 192 MB | offen |
+
+In diesem Lauf wurde außerdem das geschlossene Fenster nicht freigegeben. Ob das an der App oder an der Messung lag, ist offen: Die Messung hielt Objekte in einem äußeren Autorelease-Pool fest. Das ist in `1966a4e` geändert, aber noch nicht gelaufen. Die Speicherwerte nach dem Sichern und Schließen aus diesem Lauf sind deshalb nicht aufgeführt.
+
+| Punkt | Umsetzung | Status |
+|---|---|---|
+| 1 PDF-Suche | 0,2 s Eingabepause, danach die abbrechbare Hintergrundsuche von PDFKit (`PDFTextSearch`). Jede Änderung am Dokument, Dokumentwechsel, Leeren und Schließen bricht sie ab. Ab 200 Treffern werden nur die Treffer rund um die sichtbaren Seiten markiert; Anzahl und Springen umfassen weiter alle. Return in der Pause startet die Suche sofort | umgesetzt, ungeprüft |
+| 2 Studium lädt doppelt | Eine Änderung erhöht die Datenversion sofort, die sichtbare Seite lädt dadurch genau einmal. Seite und Zähler teilen sich die Anfragen (`SharedLoad`). Antworten von vor einer Änderung werden verworfen und neu angefragt | umgesetzt, Unit-Tests geschrieben, nicht gelaufen |
+| 3 Karten in „Probleme“ | Nur Karten mit anderem Inhalt entstehen neu (`KeyedRowPlan`). Eine laufende Aktion sperrt nur die Knöpfe ihrer Karte. Der Fokus geht auf die Ersatzkarte über | umgesetzt, Unit-Tests geschrieben, nicht gelaufen |
+| 4 Freihand-Vorschau | Die Linie wächst um den neuen Punkt; neu aufgebaut wird sie nur nach Scrollen, Zoomen oder Drehen | umgesetzt, ungeprüft |
+| 5 Vorschauzellen | Eine laufende Vorschau gehört der Zelle, die sie zuletzt verlangt hat; nur deren Ende bricht sie ab | umgesetzt, ungeprüft |
+| M1 `updateViewer` | Hinzufügen und Rückgängig einer Anmerkung kosten zusammen mit dem Zeichnen 2,2 und 1,2 ms | ausgelassen, unter 5 ms |
+| M2 `makeDocument` | Verschieben kostet 7,0 ms, Rückgängig 6,0 ms. Drehen braucht ohne Kopieren der Seiten schon 4,7 ms; für das Kopieren bleiben etwa 2 ms | ausgelassen, unter 5 ms und Risiko für Anmerkungen |
+| M3 Speicher | Die geöffnete Datei wird eingeblendet statt ganz gelesen (`.mappedIfSafe`). Die App ersetzt Dateien nur, sie überschreibt sie nie. Die Daten nach dem Sichern bleiben: Das angezeigte Dokument benutzt dieselben | Teil 1 umgesetzt, Nutzen nicht gemessen; Teil 2 ausgelassen |
+| M4 Scrollen, Textmarker | Mausprüfung im Raster 0,1 ms je Scrollschritt, Textmarker 0,4 ms je Mausereignis. Liste und Startseite wurden nicht einzeln gemessen, prüfen aber auf dieselbe Weise | ausgelassen, unter 5 ms |
+
+Dabei behoben: Eine Studium-Seite, die offen war, bevor die API-Stufe des Servers feststand, lud ausgeblendete Hinweise und manuelle Zuordnungen nicht nach. ⌘R lud an einem echten Server die offene Studium-Seite nicht sicher neu.
+
+**UI-Benchmark:** Lauf 51169924382 lief mit unverändertem Produktivcode und zeigt gegenüber 51165308023 das Rauschen zwischen zwei Läufen, zum Beispiel Raster-Scrollen p95 8,2 statt 6,0 ms und Listen-Scrollen p95 7,4 statt 4,6 ms. Beide Verhaltensprüfungen sind bestanden. Für den neuen Stand gibt es noch keinen Lauf.
+
+**Offen bis zur Abnahme:** CI mit allen Tests, beide Benchmarks, Vergleich der Demo-Bilder mit Lauf 51165300290. Danach bleibt der Lauf auf einem echten Catalina-Mac, vor allem für die Hintergrundsuche von PDFKit.

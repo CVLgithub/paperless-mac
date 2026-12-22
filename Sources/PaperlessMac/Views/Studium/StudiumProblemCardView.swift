@@ -104,7 +104,8 @@ final class StudiumProblemCardView: NSView {
     var isBusy = false {
         didSet {
             guard isBusy != oldValue else { return }
-            (content.suggestions + content.actions).forEach { $0.isEnabled = !isBusy }
+            content.suggestions.forEach { $0.isEnabled = !isBusy }
+            content.actions.forEach { $0.isEnabled = !isBusy }
         }
     }
 
@@ -123,8 +124,9 @@ final class StudiumProblemCardView: NSView {
 
     /// Takes over the focus from the card that was here before.
     func restoreFocus(at position: FocusPosition) {
-        let target = position.button.map { title in (content.suggestions + actions).first { $0.title == title } } ?? titleView
-        (target as? RingButton)?.takeOverFocus(showsRing: position.showsRing)
+        let buttons: [NSView] = content.suggestions + actions
+        let same = buttons.first { ($0 as? NSButton)?.title == position.button }
+        ((same ?? titleView) as? RingButton)?.takeOverFocus(showsRing: position.showsRing)
     }
 
     private func add(_ message: Message) {

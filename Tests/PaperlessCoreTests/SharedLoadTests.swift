@@ -3,13 +3,13 @@ import XCTest
 @testable import PaperlessCore
 
 final class SharedLoadTests: XCTestCase {
-    private var open: [(String) -> Void] = []
+    private var requests: [(String) -> Void] = []
 
-    private func request(_ finish: @escaping (String) -> Void) { open.append(finish) }
+    private func request(_ finish: @escaping (String) -> Void) { requests.append(finish) }
 
     override func setUp() {
         super.setUp()
-        open = []
+        requests = []
     }
 
     func testEqualRequestsRunOnce() {
@@ -17,12 +17,12 @@ final class SharedLoadTests: XCTestCase {
         var answers: [String] = []
         load.get(request) { answers.append("Seite \($0)") }
         load.get(request) { answers.append("Zähler \($0)") }
-        XCTAssertEqual(open.count, 1)
-        open[0]("1")
+        XCTAssertEqual(requests.count, 1)
+        requests[0]("1")
         XCTAssertEqual(answers.sorted(), ["Seite 1", "Zähler 1"])
 
         load.get(request) { answers.append($0) }
-        XCTAssertEqual(open.count, 2, "Eine beendete Anfrage zählt nicht mehr.")
+        XCTAssertEqual(requests.count, 2, "Eine beendete Anfrage zählt nicht mehr.")
     }
 
     func testNobodyGetsAnAnswerFromBeforeAChange() {
@@ -31,12 +31,12 @@ final class SharedLoadTests: XCTestCase {
         load.get(request) { answers.append("früher \($0)") }
         load.invalidate()
         load.get(request) { answers.append("später \($0)") }
-        XCTAssertEqual(open.count, 2, "Nach einer Änderung beginnt eine neue Anfrage.")
+        XCTAssertEqual(requests.count, 2, "Nach einer Änderung beginnt eine neue Anfrage.")
 
-        open[0]("alt")
+        requests[0]("alt")
         XCTAssertEqual(answers, [])
-        XCTAssertEqual(open.count, 2, "Wer schon wartete, teilt sich die neue Anfrage.")
-        open[1]("neu")
+        XCTAssertEqual(requests.count, 2, "Wer schon wartete, teilt sich die neue Anfrage.")
+        requests[1]("neu")
         XCTAssertEqual(answers.sorted(), ["früher neu", "später neu"])
     }
 
@@ -46,11 +46,11 @@ final class SharedLoadTests: XCTestCase {
         load.get(request) { answers.append("früher \($0)") }
         load.invalidate()
         load.get(request) { answers.append("später \($0)") }
-        open[1]("neu")
+        requests[1]("neu")
         XCTAssertEqual(answers, ["später neu"])
-        open[0]("alt")
-        XCTAssertEqual(open.count, 3)
-        open[2]("noch neuer")
+        requests[0]("alt")
+        XCTAssertEqual(requests.count, 3)
+        requests[2]("noch neuer")
         XCTAssertEqual(answers, ["später neu", "früher noch neuer"])
     }
 
@@ -72,9 +72,9 @@ final class SharedLoadTests: XCTestCase {
         let load = SharedLoad<String>()
         var inner: String?
         load.get(request) { _ in load.get(self.request) { inner = $0 } }
-        open[0]("1")
-        XCTAssertEqual(open.count, 2)
-        open[1]("2")
+        requests[0]("1")
+        XCTAssertEqual(requests.count, 2)
+        requests[1]("2")
         XCTAssertEqual(inner, "2")
     }
 }

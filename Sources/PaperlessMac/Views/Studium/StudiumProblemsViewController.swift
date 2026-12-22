@@ -385,8 +385,9 @@ final class StudiumProblemsViewController: NSViewController {
         }
 
         func rows<Item: Equatable>(_ groups: [StudiumProblemGroup<Item>], _ card: (Item) -> Row) -> [Row] {
-            groups.flatMap { group in
-                [.header(title: group.title, count: group.items.count, isWarning: false)] + group.items.map(card)
+            groups.flatMap { group -> [Row] in
+                let header = Row.header(title: group.title, count: group.items.count, isWarning: false)
+                return [header] + group.items.map(card)
             }
         }
         let split = StudiumLogic.splitProblemItems(problemItems)
