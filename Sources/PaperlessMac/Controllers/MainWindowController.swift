@@ -676,8 +676,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// The top bar reaches into the area of the invisible title bar, which must not swallow clicks.
     private func checkClicksAtTopEdge() -> Bool {
         guard let window = window else { return false }
-        window.layoutIfNeeded()
         state.displayMode = .list
+        refreshAllUI()
+        window.layoutIfNeeded()
         let button = topBar.gridToggle
         // 2 pt below the button's upper edge, well inside the title bar
         let local = NSPoint(x: button.bounds.midX, y: button.isFlipped ? 2 : button.bounds.maxY - 2)

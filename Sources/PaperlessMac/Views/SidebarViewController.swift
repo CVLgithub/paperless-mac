@@ -52,7 +52,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private var collapseButtonCenterY: NSLayoutConstraint?
     /// False in full screen, where the window buttons leave the sidebar.
     var showsWindowButtons = true {
-        didSet { updateCollapsedChrome() }
+        didSet {
+            isShowingCollapsed = nil
+            updateCollapsedChrome()
+        }
     }
     private let brandTitleLabel = NSTextField(labelWithString: "Paperless")
     private let collapseButton = NSButton()
