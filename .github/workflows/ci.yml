@@ -1,14 +1,18 @@
-name: Build & Test macOS 10.15 Prototype
+name: Build & Test macOS 10.15 PaperlessMac
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - 'feat/**'
     paths-ignore:
       - '**.md'
       - 'LICENSE'
       - '.gitignore'
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - 'feat/**'
     paths-ignore:
       - '**.md'
       - 'LICENSE'
