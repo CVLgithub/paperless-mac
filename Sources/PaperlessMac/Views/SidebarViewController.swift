@@ -1,0 +1,758 @@
+import AppKit
+import PaperlessCore
+
+final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+    private let state: AppState
+    private let onConnectRequest: () -> Void
+    private let onLogoutRequest: () -> Void
+
+    private enum RowItem {
+        case primary(id: SidebarDestination, title: String, icon: VectorIcons.Name, count: Int?)
+        case divider
+        case sectionLabel(String)
+        case savedView(SavedView)
+        case collapsibleHeader(SectionKind, title: String, expanded: Bool)
+        case tag(Tag)
+        case correspondent(Correspondent)
+        case documentType(DocumentType)
+        case emptyHint(String)
+    }
+
+    private enum SectionKind: Hashable {
+        case tags
+        case correspondents
+        case documentTypes
+    }
+
+    private var rows: [RowItem] = []
+    private var expandedSections: Set<SectionKind> = [.tags]
+
+    private let glassContainer = GlassSurfaceView(
+        material: .sidebar,
+        blendingMode: .withinWindow,
+        glassTint: RedesignTheme.bgSidebarGlassTint,
+        solidFallback: RedesignTheme.bgSidebarSolid,
+        borderColor: RedesignTheme.borderSubtle,
+        cornerRadius: RedesignTheme.radiusLG,
+        showsBorder: true
+    )
+
+    private let brandIconBox = NSView()
+    private let brandIconView = NSImageView()
+    private let brandTitleLabel = NSTextField(labelWithString: "Paperless")
+    private let collapseButton = NSButton()
+
+    private let scrollView = NSScrollView()
+    private let tableView = NSTableView()
+
+    private let footerDivider = NSView()
+    private let avatarView = NSView()
+    private let avatarLabel = NSTextField(labelWithString: "PL")
+    private let userLabel = NSTextField(labelWithString: "")
+    private let serverSubLabel = NSTextField(labelWithString: "")
+    private let accountButton = NSButton()
+
+    init(
+        state: AppState,
+        onConnectRequest: @escaping () -> Void,
+        onLogoutRequest: @escaping () -> Void
+    ) {
+        self.state = state
+        self.onConnectRequest = onConnectRequest
+        self.onLogoutRequest = onLogoutRequest
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) not supported")
+    }
+
+    override func loadView() {
+        let root = NSView()
+        root.wantsLayer = true
+        self.view = root
+
+        glassContainer.translatesAutoresizingMaskIntoConstraints = false
+        glassContainer.isGlassEnabled = state.isGlassEnabled
+        root.addSubview(glassContainer)
+
+        NSLayoutConstraint.activate([
+            glassContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            glassContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            glassContainer.topAnchor.constraint(equalTo: root.topAnchor),
+            glassContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ])
+
+        setupHeader()
+        setupTable()
+        setupFooter()
+        rebuildRows()
+        updateFooter()
+    }
+
+    func refresh() {
+        glassContainer.isGlassEnabled = state.isGlassEnabled
+        updateCollapsedChrome()
+        rebuildRows()
+        tableView.reloadData()
+        updateFooter()
+    }
+
+    func updateGlass(_ enabled: Bool) {
+        glassContainer.isGlassEnabled = enabled
+    }
+
+    private func setupHeader() {
+        let header = NSView()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        glassContainer.addSubview(header)
+
+        brandIconBox.wantsLayer = true
+        brandIconBox.layer?.cornerRadius = 8
+        brandIconBox.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(brandIconBox)
+
+        let docIcon = VectorIcons.icon(.document, size: 15, template: true)
+        brandIconView.image = docIcon
+        brandIconView.contentTintColor = .white
+        brandIconView.translatesAutoresizingMaskIntoConstraints = false
+        brandIconBox.addSubview(brandIconView)
+
+        brandTitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .bold)
+        brandTitleLabel.textColor = RedesignTheme.textPrimary
+        brandTitleLabel.lineBreakMode = .byTruncatingTail
+        brandTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(brandTitleLabel)
+
+        collapseButton.isBordered = false
+        collapseButton.bezelStyle = .regularSquare
+        collapseButton.image = VectorIcons.icon(.sidebarToggle, size: 15, template: true)
+        collapseButton.contentTintColor = RedesignTheme.textSecondary
+        collapseButton.toolTip = "Seitenleiste ein-/ausblenden"
+        collapseButton.target = self
+        collapseButton.action = #selector(toggleCollapseClicked)
+        collapseButton.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(collapseButton)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: glassContainer.topAnchor),
+            header.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: 54),
+
+            brandIconBox.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            brandIconBox.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            brandIconBox.widthAnchor.constraint(equalToConstant: 28),
+            brandIconBox.heightAnchor.constraint(equalToConstant: 28),
+
+            brandIconView.centerXAnchor.constraint(equalTo: brandIconBox.centerXAnchor),
+            brandIconView.centerYAnchor.constraint(equalTo: brandIconBox.centerYAnchor),
+
+            brandTitleLabel.leadingAnchor.constraint(equalTo: brandIconBox.trailingAnchor, constant: 9),
+            brandTitleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            brandTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6),
+
+            collapseButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
+            collapseButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            collapseButton.widthAnchor.constraint(equalToConstant: 28),
+            collapseButton.heightAnchor.constraint(equalToConstant: 28)
+        ])
+
+        applyHeaderColors()
+    }
+
+    private func setupTable() {
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("SidebarColumn"))
+        column.resizingMask = .autoresizingMask
+        tableView.addTableColumn(column)
+        tableView.headerView = nil
+        tableView.backgroundColor = .clear
+        tableView.selectionHighlightStyle = .none
+        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.target = self
+        tableView.action = #selector(rowClicked)
+
+        scrollView.documentView = tableView
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        glassContainer.addSubview(scrollView)
+
+        footerDivider.wantsLayer = true
+        footerDivider.translatesAutoresizingMaskIntoConstraints = false
+        glassContainer.addSubview(footerDivider)
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: glassContainer.topAnchor, constant: 54),
+            scrollView.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor, constant: 8),
+            scrollView.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor, constant: -8),
+            scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -4),
+
+            footerDivider.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor),
+            footerDivider.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
+            footerDivider.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor, constant: -54),
+            footerDivider.heightAnchor.constraint(equalToConstant: 1)
+        ])
+    }
+
+    private func setupFooter() {
+        let footer = NSView()
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        glassContainer.addSubview(footer)
+
+        avatarView.wantsLayer = true
+        avatarView.layer?.cornerRadius = 14
+        avatarView.layer?.borderWidth = 1
+        avatarView.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(avatarView)
+
+        avatarLabel.font = NSFont.systemFont(ofSize: 11, weight: .bold)
+        avatarLabel.textColor = RedesignTheme.textPrimary
+        avatarLabel.alignment = .center
+        avatarLabel.translatesAutoresizingMaskIntoConstraints = false
+        avatarView.addSubview(avatarLabel)
+
+        userLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        userLabel.textColor = RedesignTheme.textPrimary
+        userLabel.lineBreakMode = .byTruncatingTail
+        userLabel.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(userLabel)
+
+        serverSubLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        serverSubLabel.textColor = RedesignTheme.textTertiary
+        serverSubLabel.lineBreakMode = .byTruncatingTail
+        serverSubLabel.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(serverSubLabel)
+
+        accountButton.isBordered = false
+        accountButton.image = VectorIcons.icon(.server, size: 14, template: true)
+        accountButton.contentTintColor = RedesignTheme.textSecondary
+        accountButton.target = self
+        accountButton.action = #selector(accountButtonClicked)
+        accountButton.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(accountButton)
+
+        NSLayoutConstraint.activate([
+            footer.topAnchor.constraint(equalTo: footerDivider.bottomAnchor),
+            footer.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor),
+
+            avatarView.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 14),
+            avatarView.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            avatarView.widthAnchor.constraint(equalToConstant: 28),
+            avatarView.heightAnchor.constraint(equalToConstant: 28),
+
+            avatarLabel.centerXAnchor.constraint(equalTo: avatarView.centerXAnchor),
+            avatarLabel.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
+
+            userLabel.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 9),
+            userLabel.topAnchor.constraint(equalTo: footer.topAnchor, constant: 11),
+            userLabel.trailingAnchor.constraint(lessThanOrEqualTo: accountButton.leadingAnchor, constant: -6),
+
+            serverSubLabel.leadingAnchor.constraint(equalTo: userLabel.leadingAnchor),
+            serverSubLabel.topAnchor.constraint(equalTo: userLabel.bottomAnchor, constant: 1),
+            serverSubLabel.trailingAnchor.constraint(lessThanOrEqualTo: accountButton.leadingAnchor, constant: -6),
+
+            accountButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12),
+            accountButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            accountButton.widthAnchor.constraint(equalToConstant: 28),
+            accountButton.heightAnchor.constraint(equalToConstant: 28)
+        ])
+    }
+
+    private func applyHeaderColors() {
+        let appearance = view.effectiveAppearance
+        brandIconBox.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
+        footerDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
+        avatarView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: appearance)
+        avatarView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        applyHeaderColors()
+    }
+
+    private func updateCollapsedChrome() {
+        let collapsed = state.isSidebarCollapsed
+        brandTitleLabel.isHidden = collapsed
+        brandIconBox.isHidden = collapsed
+        userLabel.isHidden = collapsed
+        serverSubLabel.isHidden = collapsed
+        accountButton.isHidden = collapsed
+    }
+
+    private func updateFooter() {
+        userLabel.stringValue = state.displayUsername
+        let parts = state.displayUsername.split(separator: " ")
+        if parts.count >= 2 {
+            avatarLabel.stringValue = String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
+        } else {
+            avatarLabel.stringValue = String(state.displayUsername.prefix(2)).uppercased()
+        }
+
+        if state.isDemoMode {
+            serverSubLabel.stringValue = "Beispieldaten · Lokal"
+            accountButton.toolTip = "Mit Paperless-Server verbinden…"
+        } else if let session = state.session {
+            serverSubLabel.stringValue = (URL(string: session.serverURL)?.host ?? session.serverURL) + " · Nur lesen"
+            accountButton.toolTip = "Server wechseln oder abmelden…"
+        } else {
+            serverSubLabel.stringValue = "Nicht verbunden"
+            accountButton.toolTip = "Mit Paperless-Server verbinden…"
+        }
+    }
+
+    private func rebuildRows() {
+        var items: [RowItem] = [
+            .primary(id: .inbox, title: "Posteingang", icon: .inbox, count: state.inboxCount > 0 ? state.inboxCount : nil),
+            .primary(id: .allDocuments, title: "Alle Dokumente", icon: .files, count: nil)
+        ]
+
+        let views = state.sidebarSavedViews
+        if !views.isEmpty {
+            items.append(.divider)
+            if !state.isSidebarCollapsed {
+                items.append(.sectionLabel("Favoriten"))
+            }
+            for sv in views {
+                items.append(.savedView(sv))
+            }
+        }
+
+        if !state.isSidebarCollapsed {
+            // Tags
+            items.append(.divider)
+            let tagsOpen = expandedSections.contains(.tags)
+            items.append(.collapsibleHeader(.tags, title: "Tags", expanded: tagsOpen))
+            if tagsOpen {
+                let visibleTags = state.tags.filter { $0.isInboxTag != true }
+                if visibleTags.isEmpty {
+                    items.append(.emptyHint("Keine Tags"))
+                } else {
+                    for tag in visibleTags {
+                        items.append(.tag(tag))
+                    }
+                }
+            }
+
+            // Correspondents
+            items.append(.divider)
+            let corrOpen = expandedSections.contains(.correspondents)
+            items.append(.collapsibleHeader(.correspondents, title: "Korrespondenten", expanded: corrOpen))
+            if corrOpen {
+                if state.correspondents.isEmpty {
+                    items.append(.emptyHint("Keine Korrespondenten"))
+                } else {
+                    for corr in state.correspondents {
+                        items.append(.correspondent(corr))
+                    }
+                }
+            }
+
+            // Document Types
+            items.append(.divider)
+            let typesOpen = expandedSections.contains(.documentTypes)
+            items.append(.collapsibleHeader(.documentTypes, title: "Dokumenttypen", expanded: typesOpen))
+            if typesOpen {
+                if state.documentTypes.isEmpty {
+                    items.append(.emptyHint("Keine Dokumenttypen"))
+                } else {
+                    for dt in state.documentTypes {
+                        items.append(.documentType(dt))
+                    }
+                }
+            }
+        }
+
+        self.rows = items
+    }
+
+    @objc private func toggleCollapseClicked() {
+        state.isSidebarCollapsed.toggle()
+    }
+
+    @objc private func accountButtonClicked() {
+        if state.session != nil && !state.isDemoMode {
+            let menu = NSMenu()
+            let switchItem = NSMenuItem(title: "Server wechseln…", action: #selector(triggerConnect), keyEquivalent: "")
+            switchItem.target = self
+            menu.addItem(switchItem)
+
+            let demoItem = NSMenuItem(title: "Demo-Ansicht öffnen", action: #selector(triggerDemo), keyEquivalent: "")
+            demoItem.target = self
+            menu.addItem(demoItem)
+
+            menu.addItem(.separator())
+
+            let logoutItem = NSMenuItem(title: "Abmelden & Token löschen", action: #selector(triggerLogout), keyEquivalent: "")
+            logoutItem.target = self
+            menu.addItem(logoutItem)
+
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: accountButton.bounds.height), in: accountButton)
+        } else {
+            onConnectRequest()
+        }
+    }
+
+    @objc private func triggerConnect() { onConnectRequest() }
+    @objc private func triggerDemo() { state.activateDemoMode() }
+    @objc private func triggerLogout() { onLogoutRequest() }
+
+    @objc private func rowClicked() {
+        let idx = tableView.clickedRow
+        guard idx >= 0 && idx < rows.count else { return }
+
+        switch rows[idx] {
+        case .primary(let dest, _, _, _):
+            state.selectDestination(dest)
+        case .savedView(let view):
+            state.selectDestination(.savedView(view.id))
+        case .collapsibleHeader(let kind, _, _):
+            if expandedSections.contains(kind) {
+                expandedSections.remove(kind)
+            } else {
+                expandedSections.insert(kind)
+            }
+            rebuildRows()
+            tableView.reloadData()
+        case .tag(let tag):
+            state.selectDestination(.tag(tag.id))
+        case .correspondent(let corr):
+            state.selectDestination(.correspondent(corr.id))
+        case .documentType(let dt):
+            state.selectDestination(.documentType(dt.id))
+        case .divider, .sectionLabel, .emptyHint:
+            break
+        }
+    }
+
+    // MARK: - NSTableViewDataSource / Delegate
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        rows.count
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        switch rows[row] {
+        case .primary, .savedView: return 34
+        case .divider: return 11
+        case .sectionLabel: return 22
+        case .collapsibleHeader: return 28
+        case .tag, .correspondent, .documentType: return 30
+        case .emptyHint: return 24
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        return false
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let item = rows[row]
+        let collapsed = state.isSidebarCollapsed
+
+        switch item {
+        case .divider:
+            let v = NSView()
+            let line = NSView()
+            line.wantsLayer = true
+            line.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: view.effectiveAppearance)
+            line.translatesAutoresizingMaskIntoConstraints = false
+            v.addSubview(line)
+            NSLayoutConstraint.activate([
+                line.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 6),
+                line.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -6),
+                line.centerYAnchor.constraint(equalTo: v.centerYAnchor),
+                line.heightAnchor.constraint(equalToConstant: 1)
+            ])
+            return v
+
+        case .sectionLabel(let text):
+            let v = NSView()
+            let label = NSTextField(labelWithString: text)
+            label.font = RedesignTheme.fontSidebarSection
+            label.textColor = RedesignTheme.textTertiary
+            label.translatesAutoresizingMaskIntoConstraints = false
+            v.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 10),
+                label.centerYAnchor.constraint(equalTo: v.centerYAnchor)
+            ])
+            return v
+
+        case .emptyHint(let text):
+            let v = NSView()
+            let label = NSTextField(labelWithString: text)
+            label.font = RedesignTheme.fontMeta
+            label.textColor = RedesignTheme.textTertiary
+            label.translatesAutoresizingMaskIntoConstraints = false
+            v.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 12),
+                label.centerYAnchor.constraint(equalTo: v.centerYAnchor)
+            ])
+            return v
+
+        case .collapsibleHeader(_, let title, let expanded):
+            let cell = SidebarHeaderCellView()
+            cell.configure(title: title, expanded: expanded)
+            return cell
+
+        case .primary(let dest, let title, let icon, let count):
+            let cell = SidebarNavCellView()
+            cell.configure(
+                title: title,
+                icon: VectorIcons.icon(icon, size: 15, template: true),
+                dotColor: nil,
+                count: count,
+                isActive: state.destination == dest,
+                collapsed: collapsed
+            )
+            return cell
+
+        case .savedView(let sv):
+            let cell = SidebarNavCellView()
+            cell.configure(
+                title: sv.name,
+                icon: VectorIcons.icon(.bookmark, size: 14, template: true),
+                dotColor: nil,
+                count: nil,
+                isActive: state.destination == .savedView(sv.id),
+                collapsed: collapsed
+            )
+            return cell
+
+        case .tag(let tag):
+            let cell = SidebarNavCellView()
+            let color = NSColor.fromHex(tag.color) ?? RedesignTheme.textSecondary
+            cell.configure(
+                title: tag.name,
+                icon: nil,
+                dotColor: color,
+                count: tag.documentCount,
+                isActive: state.destination == .tag(tag.id),
+                collapsed: false
+            )
+            return cell
+
+        case .correspondent(let corr):
+            let cell = SidebarNavCellView()
+            cell.configure(
+                title: corr.name,
+                icon: nil,
+                dotColor: RedesignTheme.correspondentColor(for: corr.id),
+                count: corr.documentCount,
+                isActive: state.destination == .correspondent(corr.id),
+                collapsed: false,
+                squareDot: true
+            )
+            return cell
+
+        case .documentType(let dt):
+            let cell = SidebarNavCellView()
+            cell.configure(
+                title: dt.name,
+                icon: VectorIcons.icon(.document, size: 13, template: true),
+                dotColor: nil,
+                count: dt.documentCount,
+                isActive: state.destination == .documentType(dt.id),
+                collapsed: false
+            )
+            return cell
+        }
+    }
+}
+
+private final class SidebarHeaderCellView: NSTableCellView {
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let chevronView = NSImageView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        titleLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        titleLabel.textColor = RedesignTheme.textPrimary
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(titleLabel)
+
+        chevronView.contentTintColor = RedesignTheme.textTertiary
+        chevronView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(chevronView)
+
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            chevronView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            chevronView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            chevronView.widthAnchor.constraint(equalToConstant: 12),
+            chevronView.heightAnchor.constraint(equalToConstant: 12)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(title: String, expanded: Bool) {
+        titleLabel.stringValue = title
+        chevronView.image = VectorIcons.icon(expanded ? .chevronDown : .chevronRight, size: 11, template: true)
+    }
+}
+
+private final class SidebarNavCellView: NSTableCellView {
+    private let bgView = NSView()
+    private let iconView = NSImageView()
+    private let dotView = NSView()
+    private let label = NSTextField(labelWithString: "")
+    private let countLabel = NSTextField(labelWithString: "")
+    private var isActive = false
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+
+        bgView.wantsLayer = true
+        bgView.layer?.cornerRadius = RedesignTheme.radiusSM
+        bgView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(bgView)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        bgView.addSubview(iconView)
+
+        dotView.wantsLayer = true
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        bgView.addSubview(dotView)
+
+        label.font = RedesignTheme.fontSidebarItem
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        bgView.addSubview(label)
+
+        countLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        countLabel.alignment = .right
+        countLabel.setContentHuggingPriority(.required, for: .horizontal)
+        countLabel.translatesAutoresizingMaskIntoConstraints = false
+        bgView.addSubview(countLabel)
+
+        NSLayoutConstraint.activate([
+            bgView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            bgView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            bgView.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            bgView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+
+            iconView.leadingAnchor.constraint(equalTo: bgView.leadingAnchor, constant: 10),
+            iconView.centerYAnchor.constraint(equalTo: bgView.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 16),
+            iconView.heightAnchor.constraint(equalToConstant: 16),
+
+            dotView.leadingAnchor.constraint(equalTo: bgView.leadingAnchor, constant: 14),
+            dotView.centerYAnchor.constraint(equalTo: bgView.centerYAnchor),
+            dotView.widthAnchor.constraint(equalToConstant: 8),
+            dotView.heightAnchor.constraint(equalToConstant: 8),
+
+            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
+            label.centerYAnchor.constraint(equalTo: bgView.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: countLabel.leadingAnchor, constant: -6),
+
+            countLabel.trailingAnchor.constraint(equalTo: bgView.trailingAnchor, constant: -10),
+            countLabel.centerYAnchor.constraint(equalTo: bgView.centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = tracking {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateColors()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    func configure(
+        title: String,
+        icon: NSImage?,
+        dotColor: NSColor?,
+        count: Int?,
+        isActive: Bool,
+        collapsed: Bool,
+        squareDot: Bool = false
+    ) {
+        self.isActive = isActive
+        toolTip = collapsed ? title : nil
+
+        if let icon = icon {
+            iconView.isHidden = false
+            iconView.image = icon
+            dotView.isHidden = true
+        } else if let dot = dotColor {
+            iconView.isHidden = true
+            dotView.isHidden = false
+            dotView.layer?.cornerRadius = squareDot ? 2.5 : 4
+            dotView.layer?.backgroundColor = dot.cgColor
+        } else {
+            iconView.isHidden = true
+            dotView.isHidden = true
+        }
+
+        label.stringValue = title
+        label.isHidden = collapsed
+        label.font = NSFont.systemFont(ofSize: 13, weight: isActive ? .semibold : .medium)
+
+        if let count = count, !collapsed {
+            countLabel.stringValue = String(count)
+            countLabel.isHidden = false
+        } else {
+            countLabel.isHidden = true
+        }
+
+        updateColors()
+    }
+
+    private func updateColors() {
+        let appearance = effectiveAppearance
+        if isActive {
+            bgView.layer?.backgroundColor = RedesignTheme.resolveCGColor(
+                isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
+                for: appearance
+            )
+            label.textColor = RedesignTheme.accent
+            iconView.contentTintColor = RedesignTheme.accent
+            countLabel.textColor = RedesignTheme.accent
+        } else {
+            bgView.layer?.backgroundColor = isHovered
+                ? RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
+                : NSColor.clear.cgColor
+            label.textColor = RedesignTheme.textPrimary
+            iconView.contentTintColor = RedesignTheme.textSecondary
+            countLabel.textColor = RedesignTheme.textTertiary
+        }
+    }
+}

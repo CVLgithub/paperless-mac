@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+DIST_DIR="${ROOT_DIR}/dist"
+APP_NAME="PaperlessMac"
+APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
+ZIP_PATH="${DIST_DIR}/${APP_NAME}-macos10.15-x86_64.zip"
+BINARY_PATH="${1:-${ROOT_DIR}/.build/x86_64-apple-macosx/release/${APP_NAME}}"
+
+if [[ ! -f "${BINARY_PATH}" ]]; then
+  echo "ERROR: Built binary not found at ${BINARY_PATH}" >&2
+  exit 1
+fi
+
+rm -rf "${DIST_DIR}"
+mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+
+cp "${BINARY_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+
+printf 'APPL????' > "${APP_BUNDLE}/Contents/PkgInfo"
+
+# Generate AppIcon.icns
+ICONSET_DIR="${DIST_DIR}/AppIcon.iconset"
+swift "${ROOT_DIR}/scripts/generate_icon.swift" "${ICONSET_DIR}"
+iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
+rm -rf "${ICONSET_DIR}"
+
+cat > "${APP_BUNDLE}/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>de</string>
+    <key>CFBundleDisplayName</key>
+    <string>Paperless</string>
+    <key>CFBundleExecutable</key>
+    <string>PaperlessMac</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>de.cvl.paperless-mac</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Paperless</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>10.15</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+</dict>
+</plist>
+EOF
+
+echo "=== Ad-hoc codesign ==="
+codesign --force --deep --sign - "${APP_BUNDLE}"
+codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+
+echo "=== Verify architecture (lipo -info) ==="
+LIPO_OUT="$(lipo -info "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}")"
+echo "${LIPO_OUT}"
+if [[ "${LIPO_OUT}" != *"x86_64"* ]]; then
+  echo "ERROR: Binary does not contain x86_64 architecture!" >&2
+  exit 1
+fi
+
+echo "=== Verify minimum macOS version (vtool -show-build) ==="
+VTOOL_OUT="$(vtool -show-build "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}")"
+echo "${VTOOL_OUT}"
+if ! echo "${VTOOL_OUT}" | grep -q "minos 10.15"; then
+  echo "ERROR: Binary minos is not 10.15!" >&2
+  exit 1
+fi
+
+echo "=== Verify linked libraries (otool -L) ==="
+OTOOL_OUT="$(otool -L "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}")"
+echo "${OTOOL_OUT}"
+
+# Fail if any non-Catalina / unbundled library is referenced
+if echo "${OTOOL_OUT}" | grep -E "libswift_Concurrency|@rpath|/opt/homebrew|/usr/local"; then
+  echo "ERROR: Binary links against a non-Catalina or non-system library!" >&2
+  exit 1
+fi
+
+# Verify any embedded dylibs/frameworks (if present) also target <= 10.15 & x86_64
+if [[ -d "${APP_BUNDLE}/Contents/Frameworks" ]]; then
+  while IFS= read -r -d '' lib; do
+    echo "Checking embedded library: ${lib}"
+    lipo -info "${lib}" | grep -q "x86_64"
+    vtool -show-build "${lib}" | grep -E "minos 10\.(1[0-5]|[0-9])"
+  done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type f \( -name "*.dylib" -o -perm -111 \) -print0)
+fi
+
+echo "=== Create ZIP archive ==="
+ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+ls -lh "${ZIP_PATH}"

@@ -1,0 +1,72 @@
+name: Build & Test macOS 10.15 Prototype
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build x86_64 (macOS 10.15) & Test
+    runs-on: macos-15
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16.4 & verify toolchain
+        run: |
+          if [[ -d /Applications/Xcode_16.4.app/Contents/Developer ]]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Run PaperlessCore unit tests
+        run: swift test --verbose
+
+      - name: Build x86_64 Release binary targeting macOS 10.15
+        run: swift build -c release --arch x86_64
+
+      - name: Package PaperlessMac.app & verify 10.15 / x86_64 compatibility
+        run: |
+          chmod +x scripts/package_app.sh
+          ./scripts/package_app.sh .build/x86_64-apple-macosx/release/PaperlessMac
+
+      - name: Render Demo UI screenshots (fictional data only)
+        run: |
+          mkdir -p demo-screenshots
+          swift build -c debug --product PaperlessMac
+          .build/debug/PaperlessMac --render-demo-screenshots "$(pwd)/demo-screenshots" || true
+          ls -la demo-screenshots
+
+      - name: Upload macOS 10.15 App ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperlessMac-macos10.15-x86_64
+          path: dist/PaperlessMac-macos10.15-x86_64.zip
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Demo UI screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-screenshots
+          path: demo-screenshots/*.png
+          retention-days: 14
+          if-no-files-found: ignore

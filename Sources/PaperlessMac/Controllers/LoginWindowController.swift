@@ -1,0 +1,279 @@
+import AppKit
+import PaperlessCore
+
+final class LoginWindowController: NSWindowController {
+    private let state: AppState
+    private let onAuthenticated: (PaperlessSession) -> Void
+    private let onOpenDemo: () -> Void
+
+    private let serverField = NSTextField()
+    private let usernameField = NSTextField()
+    private let passwordField = NSSecureTextField()
+    private let totpCheckbox = NSButton(checkboxWithTitle: "Zwei-Faktor-Code (TOTP) eingeben", target: nil, action: nil)
+    private let totpField = NSTextField()
+    private let errorBanner = NSView()
+    private let errorLabel = NSTextField(wrappingLabelWithString: "")
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let loginButton = PillTextButton(title: "Anmelden", primary: true)
+    private let demoButton = PillTextButton(title: "Demo-Ansicht", primary: false)
+    private let cancelButton = PillTextButton(title: "Abbrechen", primary: false)
+
+    private var activeTask: URLSessionDataTask?
+    private var showsCancel: Bool
+
+    init(
+        state: AppState,
+        showsCancel: Bool,
+        onAuthenticated: @escaping (PaperlessSession) -> Void,
+        onOpenDemo: @escaping () -> Void
+    ) {
+        self.state = state
+        self.showsCancel = showsCancel
+        self.onAuthenticated = onAuthenticated
+        self.onOpenDemo = onOpenDemo
+
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 490),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "Mit Paperless-ngx verbinden"
+        panel.isFloatingPanel = false
+        panel.hidesOnDeactivate = false
+        super.init(window: panel)
+        setupUI()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func setupUI() {
+        guard let contentView = window?.contentView else { return }
+        contentView.wantsLayer = true
+
+        let root = NSStackView()
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 12
+        root.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
+        root.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(root)
+
+        NSLayoutConstraint.activate([
+            root.topAnchor.constraint(equalTo: contentView.topAnchor),
+            root.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            root.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        ])
+
+        // Header
+        let heading = NSTextField(labelWithString: "Paperless-ngx Anmeldung")
+        heading.font = NSFont.systemFont(ofSize: 18, weight: .bold)
+        heading.textColor = RedesignTheme.textPrimary
+        root.addArrangedSubview(heading)
+
+        let subtitle = NSTextField(wrappingLabelWithString: "Nur-Lesen-Prototyp · Dein API-Token wird ausschließlich im macOS-Schlüsselbund gespeichert.")
+        subtitle.font = NSFont.systemFont(ofSize: 12)
+        subtitle.textColor = RedesignTheme.textSecondary
+        root.addArrangedSubview(subtitle)
+
+        // Server URL
+        serverField.stringValue = state.preferences.serverURL
+        serverField.placeholderString = "https://paperless.pi"
+        root.addArrangedSubview(makeLabeledField(title: "Server-Adresse", field: serverField, width: 392))
+
+        // Username
+        usernameField.stringValue = state.preferences.username ?? ""
+        usernameField.placeholderString = "Benutzername"
+        root.addArrangedSubview(makeLabeledField(title: "Benutzername", field: usernameField, width: 392))
+
+        // Password
+        passwordField.placeholderString = "Passwort"
+        passwordField.target = self
+        passwordField.action = #selector(loginClicked)
+        root.addArrangedSubview(makeLabeledField(title: "Passwort", field: passwordField, width: 392))
+
+        // TOTP Toggle & Field
+        totpCheckbox.target = self
+        totpCheckbox.action = #selector(totpToggleChanged)
+        root.addArrangedSubview(totpCheckbox)
+
+        totpField.placeholderString = "6-stelliger Authenticator-Code"
+        totpField.isHidden = true
+        totpField.target = self
+        totpField.action = #selector(loginClicked)
+        totpField.translatesAutoresizingMaskIntoConstraints = false
+        totpField.widthAnchor.constraint(equalToConstant: 392).isActive = true
+        root.addArrangedSubview(totpField)
+
+        // Error box
+        errorBanner.wantsLayer = true
+        errorBanner.layer?.cornerRadius = 10
+        errorBanner.layer?.borderWidth = 1
+        errorBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: contentView.effectiveAppearance)
+        errorBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: contentView.effectiveAppearance)
+        errorBanner.isHidden = true
+        errorBanner.translatesAutoresizingMaskIntoConstraints = false
+        root.addArrangedSubview(errorBanner)
+        errorBanner.widthAnchor.constraint(equalToConstant: 392).isActive = true
+
+        errorLabel.font = NSFont.systemFont(ofSize: 12)
+        errorLabel.textColor = RedesignTheme.danger
+        errorLabel.translatesAutoresizingMaskIntoConstraints = false
+        errorBanner.addSubview(errorLabel)
+        NSLayoutConstraint.activate([
+            errorLabel.topAnchor.constraint(equalTo: errorBanner.topAnchor, constant: 8),
+            errorLabel.bottomAnchor.constraint(equalTo: errorBanner.bottomAnchor, constant: -8),
+            errorLabel.leadingAnchor.constraint(equalTo: errorBanner.leadingAnchor, constant: 10),
+            errorLabel.trailingAnchor.constraint(equalTo: errorBanner.trailingAnchor, constant: -10)
+        ])
+
+        statusLabel.font = NSFont.systemFont(ofSize: 12)
+        statusLabel.textColor = RedesignTheme.textSecondary
+        statusLabel.isHidden = true
+        root.addArrangedSubview(statusLabel)
+
+        // Footer Buttons
+        let buttonRow = NSStackView()
+        buttonRow.orientation = .horizontal
+        buttonRow.spacing = 8
+        buttonRow.translatesAutoresizingMaskIntoConstraints = false
+
+        demoButton.target = self
+        demoButton.action = #selector(demoClicked)
+        buttonRow.addArrangedSubview(demoButton)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        buttonRow.addArrangedSubview(spacer)
+
+        if showsCancel {
+            cancelButton.target = self
+            cancelButton.action = #selector(cancelClicked)
+            buttonRow.addArrangedSubview(cancelButton)
+        }
+
+        loginButton.target = self
+        loginButton.action = #selector(loginClicked)
+        loginButton.keyEquivalent = "\r"
+        buttonRow.addArrangedSubview(loginButton)
+
+        root.addArrangedSubview(buttonRow)
+        buttonRow.widthAnchor.constraint(equalToConstant: 392).isActive = true
+    }
+
+    private func makeLabeledField(title: String, field: NSTextField, width: CGFloat) -> NSStackView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+
+        let label = NSTextField(labelWithString: title)
+        label.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = RedesignTheme.textSecondary
+        stack.addArrangedSubview(label)
+
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: width).isActive = true
+        stack.addArrangedSubview(field)
+        return stack
+    }
+
+    @objc private func totpToggleChanged() {
+        totpField.isHidden = (totpCheckbox.state != .on)
+        if !totpField.isHidden {
+            window?.makeFirstResponder(totpField)
+        }
+    }
+
+    @objc private func demoClicked() {
+        activeTask?.cancel()
+        closeSheetOrWindow()
+        onOpenDemo()
+    }
+
+    @objc private func cancelClicked() {
+        activeTask?.cancel()
+        closeSheetOrWindow()
+    }
+
+    @objc private func loginClicked() {
+        let serverURL = PaperlessSession.normalizeServerURL(serverField.stringValue)
+        let username = usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = passwordField.stringValue
+        let code = totpField.isHidden ? nil : totpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !serverURL.isEmpty, !username.isEmpty, !password.isEmpty else {
+            showError("Bitte Server-Adresse, Benutzername und Passwort eingeben.")
+            return
+        }
+
+        hideError()
+        setBusy(true)
+
+        activeTask?.cancel()
+        activeTask = state.apiClient.obtainToken(
+            serverURL: serverURL,
+            username: username,
+            password: password,
+            totpCode: code
+        ) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.setBusy(false)
+
+                switch result {
+                case .success(let token):
+                    do {
+                        try self.state.tokenStore.saveToken(token, forServer: serverURL)
+                    } catch {
+                        self.showError("Token konnte nicht im Schlüsselbund gespeichert werden: \(error.localizedDescription)")
+                        return
+                    }
+                    self.passwordField.stringValue = ""
+                    self.totpField.stringValue = ""
+                    let session = PaperlessSession(serverURL: serverURL, token: token, username: username)
+                    self.closeSheetOrWindow()
+                    self.onAuthenticated(session)
+
+                case .failure(let loginError):
+                    if loginError.kind == .mfaRequired || loginError.kind == .mfaInvalid {
+                        self.totpCheckbox.state = .on
+                        self.totpField.isHidden = false
+                        self.window?.makeFirstResponder(self.totpField)
+                    }
+                    self.showError(loginError.message)
+                }
+            }
+        }
+    }
+
+    private func setBusy(_ busy: Bool) {
+        loginButton.isEnabled = !busy
+        demoButton.isEnabled = !busy
+        serverField.isEnabled = !busy
+        usernameField.isEnabled = !busy
+        passwordField.isEnabled = !busy
+        totpField.isEnabled = !busy
+        statusLabel.isHidden = !busy
+        statusLabel.stringValue = busy ? "Verbindung zu Paperless wird geprüft …" : ""
+    }
+
+    private func showError(_ message: String) {
+        errorBanner.isHidden = false
+        errorLabel.stringValue = message
+    }
+
+    private func hideError() {
+        errorBanner.isHidden = true
+        errorLabel.stringValue = ""
+    }
+
+    private func closeSheetOrWindow() {
+        if let win = window, let parent = win.sheetParent {
+            parent.endSheet(win)
+        } else {
+            window?.close()
+        }
+    }
+}

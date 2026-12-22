@@ -1,0 +1,130 @@
+import Foundation
+import Security
+
+public protocol TokenStoreProtocol {
+    func saveToken(_ token: String, forServer serverURL: String) throws
+    func loadToken(forServer serverURL: String) -> String?
+    func deleteToken(forServer serverURL: String)
+}
+
+public enum KeychainError: Error, LocalizedError {
+    case unexpectedStatus(OSStatus)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unexpectedStatus(let status):
+            return "Schlüsselbund-Fehler (Code \(status))."
+        }
+    }
+}
+
+/// Stores Paperless API tokens exclusively in the macOS Keychain — never in UserDefaults or logs.
+public final class KeychainTokenStore: TokenStoreProtocol {
+    public static let defaultService = "de.cvl.paperless-mac.token"
+
+    private let service: String
+
+    public init(service: String = KeychainTokenStore.defaultService) {
+        self.service = service
+    }
+
+    public func saveToken(_ token: String, forServer serverURL: String) throws {
+        let account = PaperlessSession.normalizeServerURL(serverURL)
+        guard let data = token.data(using: .utf8) else { return }
+
+        deleteToken(forServer: account)
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrLabel as String: "Paperless-ngx API Token",
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
+            kSecValueData as String: data
+        ]
+
+        let status = SecItemAdd(query as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw KeychainError.unexpectedStatus(status)
+        }
+    }
+
+    public func loadToken(forServer serverURL: String) -> String? {
+        let account = PaperlessSession.normalizeServerURL(serverURL)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: kCFBooleanTrue as Any,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public func deleteToken(forServer serverURL: String) {
+        let account = PaperlessSession.normalizeServerURL(serverURL)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
+/// Persists non-secret app preferences (server URL, display username, glass toggle, display mode).
+public final class AppPreferences {
+    public static let defaultServerURL = "https://paperless.pi"
+
+    private enum Keys {
+        static let serverURL = "paperless.serverURL"
+        static let username = "paperless.username"
+        static let glassEnabled = "paperless.glassEnabled"
+        static let displayMode = "paperless.displayMode"
+    }
+
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public var serverURL: String {
+        get {
+            let stored = defaults.string(forKey: Keys.serverURL)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (stored?.isEmpty == false) ? stored! : Self.defaultServerURL
+        }
+        set {
+            let normalized = PaperlessSession.normalizeServerURL(newValue)
+            defaults.set(normalized.isEmpty ? Self.defaultServerURL : normalized, forKey: Keys.serverURL)
+        }
+    }
+
+    public var username: String? {
+        get { defaults.string(forKey: Keys.username) }
+        set { defaults.set(newValue, forKey: Keys.username) }
+    }
+
+    public var glassEnabled: Bool {
+        get {
+            if defaults.object(forKey: Keys.glassEnabled) == nil {
+                return true
+            }
+            return defaults.bool(forKey: Keys.glassEnabled)
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.glassEnabled)
+        }
+    }
+
+    public var displayMode: String {
+        get { defaults.string(forKey: Keys.displayMode) ?? "grid" }
+        set { defaults.set(newValue, forKey: Keys.displayMode) }
+    }
+}
