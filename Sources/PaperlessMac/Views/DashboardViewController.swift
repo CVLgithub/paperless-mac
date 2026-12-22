@@ -273,6 +273,7 @@ final class DashboardViewController: NSViewController {
             if emptySavedViewsCard == nil {
                 let empty = DashboardEmptyViewsCard(
                     onManageViews: { [weak self] in self?.onNavigate(.manage(.savedViews)) },
+                    onRetry: { [weak self] in self?.state.retrySavedViews() },
                     onAllDocuments: { [weak self] in self?.onNavigate(.allDocuments) }
                 )
                 empty.translatesAutoresizingMaskIntoConstraints = false
@@ -280,6 +281,7 @@ final class DashboardViewController: NSViewController {
                 empty.widthAnchor.constraint(equalTo: savedViewsContainer.widthAnchor).isActive = true
                 emptySavedViewsCard = empty
             }
+            emptySavedViewsCard?.show(error: state.savedViewsError, isLoading: state.isLoadingSavedViews)
             return
         }
 
@@ -491,7 +493,7 @@ private final class DashboardKPICardView: NSView {
             )
             iconBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
             iconView.contentTintColor = .white
-            valueLabel.textColor = RedesignTheme.accent
+            valueLabel.textColor = RedesignTheme.accentText
         } else {
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.bgSurfaceHover : RedesignTheme.bgSurface,
@@ -604,18 +606,28 @@ private final class DashboardInboxBannerCard: NSView {
 }
 
 private final class DashboardEmptyViewsCard: NSView {
+    private static let emptyText = "Aktiviere für deine gespeicherten Ansichten die Option „Auf der Startseite anzeigen“, "
+        + "um sie hier übersichtlich untereinander anzuheften."
+
     private let onManageViews: () -> Void
+    private let onRetry: () -> Void
     private let onAllDocuments: () -> Void
+    private var hasError = false
 
     private let iconBadge = NSView()
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "Noch keine Ansichten auf der Startseite")
-    private let descLabel = NSTextField(wrappingLabelWithString: "Aktiviere für deine gespeicherten Ansichten die Option „Auf der Startseite anzeigen“, um sie hier übersichtlich untereinander anzuheften.")
+    private let descLabel = NSTextField(wrappingLabelWithString: DashboardEmptyViewsCard.emptyText)
     private let manageButton = PillTextButton(title: "Gespeicherte Ansichten verwalten", primary: true)
     private let docsButton = PillTextButton(title: "Alle Dokumente", primary: false)
 
-    init(onManageViews: @escaping () -> Void, onAllDocuments: @escaping () -> Void) {
+    init(
+        onManageViews: @escaping () -> Void,
+        onRetry: @escaping () -> Void,
+        onAllDocuments: @escaping () -> Void
+    ) {
         self.onManageViews = onManageViews
+        self.onRetry = onRetry
         self.onAllDocuments = onAllDocuments
         super.init(frame: .zero)
         wantsLayer = true
@@ -628,7 +640,7 @@ private final class DashboardEmptyViewsCard: NSView {
         addSubview(iconBadge)
 
         iconView.image = VectorIcons.icon(.layers, size: 22, template: true)
-        iconView.contentTintColor = RedesignTheme.accent
+        iconView.contentTintColor = RedesignTheme.accentText
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconBadge.addSubview(iconView)
 
@@ -694,7 +706,22 @@ private final class DashboardEmptyViewsCard: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func manageClicked() { onManageViews() }
+    /// "No views" is only true once they are loaded.
+    func show(error: String?, isLoading: Bool) {
+        hasError = error != nil
+        if let error = error {
+            titleLabel.setText("Ansichten konnten nicht geladen werden")
+            descLabel.setText(error)
+            manageButton.setTitle("Erneut versuchen")
+        } else {
+            titleLabel.setText(isLoading ? "Ansichten werden geladen …" : "Noch keine Ansichten auf der Startseite")
+            descLabel.setText(isLoading ? "Einen Moment bitte." : Self.emptyText)
+            manageButton.setTitle("Gespeicherte Ansichten verwalten")
+        }
+        manageButton.setIsHidden(isLoading)
+    }
+
+    @objc private func manageClicked() { hasError ? onRetry() : onManageViews() }
     @objc private func allDocsClicked() { onAllDocuments() }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -753,7 +780,7 @@ private final class DashboardSavedViewSectionView: NSView {
         headerRow.addSubview(iconBadge)
 
         iconView.image = VectorIcons.icon(.bookmark, size: 13, template: true)
-        iconView.contentTintColor = RedesignTheme.accent
+        iconView.contentTintColor = RedesignTheme.accentText
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconBadge.addSubview(iconView)
 
@@ -1119,7 +1146,8 @@ private final class DashboardDocumentPreviewCard: NSView {
         titleLabel.font = RedesignTheme.fontCardTitle
         titleLabel.textColor = RedesignTheme.textPrimary
         titleLabel.maximumNumberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
+        // Any truncating mode would keep the text on one line; the cell shortens the second one.
+        titleLabel.lineBreakMode = .byWordWrapping
         titleLabel.cell?.truncatesLastVisibleLine = true
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)

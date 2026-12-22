@@ -260,6 +260,12 @@ final class DocumentEmptyStateView: NSView {
 }
 
 extension NSView {
+    /// Whether the mouse rests on the visible part of the view.
+    var isUnderMouse: Bool {
+        guard let window = window else { return false }
+        return visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
     /// Sets the frame from the rectangle the layout engine would use for the visible contents.
     func place(_ alignmentRect: NSRect) {
         let scale = pixelsPerPoint

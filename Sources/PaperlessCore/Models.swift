@@ -280,14 +280,6 @@ public struct UiSettings: Codable, Equatable {
     }
 }
 
-public struct UiSettingsSaveResponse: Codable, Equatable {
-    public let success: Bool
-
-    public init(success: Bool) {
-        self.success = success
-    }
-}
-
 public struct FileTypeCount: Codable, Equatable {
     public let mimeType: String
     public let mimeTypeCount: Int
@@ -1475,8 +1467,9 @@ public struct SavedView: Codable, Equatable, Identifiable {
     public let id: Int
     public let name: String
     public let icon: String?
-    public let showOnDashboard: Bool
-    public let showInSidebar: Bool
+    /// Only in the demo and up to API version 9. Newer servers keep this in `SavedViewSettings`.
+    public let showOnDashboard: Bool?
+    public let showInSidebar: Bool?
     public let sortField: String?
     public let sortReverse: Bool
     public let filterRules: [FilterRule]
@@ -1500,8 +1493,8 @@ public struct SavedView: Codable, Equatable, Identifiable {
         id: Int,
         name: String,
         icon: String? = nil,
-        showOnDashboard: Bool = false,
-        showInSidebar: Bool = true,
+        showOnDashboard: Bool? = false,
+        showInSidebar: Bool? = true,
         sortField: String? = "created",
         sortReverse: Bool = true,
         filterRules: [FilterRule] = [],
@@ -1524,6 +1517,7 @@ public struct SavedView: Codable, Equatable, Identifiable {
 public struct SavedViewPayload: Encodable, Equatable {
     public var name: String?
     public var icon: PatchField<String>
+    /// Where the view is shown is not sent with it, see `SavedViewSettings`.
     public var showOnDashboard: Bool?
     public var showInSidebar: Bool?
     public var sortField: PatchField<String>
@@ -1535,8 +1529,6 @@ public struct SavedViewPayload: Encodable, Equatable {
     enum CodingKeys: String, CodingKey {
         case name
         case icon
-        case showOnDashboard = "show_on_dashboard"
-        case showInSidebar = "show_in_sidebar"
         case sortField = "sort_field"
         case sortReverse = "sort_reverse"
         case filterRules = "filter_rules"
@@ -1570,8 +1562,6 @@ public struct SavedViewPayload: Encodable, Equatable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(name, forKey: .name)
         try encodePatch(icon, forKey: .icon, into: &container)
-        try container.encodeIfPresent(showOnDashboard, forKey: .showOnDashboard)
-        try container.encodeIfPresent(showInSidebar, forKey: .showInSidebar)
         try encodePatch(sortField, forKey: .sortField, into: &container)
         try container.encodeIfPresent(sortReverse, forKey: .sortReverse)
         try container.encodeIfPresent(filterRules, forKey: .filterRules)

@@ -28,6 +28,8 @@ final class SaveViewDialogController: NSWindowController {
 
     private var sortFieldValues: [String] = []
     private var isSaving: Bool = false
+    /// A new view is shown nowhere yet. For an existing one the server has to say it first.
+    private let arePlacesKnown: Bool
 
     init(
         state: AppState,
@@ -37,6 +39,7 @@ final class SaveViewDialogController: NSWindowController {
     ) {
         self.state = state
         self.editingView = editingView
+        arePlacesKnown = editingView == nil || state.knowsSavedViewPlaces
         if let explicitRules = initialFilterRules {
             self.effectiveFilterRules = explicitRules
         } else if let existing = editingView {
@@ -163,7 +166,7 @@ final class SaveViewDialogController: NSWindowController {
         summaryBox.translatesAutoresizingMaskIntoConstraints = false
 
         summaryIcon.image = VectorIcons.icon(.filter, size: 14, template: true)
-        summaryIcon.contentTintColor = RedesignTheme.accent
+        summaryIcon.contentTintColor = RedesignTheme.accentText
         summaryIcon.translatesAutoresizingMaskIntoConstraints = false
         summaryBox.addSubview(summaryIcon)
 
@@ -175,7 +178,8 @@ final class SaveViewDialogController: NSWindowController {
         summaryDetailLabel.font = NSFont.systemFont(ofSize: 11.5)
         summaryDetailLabel.textColor = RedesignTheme.textSecondary
         summaryDetailLabel.maximumNumberOfLines = 2
-        summaryDetailLabel.lineBreakMode = .byTruncatingTail
+        summaryDetailLabel.lineBreakMode = .byWordWrapping
+        summaryDetailLabel.cell?.truncatesLastVisibleLine = true
         summaryDetailLabel.translatesAutoresizingMaskIntoConstraints = false
         summaryBox.addSubview(summaryDetailLabel)
 
@@ -257,8 +261,14 @@ final class SaveViewDialogController: NSWindowController {
 
         if let existing = editingView {
             nameField.stringValue = existing.name
-            showInSidebarCheckbox.state = existing.showInSidebar ? .on : .off
-            showOnDashboardCheckbox.state = existing.showOnDashboard ? .on : .off
+            showInSidebarCheckbox.state = state.isShownInSidebar(existing) ? .on : .off
+            showOnDashboardCheckbox.state = state.isShownOnDashboard(existing) ? .on : .off
+            if !arePlacesKnown {
+                for checkbox in [showInSidebarCheckbox, showOnDashboardCheckbox] {
+                    checkbox.isEnabled = false
+                    checkbox.toolTip = "Der Server hat noch nicht gemeldet, wo die Ansicht angezeigt wird."
+                }
+            }
             sortReverseCheckbox.state = existing.sortReverse ? .on : .off
 
             let rawSort = existing.sortField ?? SortField.created.rawValue
@@ -412,24 +422,39 @@ final class SaveViewDialogController: NSWindowController {
             ? sortFieldValues[selectedIdx]
             : SortField.created.rawValue
 
+        // Only what was changed here, so nothing changed elsewhere in the meantime is taken back.
+        var inSidebar: Bool? = showInSidebarCheckbox.state == .on
+        var onDashboard: Bool? = showOnDashboardCheckbox.state == .on
+        if let existing = editingView {
+            if !arePlacesKnown || inSidebar == state.isShownInSidebar(existing) { inSidebar = nil }
+            if !arePlacesKnown || onDashboard == state.isShownOnDashboard(existing) { onDashboard = nil }
+        }
         let payload = SavedViewPayload(
             name: trimmedName,
-            showOnDashboard: showOnDashboardCheckbox.state == .on,
-            showInSidebar: showInSidebarCheckbox.state == .on,
+            showOnDashboard: onDashboard,
+            showInSidebar: inSidebar,
             sortField: .value(selectedSortField),
             sortReverse: sortReverseCheckbox.state == .on,
             filterRules: effectiveFilterRules
         )
 
-        let handleResult: (Result<SavedView, PaperlessAPIError>) -> Void = { [weak self] result in
+        let handleResult: (Result<SavedViewSaveResult, PaperlessAPIError>) -> Void = { [weak self] result in
             guard let self = self else { return }
             self.setBusy(false)
             switch result {
-            case .success(let savedView):
-                let message = self.editingView == nil
-                    ? "Ansicht „\(savedView.name)“ gespeichert."
-                    : "Ansicht „\(savedView.name)“ aktualisiert."
-                self.state.showToast(message)
+            case .success(let saved):
+                let savedView = saved.view
+                if let reason = saved.visibilityError {
+                    // Closes all the same: saving again would create the view a second time.
+                    self.state.showToast(
+                        "Ansicht „\(savedView.name)“ gespeichert, aber nicht, wo sie angezeigt wird: \(reason)",
+                        isError: true
+                    )
+                } else {
+                    self.state.showToast(self.editingView == nil
+                        ? "Ansicht „\(savedView.name)“ gespeichert."
+                        : "Ansicht „\(savedView.name)“ aktualisiert.")
+                }
                 self.closeDialog()
                 self.onSaved?(savedView)
             case .failure(let error):
@@ -448,8 +473,8 @@ final class SaveViewDialogController: NSWindowController {
     private func setBusy(_ busy: Bool) {
         isSaving = busy
         nameField.isEnabled = !busy
-        showInSidebarCheckbox.isEnabled = !busy
-        showOnDashboardCheckbox.isEnabled = !busy
+        showInSidebarCheckbox.isEnabled = !busy && arePlacesKnown
+        showOnDashboardCheckbox.isEnabled = !busy && arePlacesKnown
         sortPopup.isEnabled = !busy
         sortReverseCheckbox.isEnabled = !busy
         cancelButton.isEnabled = !busy

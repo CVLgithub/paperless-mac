@@ -14,6 +14,7 @@ public struct ServerSnapshot: Codable, Equatable {
     public var storagePaths: [StoragePath]
     public var customFields: [CustomField]
     public var savedViews: [SavedView]
+    public var savedViewSettings: SavedViewSettings?
     public var statistics: Statistics?
 
     public init(
@@ -25,6 +26,7 @@ public struct ServerSnapshot: Codable, Equatable {
         storagePaths: [StoragePath] = [],
         customFields: [CustomField] = [],
         savedViews: [SavedView] = [],
+        savedViewSettings: SavedViewSettings? = nil,
         statistics: Statistics? = nil
     ) {
         self.documents = documents.map { $0.withoutText }
@@ -35,6 +37,7 @@ public struct ServerSnapshot: Codable, Equatable {
         self.storagePaths = storagePaths
         self.customFields = customFields
         self.savedViews = savedViews
+        self.savedViewSettings = savedViewSettings
         self.statistics = statistics
     }
 }

@@ -107,6 +107,11 @@ private struct UiSettingsSaveBody: Encodable {
     let settings: [String: AnyCodableValue]
 }
 
+/// Unlike `UiSettings` this fails if the settings cannot be read: they must never be written back empty.
+private struct StoredUiSettings: Decodable {
+    let settings: [String: AnyCodableValue]
+}
+
 private struct AddNoteBody: Encodable {
     let note: String
 }
@@ -278,6 +283,9 @@ public final class PaperlessAPIClient {
     private let sessionProvider: () -> PaperlessSession?
     private let onUnauthorized: (() -> Void)?
     private let encoder: JSONEncoder
+    /// Changes of the user settings run here, one at a time.
+    private let settingsQueue = DispatchQueue(label: "de.cvl.paperless-mac.settings", qos: .userInitiated)
+    private static let uiSettingsPath = "/api/ui_settings/"
 
     public init(
         urlSession: URLSession? = nil,
@@ -493,13 +501,14 @@ public final class PaperlessAPIClient {
         body: Data? = nil,
         contentType: String? = nil,
         accept: String = PaperlessAPIClient.acceptHeader,
-        timeout: TimeInterval = PaperlessAPIClient.defaultTimeout
+        timeout: TimeInterval = PaperlessAPIClient.defaultTimeout,
+        account: PaperlessSession? = nil
     ) throws -> URLRequest {
         if readOnlyMode {
             try ReadOnlyPolicy.validate(method: method, path: path)
         }
 
-        guard let currentSession = sessionProvider() else {
+        guard let currentSession = account ?? sessionProvider() else {
             throw PaperlessAPIError.missingSession
         }
 
@@ -567,6 +576,7 @@ public final class PaperlessAPIClient {
     }
 
     /// Low-level gateway used by all API methods; rejects mutating requests when `readOnlyMode == true`.
+    /// `account` binds the request to one login, whoever is logged in by now.
     @discardableResult
     public func performRawRequest(
         method: HTTPMethod,
@@ -577,6 +587,7 @@ public final class PaperlessAPIClient {
         contentType: String? = nil,
         accept: String = PaperlessAPIClient.acceptHeader,
         timeout: TimeInterval = PaperlessAPIClient.defaultTimeout,
+        account: PaperlessSession? = nil,
         completion: @escaping (Result<Data, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
         performRawRequest(
@@ -590,6 +601,7 @@ public final class PaperlessAPIClient {
             contentType: contentType,
             accept: accept,
             timeout: timeout,
+            account: account,
             completion: completion
         )
     }
@@ -605,6 +617,7 @@ public final class PaperlessAPIClient {
         contentType: String?,
         accept: String,
         timeout: TimeInterval,
+        account: PaperlessSession? = nil,
         completion: @escaping (Result<Data, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
         let request: URLRequest
@@ -617,7 +630,8 @@ public final class PaperlessAPIClient {
                 body: body,
                 contentType: contentType,
                 accept: accept,
-                timeout: timeout
+                timeout: timeout,
+                account: account
             )
         } catch let apiError as PaperlessAPIError {
             completion(.failure(apiError))
@@ -875,20 +889,83 @@ public final class PaperlessAPIClient {
     public func fetchUiSettings(
         completion: @escaping (Result<UiSettings, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
-        return getJSON(path: "/api/ui_settings/", completion: completion)
+        return getJSON(path: Self.uiSettingsPath, completion: completion)
     }
 
-    @discardableResult
-    public func saveUiSettings(
+    /// Changes single settings of the user. The server replaces the whole object when saving, so it is
+    /// loaded right before and sent back with everything the app does not know. If it cannot be loaded
+    /// or read, nothing is written. `change` returns `nil` if there is nothing to save.
+    /// Changes run one after the other and stay with the account they were made for.
+    public func changeUiSettings(
+        _ change: @escaping ([String: AnyCodableValue]) throws -> [String: AnyCodableValue]?,
+        completion: @escaping (Result<[String: AnyCodableValue], PaperlessAPIError>) -> Void
+    ) {
+        guard let account = sessionProvider() else {
+            completion(.failure(.missingSession))
+            return
+        }
+        settingsQueue.async { [weak self] in
+            // Waits for the answer, so that no later change starts from settings read before this one.
+            let finished = DispatchSemaphore(value: 0)
+            func finish(_ result: Result<[String: AnyCodableValue], PaperlessAPIError>) {
+                finished.signal()
+                completion(result)
+            }
+            guard let self = self else {
+                completion(.failure(.cancelled))
+                return
+            }
+            self.loadUiSettings(of: account) { result in
+                do {
+                    let current = try result.get()
+                    guard let changed = try change(current) else {
+                        finish(.success(current))
+                        return
+                    }
+                    guard self.sessionProvider() == account else { throw PaperlessAPIError.cancelled }
+                    self.saveUiSettings(changed, for: account) { result in
+                        finish(result.map { _ in changed })
+                    }
+                } catch {
+                    finish(.failure((error as? PaperlessAPIError) ?? .parse(error.localizedDescription)))
+                }
+            }
+            finished.wait()
+        }
+    }
+
+    private func loadUiSettings(
+        of account: PaperlessSession,
+        completion: @escaping (Result<[String: AnyCodableValue], PaperlessAPIError>) -> Void
+    ) {
+        performRawRequest(method: .get, path: Self.uiSettingsPath, account: account) { result in
+            Self.decode(result) { (stored: Result<StoredUiSettings, PaperlessAPIError>) in
+                completion(stored.map { $0.settings })
+            }
+        }
+    }
+
+    private func saveUiSettings(
         _ settings: [String: AnyCodableValue],
-        completion: @escaping (Result<UiSettingsSaveResponse, PaperlessAPIError>) -> Void
-    ) -> URLSessionDataTask? {
-        return sendJSON(
+        for account: PaperlessSession,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) {
+        let body: Data
+        do {
+            body = try encoder.encode(UiSettingsSaveBody(settings: settings))
+        } catch {
+            completion(.failure(.parse("Anfragedaten konnten nicht codiert werden (\(error.localizedDescription)).")))
+            return
+        }
+        performRawRequest(
             method: .post,
-            path: "/api/ui_settings/",
-            body: UiSettingsSaveBody(settings: settings),
-            completion: completion
-        )
+            path: Self.uiSettingsPath,
+            body: body,
+            contentType: "application/json",
+            account: account
+        ) { result in
+            completion(result.map { _ in () })
+        }
     }
 
     @discardableResult

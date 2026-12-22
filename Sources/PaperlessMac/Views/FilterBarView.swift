@@ -80,7 +80,7 @@ final class FilterBarView: NSView {
             string: "Filter zurücksetzen",
             attributes: [
                 .font: RedesignTheme.fontMetaMedium,
-                .foregroundColor: RedesignTheme.accent
+                .foregroundColor: RedesignTheme.accentText
             ]
         )
         resetLinkButton.target = self
@@ -237,21 +237,24 @@ final class FilterBarView: NSView {
             allTitle: "Alle Typen",
             items: state.documentTypes.map { (id: $0.id, name: $0.name) },
             showsDots: false,
-            selected: state.selectedDocumentTypeIDs,
-            excluded: state.excludedDocumentTypeIDs
+            filter: state.documentTypeFilter
         )
         updatePills(
             correspondentRow, in: correspondentScroll,
             allTitle: "Alle Korrespondenten",
             items: state.correspondents.map { (id: $0.id, name: $0.name) },
             showsDots: true,
-            selected: state.selectedCorrespondentIDs,
-            excluded: state.excludedCorrespondentIDs
+            filter: state.correspondentFilter
         )
 
         let error = state.errorMessage ?? ""
         if !error.isEmpty { errorLabel.setText(error) }
         errorBanner.setIsHidden(error.isEmpty)
+    }
+
+    /// The middle of a pill in the window, for tests that click it.
+    func pointOnPill(documentType id: Int) -> NSPoint? {
+        docTypeRow.pointOnPill(id)
     }
 
     private func showAdvancedPanel(_ isVisible: Bool) {
@@ -287,19 +290,18 @@ final class FilterBarView: NSView {
         allTitle: String,
         items: [(id: Int, name: String)],
         showsDots: Bool,
-        selected: Set<Int>,
-        excluded: Set<Int>
+        filter: QuickFilter
     ) {
         scroll.setIsHidden(items.isEmpty)
         guard !items.isEmpty else { return }
         let all = FilterPill(
             id: nil, title: allTitle, showsDot: false,
-            state: selected.isEmpty && excluded.isEmpty ? .active : .normal
+            state: filter.isEmpty ? .active : .normal, hint: nil
         )
         row.show([all] + items.map { item in
             FilterPill(
                 id: item.id, title: item.name, showsDot: showsDots,
-                state: excluded.contains(item.id) ? .excluded : (selected.contains(item.id) ? .active : .normal)
+                state: filter.state(of: item.id), hint: filter.hint(for: item.id)
             )
         })
     }
@@ -339,17 +341,13 @@ final class FilterBarView: NSView {
 }
 
 private struct FilterPill: Equatable {
-    enum State {
-        case normal
-        case active
-        case excluded
-    }
-
     /// `nil` stands for "all".
     let id: Int?
     let title: String
     let showsDot: Bool
-    let state: State
+    let state: QuickFilter.PillState
+    /// Tells what the next click does.
+    let hint: String?
 }
 
 /// One line of filter pills. There may be hundreds of correspondents, so only the pills
@@ -424,6 +422,11 @@ private final class FilterPillRowView: NSView {
         }
     }
 
+    func pointOnPill(_ id: Int) -> NSPoint? {
+        guard let index = pills.firstIndex(where: { $0.id == id }), shownPills[index] != nil else { return nil }
+        return convert(NSPoint(x: frames[index].midX, y: frames[index].midY), to: nil)
+    }
+
     private func isVisible(_ index: Int, in visible: NSRect) -> Bool {
         frames[index].maxX >= visible.minX && frames[index].minX <= visible.maxX
     }
@@ -469,7 +472,7 @@ private final class SortSegmentButton: NSButton {
         self.isActive = isActive
         self.isDescending = descending
         image = isActive ? VectorIcons.icon(descending ? .arrowDown : .arrowUp, size: 11, template: true) : nil
-        contentTintColor = RedesignTheme.accent
+        contentTintColor = RedesignTheme.accentText
         applyColors()
         invalidateIntrinsicContentSize()
     }
@@ -512,6 +515,7 @@ private final class FilterPillButton: NSView {
     private static var textWidths: [NSFont: [String: CGFloat]] = [:]
 
     private let dotView = NSView()
+    private let excludedIcon = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private var pill: FilterPill?
     private var isHovered = false
@@ -530,8 +534,11 @@ private final class FilterPillButton: NSView {
     }
 
     private static func textX(of pill: FilterPill) -> CGFloat {
-        hasDot(pill) ? 11 + 8 + 6 : 11
+        if pill.state == .excluded { return 11 + excludedIconSize + 6 }
+        return hasDot(pill) ? 11 + 8 + 6 : 11
     }
+
+    private static let excludedIconSize: CGFloat = 12
 
     private static func textWidth(of pill: FilterPill) -> CGFloat {
         let font = self.font(of: pill)
@@ -554,6 +561,10 @@ private final class FilterPillButton: NSView {
         dotView.layer?.cornerRadius = 2.5
         addSubview(dotView)
 
+        excludedIcon.image = VectorIcons.icon(.minusCircle, size: Self.excludedIconSize, template: true)
+        excludedIcon.contentTintColor = RedesignTheme.danger
+        addSubview(excludedIcon)
+
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
     }
@@ -564,8 +575,9 @@ private final class FilterPillButton: NSView {
         guard new != pill else { return }
         if new.id != pill?.id { isHovered = false }
         pill = new
-        toolTip = new.id == nil ? nil : "Klicken zum Filtern · Rechtsklick oder ⌥-Klick zum Ausschließen"
+        toolTip = new.hint
         dotView.isHidden = !Self.hasDot(new)
+        excludedIcon.isHidden = new.state != .excluded
         applyColors()
         needsLayout = true
     }
@@ -582,6 +594,9 @@ private final class FilterPillButton: NSView {
         laidOutScale = pixelsPerPoint
         guard let pill = pill else { return }
         dotView.frame = roundedToPixels(NSRect(x: 11, y: 10.5, width: 8, height: 8))
+        excludedIcon.frame = roundedToPixels(NSRect(
+            x: 11, y: (29 - Self.excludedIconSize) / 2, width: Self.excludedIconSize, height: Self.excludedIconSize
+        ))
         let height = label.intrinsicContentSize.height
         label.place(NSRect(
             x: Self.textX(of: pill), y: (29 - height) / 2, width: Self.textWidth(of: pill), height: height
@@ -594,13 +609,26 @@ private final class FilterPillButton: NSView {
         let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(area)
         tracking = area
+        // Pills move under the resting mouse, which sends no event for it.
+        if isHovered, !isUnderMouse { isHovered = false; applyColors() }
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
     override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
 
+    /// The pill takes every click itself, also those on its label and icon.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    // Both presses end here. Passed on, they would search for a context menu or move the window,
+    // and the release that filters might never arrive.
+    override func mouseDown(with event: NSEvent) {}
+    override func rightMouseDown(with event: NSEvent) {}
+
     override func mouseUp(with event: NSEvent) {
-        click(event, exclude: event.modifierFlags.contains(.option))
+        // On a trackpad ctrl-click is the right click.
+        click(event, exclude: !event.modifierFlags.isDisjoint(with: [.option, .control]))
     }
 
     override func rightMouseUp(with event: NSEvent) {
@@ -610,6 +638,34 @@ private final class FilterPillButton: NSView {
     private func click(_ event: NSEvent, exclude: Bool) {
         guard let pill = pill, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onClick?(pill, exclude)
+    }
+
+    // MARK: Accessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
+    override func accessibilityLabel() -> String? { pill?.title }
+    override func accessibilityHelp() -> String? { pill?.hint }
+    override func accessibilityChildren() -> [Any]? { nil }
+
+    override func accessibilityValue() -> Any? {
+        switch pill?.state {
+        case .active?: return 1
+        case .excluded?: return 2 // Neither on nor off
+        default: return 0
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let pill = pill else { return false }
+        onClick?(pill, false)
+        return true
+    }
+
+    override func accessibilityPerformShowMenu() -> Bool {
+        guard let pill = pill, pill.id != nil else { return false }
+        onClick?(pill, true)
+        return true
     }
 
     override func viewDidChangeEffectiveAppearance() {

@@ -139,6 +139,12 @@ extension Notification {
     }
 }
 
+/// The view is saved; `visibilityError` tells why it could not be shown or hidden as chosen.
+struct SavedViewSaveResult {
+    let view: SavedView
+    var visibilityError: String?
+}
+
 /// Central application store for documents, filters, taxonomies, uploads, bulk ops,
 /// versions, tasks, trash, global search, Studium, and Demo/Live mode.
 final class AppState {
@@ -167,6 +173,12 @@ final class AppState {
     private(set) var storagePaths: [StoragePath] = []
     private(set) var customFields: [CustomField] = []
     private(set) var savedViews: [SavedView] = []
+    /// `nil` until the server has told where the user wants to see which views.
+    private(set) var savedViewSettings: SavedViewSettings?
+    private var savedViewsLoadError: String?
+    private var uiSettingsLoadError: String?
+    private var savedViewsGeneration = 0
+    private var uiSettingsGeneration = 0
     private(set) var statistics: Statistics?
     private(set) var uiSettings: UiSettings?
     private(set) var inboxCount: Int = 0
@@ -214,10 +226,8 @@ final class AppState {
     private(set) var sortField: SortField = .created
     private(set) var sortReverse: Bool = true
     private(set) var selectedTagIDs: Set<Int> = []
-    private(set) var selectedCorrespondentIDs: Set<Int> = []
-    private(set) var excludedCorrespondentIDs: Set<Int> = []
-    private(set) var selectedDocumentTypeIDs: Set<Int> = []
-    private(set) var excludedDocumentTypeIDs: Set<Int> = []
+    private(set) var correspondentFilter = QuickFilter()
+    private(set) var documentTypeFilter = QuickFilter()
     private(set) var advancedFilter: AdvancedFilterState = AdvancedFilterState()
     private(set) var moreLikeDocumentID: Int?
     var isAdvancedFilterOpen: Bool = false {
@@ -429,13 +439,37 @@ final class AppState {
         ids.compactMap { tagByID[$0]?.name }
     }
 
+    /// The demo has no settings of a user; there the views themselves say where they are shown.
+    private var savedViewPlaces: SavedViewSettings? {
+        savedViewSettings ?? SavedViewSettings(flagsOf: savedViews)
+    }
+
     var sidebarSavedViews: [SavedView] {
-        savedViews.filter { $0.showInSidebar }
+        savedViewPlaces?.sidebarViews(from: savedViews) ?? []
     }
 
     var dashboardSavedViews: [SavedView] {
-        savedViews.filter { $0.showOnDashboard }
+        savedViewPlaces?.dashboardViews(from: savedViews) ?? []
     }
+
+    func isShownInSidebar(_ view: SavedView) -> Bool {
+        savedViewPlaces?.sidebarVisibleIDs.contains(view.id) ?? false
+    }
+
+    func isShownOnDashboard(_ view: SavedView) -> Bool {
+        savedViewPlaces?.dashboardVisibleIDs.contains(view.id) ?? false
+    }
+
+    /// `false` while nobody has told yet where the views are shown.
+    var knowsSavedViewPlaces: Bool { savedViewPlaces != nil }
+
+    /// Nothing to show yet, but nothing went wrong either.
+    var isLoadingSavedViews: Bool {
+        !isDemoMode && session != nil && savedViewsError == nil && savedViewSettings == nil
+    }
+
+    /// Why the saved views, or the places where they are shown, could not be loaded.
+    var savedViewsError: String? { savedViewsLoadError ?? uiSettingsLoadError }
 
     var unreadVersionInboxCount: Int {
         versionInboxItems.filter { $0.unread }.count
@@ -499,10 +533,8 @@ final class AppState {
     var hasActiveFilters: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !selectedTagIDs.isEmpty
-            || !selectedCorrespondentIDs.isEmpty
-            || !excludedCorrespondentIDs.isEmpty
-            || !selectedDocumentTypeIDs.isEmpty
-            || !excludedDocumentTypeIDs.isEmpty
+            || !correspondentFilter.isEmpty
+            || !documentTypeFilter.isEmpty
             || !advancedFilter.isEmpty
             || moreLikeDocumentID != nil
     }
@@ -570,7 +602,7 @@ final class AppState {
             preferences.username = user
             displayUsername = user
         } else {
-            displayUsername = URL(string: newSession.serverURL)?.host ?? "Verbunden"
+            displayUsername = "Angemeldet"
         }
         openDocument = nil
         isSelectionMode = false
@@ -669,6 +701,11 @@ final class AppState {
         storagePaths = []
         customFields = []
         savedViews = []
+        savedViewSettings = nil
+        savedViewsLoadError = nil
+        uiSettingsLoadError = nil
+        savedViewsGeneration += 1
+        uiSettingsGeneration += 1
         statistics = nil
         uiSettings = nil
         inboxCount = 0
@@ -764,6 +801,7 @@ final class AppState {
         if storagePaths.isEmpty { storagePaths = snapshot.storagePaths }
         if customFields.isEmpty { customFields = snapshot.customFields }
         if savedViews.isEmpty { savedViews = snapshot.savedViews }
+        if savedViewSettings == nil { savedViewSettings = snapshot.savedViewSettings }
         if statistics == nil, let known = snapshot.statistics {
             statistics = known
             inboxCount = known.documentsInbox ?? 0
@@ -785,7 +823,7 @@ final class AppState {
             guard let self = self, let owner = self.snapshotSession, let list = self.snapshotDocuments else { return }
             let content = (
                 self.tags, self.correspondents, self.documentTypes, self.storagePaths,
-                self.customFields, self.savedViews, self.statistics
+                self.customFields, self.savedViews, self.savedViewSettings, self.statistics
             )
             let store = self.snapshotStore
             self.snapshotQueue.async {
@@ -798,7 +836,8 @@ final class AppState {
                     storagePaths: content.3,
                     customFields: content.4,
                     savedViews: content.5,
-                    statistics: content.6
+                    savedViewSettings: content.6,
+                    statistics: content.7
                 )
                 try? store.save(snapshot, for: owner)
             }
@@ -942,52 +981,23 @@ final class AppState {
     }
 
     func clearDocumentTypeFilters() {
-        selectedDocumentTypeIDs.removeAll()
-        excludedDocumentTypeIDs.removeAll()
+        documentTypeFilter.clear()
         reloadDocuments()
     }
 
+    /// `exclude` leaves the type out right away; a plain click follows the rules of `QuickFilter`.
     func toggleDocumentType(_ id: Int, exclude: Bool = false) {
-        if exclude {
-            selectedDocumentTypeIDs.remove(id)
-            if excludedDocumentTypeIDs.contains(id) {
-                excludedDocumentTypeIDs.remove(id)
-            } else {
-                excludedDocumentTypeIDs.insert(id)
-            }
-        } else {
-            excludedDocumentTypeIDs.remove(id)
-            if selectedDocumentTypeIDs.contains(id) {
-                selectedDocumentTypeIDs.remove(id)
-            } else {
-                selectedDocumentTypeIDs.insert(id)
-            }
-        }
+        if exclude { documentTypeFilter.toggleExclusion(of: id) } else { documentTypeFilter.click(id) }
         reloadDocuments()
     }
 
     func clearCorrespondentFilters() {
-        selectedCorrespondentIDs.removeAll()
-        excludedCorrespondentIDs.removeAll()
+        correspondentFilter.clear()
         reloadDocuments()
     }
 
     func toggleCorrespondent(_ id: Int, exclude: Bool = false) {
-        if exclude {
-            selectedCorrespondentIDs.remove(id)
-            if excludedCorrespondentIDs.contains(id) {
-                excludedCorrespondentIDs.remove(id)
-            } else {
-                excludedCorrespondentIDs.insert(id)
-            }
-        } else {
-            excludedCorrespondentIDs.remove(id)
-            if selectedCorrespondentIDs.contains(id) {
-                selectedCorrespondentIDs.remove(id)
-            } else {
-                selectedCorrespondentIDs.insert(id)
-            }
-        }
+        if exclude { correspondentFilter.toggleExclusion(of: id) } else { correspondentFilter.click(id) }
         reloadDocuments()
     }
 
@@ -1053,16 +1063,16 @@ final class AppState {
         for id in selectedTagIDs.sorted() {
             rules.append(FilterRule(ruleType: FilterRuleID.hasTagsAll, value: String(id)))
         }
-        for id in selectedCorrespondentIDs.sorted() {
+        for id in correspondentFilter.selected.sorted() {
             rules.append(FilterRule(ruleType: FilterRuleID.hasCorrespondentAny, value: String(id)))
         }
-        for id in excludedCorrespondentIDs.sorted() {
+        for id in correspondentFilter.excluded.sorted() {
             rules.append(FilterRule(ruleType: FilterRuleID.doesNotHaveCorrespondent, value: String(id)))
         }
-        for id in selectedDocumentTypeIDs.sorted() {
+        for id in documentTypeFilter.selected.sorted() {
             rules.append(FilterRule(ruleType: FilterRuleID.hasDocumentTypeAny, value: String(id)))
         }
-        for id in excludedDocumentTypeIDs.sorted() {
+        for id in documentTypeFilter.excluded.sorted() {
             rules.append(FilterRule(ruleType: FilterRuleID.doesNotHaveDocumentType, value: String(id)))
         }
         rules.append(contentsOf: advancedFilter.toFilterRules())
@@ -1177,18 +1187,9 @@ final class AppState {
         apiClient.fetchAllDocumentTypes(completion: receive { $0.applyLookup(\.documentTypes, $1) })
         apiClient.fetchAllStoragePaths(completion: receive { $0.applyLookup(\.storagePaths, $1) })
         apiClient.fetchAllCustomFields(completion: receive { $0.applyLookup(\.customFields, $1) })
-        apiClient.fetchAllSavedViews(completion: receive { $0.applyLookup(\.savedViews, $1) })
+        reloadSavedViews()
+        loadUiSettings()
         refreshStatistics()
-
-        apiClient.fetchUiSettings(completion: receive { state, result in
-            guard case .success(let settings) = result else { return }
-            state.uiSettings = settings
-            let name = settings.user.displayName
-            state.displayUsername = name
-            state.preferences.username = name
-            state.scheduleSnapshotSave()
-            state.notifyChange()
-        })
 
         apiClient.fetchTaskStatusCounts(completion: receive { state, result in
             guard case .success(let counts) = result else { return }
@@ -1203,6 +1204,51 @@ final class AppState {
         }
         refreshVersionInbox()
         refreshStudiumSummary()
+    }
+
+    private func loadUiSettings() {
+        guard !isDemoMode, session != nil else { return }
+        let generation = uiSettingsGeneration
+        apiClient.fetchUiSettings(completion: receive { state, result in
+            switch result {
+            case .success(let settings):
+                // Something was saved in the meantime: this answer may still be from before.
+                guard state.uiSettingsGeneration == generation else {
+                    state.loadUiSettings()
+                    return
+                }
+                state.uiSettingsLoadError = nil
+                state.uiSettings = settings
+                state.savedViewSettings = SavedViewSettings(settings: settings.settings)
+                let name = settings.user.displayName
+                state.displayUsername = name
+                state.preferences.username = name
+                state.scheduleSnapshotSave()
+                state.notifyChange()
+            case .failure(.cancelled):
+                break
+            case .failure(let error):
+                if state.assign(\.uiSettingsLoadError, error.userMessage) { state.notifyChange(.lookups) }
+            }
+        })
+    }
+
+    /// Loads again what is missing for the saved views.
+    func retrySavedViews() {
+        savedViewsLoadError = nil
+        uiSettingsLoadError = nil
+        notifyChange(.lookups)
+        reloadSavedViews()
+        loadUiSettings()
+    }
+
+    /// For pictures of the demo: as if the server had not delivered the saved views.
+    func showDemoOfFailedViews() {
+        guard isDemoMode else { return }
+        savedViews = []
+        savedViewsLoadError = PaperlessAPIError.timeout.userMessage
+        rebuildLookupTables()
+        notifyChange(.lookups)
     }
 
     /// Shows one kind of lookup data as soon as it is there.
@@ -1318,8 +1364,8 @@ final class AppState {
     private func demoDocuments() -> [PaperlessDocument] {
         let activeSavedView: SavedView?
         var effectiveTags = selectedTagIDs
-        var effectiveCorrespondents = selectedCorrespondentIDs
-        var effectiveDocTypes = selectedDocumentTypeIDs
+        var effectiveCorrespondents = correspondentFilter.selected
+        var effectiveDocTypes = documentTypeFilter.selected
         var inboxOnly = false
 
         switch destination {
@@ -1349,9 +1395,9 @@ final class AppState {
             savedView: activeSavedView,
             selectedTagIDs: effectiveTags,
             selectedCorrespondentIDs: effectiveCorrespondents,
-            excludedCorrespondentIDs: excludedCorrespondentIDs,
+            excludedCorrespondentIDs: correspondentFilter.excluded,
             selectedDocumentTypeIDs: effectiveDocTypes,
-            excludedDocumentTypeIDs: excludedDocumentTypeIDs,
+            excludedDocumentTypeIDs: documentTypeFilter.excluded,
             advancedFilter: advancedFilter.isEmpty ? nil : advancedFilter,
             sortField: sortField.rawValue,
             sortReverse: sortReverse
@@ -2333,40 +2379,104 @@ final class AppState {
 
     func createSavedView(
         _ payload: SavedViewPayload,
-        completion: @escaping (Result<SavedView, PaperlessAPIError>) -> Void
+        completion: @escaping (Result<SavedViewSaveResult, PaperlessAPIError>) -> Void
     ) {
         if isDemoMode {
             DispatchQueue.main.async {
                 let sv = self.demoStore.createSavedView(payload)
                 self.syncFromDemoStore()
                 self.notifyChange()
-                completion(.success(sv))
+                completion(.success(SavedViewSaveResult(view: sv)))
             }
             return
         }
-        apiClient.createSavedView(payload, completion: deliver(to: completion) { state, _ in state.reloadSavedViews() })
+        // A new view is shown nowhere yet, so hiding it needs no request.
+        apiClient.createSavedView(payload, completion: finishSavingView(
+            inSidebar: payload.showInSidebar == true ? true : nil,
+            onDashboard: payload.showOnDashboard == true ? true : nil,
+            completion
+        ))
     }
 
     func updateSavedView(
         id: Int,
         _ payload: SavedViewPayload,
-        completion: @escaping (Result<SavedView, PaperlessAPIError>) -> Void
+        completion: @escaping (Result<SavedViewSaveResult, PaperlessAPIError>) -> Void
     ) {
         if isDemoMode {
             DispatchQueue.main.async {
                 if let sv = self.demoStore.updateSavedView(id: id, payload) {
                     self.syncFromDemoStore()
                     self.notifyChange()
-                    completion(.success(sv))
+                    completion(.success(SavedViewSaveResult(view: sv)))
                 } else {
                     completion(.failure(.http(status: 404, message: "Ansicht nicht gefunden.")))
                 }
             }
             return
         }
-        apiClient.updateSavedView(id: id, payload, completion: deliver(to: completion) { state, _ in
-            state.reloadSavedViews()
+        apiClient.updateSavedView(id: id, payload, completion: finishSavingView(
+            inSidebar: payload.showInSidebar,
+            onDashboard: payload.showOnDashboard,
+            completion
+        ))
+    }
+
+    /// The server keeps the view and the places where it is shown apart. Once the view is saved the
+    /// whole step counts as done: reported as an error it would be saved a second time.
+    private func finishSavingView(
+        inSidebar: Bool?,
+        onDashboard: Bool?,
+        _ completion: @escaping (Result<SavedViewSaveResult, PaperlessAPIError>) -> Void
+    ) -> (Result<SavedView, PaperlessAPIError>) -> Void {
+        deliver(to: { [weak self] result in
+            guard case .success(let view) = result, let self = self else {
+                // The answer may have been lost on the way back: then the view is there all the same.
+                self?.reloadSavedViews()
+                completion(result.map { SavedViewSaveResult(view: $0) })
+                return
+            }
+            var views = self.savedViews
+            if let index = views.firstIndex(where: { $0.id == view.id }) {
+                views[index] = view
+            } else {
+                views.append(view)
+            }
+            self.showSavedViews(views)
+            self.reloadSavedViews()
+
+            guard inSidebar != nil || onDashboard != nil else {
+                completion(.success(SavedViewSaveResult(view: view)))
+                return
+            }
+            self.apiClient.changeUiSettings({
+                try SavedViewSettings.settingVisibility(
+                    of: view.id, inSidebar: inSidebar, onDashboard: onDashboard, in: $0
+                )
+            }, completion: self.deliver(to: { result in
+                var visibilityError: String?
+                if case .failure(let error) = result { visibilityError = error.userMessage }
+                completion(.success(SavedViewSaveResult(view: view, visibilityError: visibilityError)))
+            }, onSuccess: { $0.applySavedSettings($1) }))
         })
+    }
+
+    private func applySavedSettings(_ settings: [String: AnyCodableValue]) {
+        uiSettingsGeneration += 1
+        uiSettingsLoadError = nil
+        savedViewSettings = SavedViewSettings(settings: settings)
+        if let known = uiSettings {
+            uiSettings = UiSettings(user: known.user, settings: settings, permissions: known.permissions)
+        }
+        scheduleSnapshotSave()
+        notifyChange(.lookups)
+    }
+
+    private func showSavedViews(_ views: [SavedView]) {
+        guard assign(\.savedViews, views) else { return }
+        rebuildLookupTables()
+        scheduleSnapshotSave()
+        notifyChange()
     }
 
     func deleteSavedView(id: Int, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
@@ -2382,6 +2492,7 @@ final class AppState {
         }
         apiClient.deleteSavedView(id: id, completion: deliver(to: completion) { state, _ in
             state.leaveDeletedDestination(.savedView(id))
+            state.showSavedViews(state.savedViews.filter { $0.id != id })
             state.reloadSavedViews()
         })
     }
@@ -2397,7 +2508,24 @@ final class AppState {
 
     private func reloadSavedViews() {
         guard !isDemoMode, session != nil else { return }
-        apiClient.fetchAllSavedViews(completion: receive { $0.applyLookup(\.savedViews, $1) })
+        savedViewsGeneration += 1
+        let generation = savedViewsGeneration
+        apiClient.fetchAllSavedViews(completion: receive { state, result in
+            guard state.savedViewsGeneration == generation else { return }
+            var loadError: String?
+            switch result {
+            case .success(let views):
+                state.showSavedViews(views)
+            case .failure(.cancelled):
+                return
+            case .failure(.http(status: 403, message: _)):
+                // The user may not see any views, and trying again would not help.
+                state.showSavedViews([])
+            case .failure(let error):
+                loadError = error.userMessage
+            }
+            if state.assign(\.savedViewsLoadError, loadError) { state.notifyChange(.lookups) }
+        })
     }
 
     // MARK: - Tasks & Trash
@@ -3215,17 +3343,17 @@ final class AppState {
             params["tags__id__all"] = merged.sorted().map(String.init).joined(separator: ",")
         }
 
-        if !selectedCorrespondentIDs.isEmpty {
-            params["correspondent__id__in"] = selectedCorrespondentIDs.sorted().map(String.init).joined(separator: ",")
+        if !correspondentFilter.selected.isEmpty {
+            params["correspondent__id__in"] = correspondentFilter.selected.sorted().map(String.init).joined(separator: ",")
         }
-        if !excludedCorrespondentIDs.isEmpty {
-            params["correspondent__id__none"] = excludedCorrespondentIDs.sorted().map(String.init).joined(separator: ",")
+        if !correspondentFilter.excluded.isEmpty {
+            params["correspondent__id__none"] = correspondentFilter.excluded.sorted().map(String.init).joined(separator: ",")
         }
-        if !selectedDocumentTypeIDs.isEmpty {
-            params["document_type__id__in"] = selectedDocumentTypeIDs.sorted().map(String.init).joined(separator: ",")
+        if !documentTypeFilter.selected.isEmpty {
+            params["document_type__id__in"] = documentTypeFilter.selected.sorted().map(String.init).joined(separator: ",")
         }
-        if !excludedDocumentTypeIDs.isEmpty {
-            params["document_type__id__none"] = excludedDocumentTypeIDs.sorted().map(String.init).joined(separator: ",")
+        if !documentTypeFilter.excluded.isEmpty {
+            params["document_type__id__none"] = documentTypeFilter.excluded.sorted().map(String.init).joined(separator: ",")
         }
 
         let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3244,10 +3372,8 @@ final class AppState {
         searchDebounceItem?.cancel()
         searchText = ""
         selectedTagIDs.removeAll()
-        selectedCorrespondentIDs.removeAll()
-        excludedCorrespondentIDs.removeAll()
-        selectedDocumentTypeIDs.removeAll()
-        excludedDocumentTypeIDs.removeAll()
+        correspondentFilter.clear()
+        documentTypeFilter.clear()
         advancedFilter = AdvancedFilterState()
         moreLikeDocumentID = nil
     }

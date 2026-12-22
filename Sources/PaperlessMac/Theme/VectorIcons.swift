@@ -44,6 +44,7 @@ enum VectorIcons {
         case sliders
         case check
         case checkCircle
+        case minusCircle
         case rotateRight
         case merge
         case link
@@ -512,6 +513,13 @@ enum VectorIcons {
                 p.line(to: NSPoint(x: s * 0.46, y: s * 0.36))
                 p.line(to: NSPoint(x: s * 0.70, y: s * 0.64))
                 strokePath(p)
+
+            case .minusCircle:
+                strokePath(NSBezierPath(ovalIn: NSRect(x: s * 0.10, y: s * 0.10, width: s * 0.80, height: s * 0.80)))
+                let bar = NSBezierPath()
+                bar.move(to: NSPoint(x: s * 0.33, y: s * 0.50))
+                bar.line(to: NSPoint(x: s * 0.67, y: s * 0.50))
+                strokePath(bar)
 
             case .rotateRight:
                 let arc = NSBezierPath()

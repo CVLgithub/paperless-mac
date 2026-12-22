@@ -573,7 +573,7 @@ final class WriteEndpointsTests: XCTestCase {
             return jsonResponse(
                 for: request,
                 statusCode: 201,
-                body: #"{"id":77,"name":"Offene Rechnungen","show_on_dashboard":true,"show_in_sidebar":true,"sort_field":"created","sort_reverse":true,"filter_rules":[{"rule_type":6,"value":"2"}]}"#
+                body: #"{"id":77,"name":"Offene Rechnungen","icon":null,"sort_field":"created","sort_reverse":true,"filter_rules":[{"rule_type":6,"value":"2"}],"page_size":null,"display_mode":null,"display_fields":null,"owner":3,"user_can_change":true}"#
             )
         }
         let svExp = expectation(description: "create saved view")

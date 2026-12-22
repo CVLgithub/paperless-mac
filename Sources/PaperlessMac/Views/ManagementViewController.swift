@@ -384,6 +384,13 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
             return
         }
 
+        if section == .savedViews, let err = state.savedViewsError, state.savedViews.isEmpty {
+            emptyLabel.textColor = RedesignTheme.danger
+            emptyLabel.setText("Die Ansichten konnten nicht geladen werden. \(err)")
+            emptyStateView.setIsHidden(false)
+            return
+        }
+
         if rows.isEmpty {
             emptyLabel.textColor = RedesignTheme.textSecondary
             let trimmed = filterQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -752,10 +759,10 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
 
         case .savedView(let sv):
             var badges: [ManagementBadgeSpec] = []
-            if sv.showInSidebar {
+            if state.isShownInSidebar(sv) {
                 badges.append(ManagementBadgeSpec(text: "Favorit", tone: .accent))
             }
-            if sv.showOnDashboard {
+            if state.isShownOnDashboard(sv) {
                 badges.append(ManagementBadgeSpec(text: "Startseite", tone: .success))
             }
             let ruleCount = sv.filterRules.count
@@ -1736,7 +1743,7 @@ private final class ManagementBadgeView: NSView {
         case .accent:
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.24), for: appearance)
-            label.textColor = RedesignTheme.accent
+            label.textColor = RedesignTheme.accentText
         case .success:
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.successSoft, for: appearance)
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.successBorder, for: appearance)
@@ -1950,7 +1957,7 @@ private final class ManagementRowCellView: NSTableCellView {
                 string: title,
                 attributes: [
                     .font: RedesignTheme.fontRowTitle,
-                    .foregroundColor: RedesignTheme.accent,
+                    .foregroundColor: RedesignTheme.accentText,
                     .underlineStyle: NSUnderlineStyle.single.rawValue
                 ]
             )
