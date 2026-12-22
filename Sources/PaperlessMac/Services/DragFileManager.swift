@@ -25,13 +25,22 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
 
     /// Opening, prefetching and dragging the same document share one download, by target file.
     private let downloads = RequestBundler<URL, Result<URL, PaperlessAPIError>>()
-    private let maintenanceQueue = DispatchQueue(label: "de.cvl.paperless-mac.drag-cache", qos: .utility)
+    private let files: FolderCache
     private static let maxCacheBytes: Int64 = 150 * 1024 * 1024
     /// Longest wait for a file dragged to the Finder or into a mail.
     private static let promiseTimeout: TimeInterval = 90
     /// A selection shorter than this is only passed by, for example with the arrow keys.
     private static let prefetchDelay: TimeInterval = 0.4
     private var pendingPrefetch: DispatchWorkItem?
+
+    /// The file in the viewer, which stays however long it is open.
+    var viewedFile: URL? {
+        didSet {
+            guard viewedFile != oldValue else { return }
+            if let file = viewedFile { files.hold(file) }
+            if let file = oldValue { files.release(file) }
+        }
+    }
 
     private let namespaceLock = NSLock()
     private var cacheNamespace = "demo"
@@ -110,9 +119,10 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         cacheRoot = caches
             .appendingPathComponent("de.cvl.paperless-mac", isDirectory: true)
             .appendingPathComponent("DragCache", isDirectory: true)
+        files = FolderCache(directory: cacheRoot, limit: DragFileManager.maxCacheBytes, target: DragFileManager.maxCacheBytes / 2)
         super.init()
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
-        pruneCache()
+        files.enforceLimit()
     }
 
     func cacheURL(for document: PaperlessDocument, original: Bool = false, versionId: Int? = nil) -> URL {
@@ -141,9 +151,20 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         }
     }
 
+    /// Only looks, for example to name a menu item.
+    func isCached(_ document: PaperlessDocument) -> Bool {
+        FolderCache.contains(cacheURL(for: document))
+    }
+
+    /// Whether a file from this cache is still there. It then stays for the next minutes.
+    func use(_ file: URL) -> Bool {
+        files.use(file)
+    }
+
+    /// For somebody who uses the file now: it stays in the cache for the next minutes.
     func localFileURLIfCached(for document: PaperlessDocument, original: Bool = false, versionId: Int? = nil) -> URL? {
         let url = cacheURL(for: document, original: original, versionId: versionId)
-        return Self.isUsableFile(url) ? url : nil
+        return files.use(url) ? url : nil
     }
 
     func ensureLocalFile(
@@ -169,10 +190,11 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     /// Brings the file into the cache. The answer comes on any thread.
     private func load(_ source: FileSource, to target: URL, completion: @escaping (Result<URL, PaperlessAPIError>) -> Void) {
         guard downloads.join(target, waiter: completion) else { return }
+        files.hold(target)
         switch source {
         case .demo(let file):
-            DispatchQueue.global(qos: .userInitiated).async { [downloads] in
-                downloads.finish(target, with: Self.write(file, to: target))
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.finishLoading(target, with: Self.write(file, to: target))
             }
         case .server(let client, let documentID, let original, let versionID):
             let namespace = currentNamespace
@@ -181,17 +203,24 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
                 original: original,
                 versionId: versionID,
                 destinationURL: target
-            ) { [weak self, downloads] result in
-                guard let self = self, self.currentNamespace == namespace else {
+            ) { result in
+                guard self.currentNamespace == namespace else {
                     // Logged out in the meantime: nothing of that account may stay behind.
-                    try? FileManager.default.removeItem(at: target)
-                    downloads.finish(target, with: .failure(.cancelled))
+                    try? FileManager.default.removeItem(at: target.deletingLastPathComponent())
+                    self.finishLoading(target, with: .failure(.cancelled))
                     return
                 }
-                downloads.finish(target, with: result)
-                self.pruneCache()
+                self.finishLoading(target, with: result)
             }
         }
+    }
+
+    private func finishLoading(_ target: URL, with result: Result<URL, PaperlessAPIError>) {
+        // Everybody who waited gets some time to open or copy the file.
+        _ = files.use(target)
+        files.release(target)
+        downloads.finish(target, with: result)
+        files.enforceLimit()
     }
 
     private static func write(_ file: DemoFile, to target: URL) -> Result<URL, PaperlessAPIError> {
@@ -211,7 +240,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     func prefetchInBackground(document: PaperlessDocument, state: AppState) {
         pendingPrefetch?.cancel()
         let work = DispatchWorkItem { [weak self, weak state] in
-            guard let self = self, let state = state, self.localFileURLIfCached(for: document) == nil else { return }
+            guard let self = self, let state = state else { return }
             self.ensureLocalFile(for: document, state: state) { _ in }
         }
         pendingPrefetch = work
@@ -271,8 +300,17 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             return
         }
 
-        // The queue belongs to file promises, so waiting here blocks nothing else.
-        if !Self.isUsableFile(payload.cacheURL) {
+        do {
+            try fulfill(payload, at: url)
+            completionHandler(nil)
+        } catch {
+            completionHandler(error)
+        }
+    }
+
+    /// The queue belongs to file promises, so waiting here blocks nothing else.
+    private func fulfill(_ payload: PromisePayload, at url: URL, isRetry: Bool = false) throws {
+        if !files.use(payload.cacheURL) {
             let finished = DispatchSemaphore(value: 0)
             let failure = Atomic<String?>(nil)
             load(payload.source, to: payload.cacheURL) { result in
@@ -280,33 +318,66 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
                 finished.signal()
             }
             guard finished.wait(timeout: .now() + Self.promiseTimeout) == .success else {
-                completionHandler(Self.error("Das Dokument konnte nicht rechtzeitig vom Server geladen werden."))
-                return
+                throw Self.error("Das Dokument konnte nicht rechtzeitig vom Server geladen werden.")
             }
-            if let message = failure.value {
-                completionHandler(Self.error(message))
-                return
-            }
+            if let message = failure.value { throw Self.error(message) }
         }
-
         do {
-            if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.removeItem(at: url)
-            }
-            try FileManager.default.copyItem(at: payload.cacheURL, to: url)
-            completionHandler(nil)
+            try Self.copyFile(payload.cacheURL, to: url)
         } catch {
-            completionHandler(error)
+            // The cache was emptied at this very moment: load the file once more.
+            guard !isRetry, !FolderCache.contains(payload.cacheURL) else { throw error }
+            try fulfill(payload, at: url, isRetry: true)
+        }
+    }
+
+    /// Replaces what is at the destination, but only if there is something to put there.
+    private static func copyFile(_ file: URL, to destination: URL) throws {
+        guard FolderCache.contains(file) else { throw error("Die lokale Datei ist nicht mehr vorhanden.") }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.copyItem(at: file, to: destination)
+    }
+
+    // MARK: - Export
+
+    enum ExportError: Error {
+        case download(PaperlessAPIError)
+        case copy(Error)
+    }
+
+    /// Copies the document to a place the user chose. The answer comes on the main thread.
+    func export(
+        _ document: PaperlessDocument,
+        state: AppState,
+        to destination: URL,
+        isRetry: Bool = false,
+        completion: @escaping (Result<Void, ExportError>) -> Void
+    ) {
+        ensureLocalFile(for: document, state: state) { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(.download(error)))
+            case .success(let file):
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let copied = Result { try Self.copyFile(file, to: destination) }
+                    let isGone = !FolderCache.contains(file)
+                    DispatchQueue.main.async {
+                        if case .failure = copied, isGone, !isRetry {
+                            // The cache was emptied at this very moment: load the file once more.
+                            self.export(document, state: state, to: destination, isRetry: true, completion: completion)
+                        } else {
+                            completion(copied.mapError { ExportError.copy($0) })
+                        }
+                    }
+                }
+            }
         }
     }
 
     private static func error(_ message: String) -> NSError {
         NSError(domain: "PaperlessMac", code: -1, userInfo: [NSLocalizedDescriptionKey: message])
-    }
-
-    private static func isUsableFile(_ url: URL) -> Bool {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        return ((attributes?[.size] as? NSNumber)?.intValue ?? 0) > 0
     }
 
     /// Bytes on disk; call off the main thread.
@@ -317,14 +388,6 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     func clearCache() {
         try? FileManager.default.removeItem(at: cacheRoot)
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
-    }
-
-    /// Reading the whole folder takes a while, so it never happens on the main thread.
-    private func pruneCache() {
-        let root = cacheRoot
-        maintenanceQueue.async {
-            CacheLimit.enforce(in: root, limit: Self.maxCacheBytes, target: Self.maxCacheBytes / 2)
-        }
     }
 }
 

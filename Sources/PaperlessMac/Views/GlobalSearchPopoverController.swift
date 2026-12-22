@@ -32,11 +32,11 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
     private let rootView = GlobalSearchAppearanceView()
     private let suggestionsSection = NSView()
     private let suggestionsTitleLabel = NSTextField(labelWithString: "Vorschläge")
-    private let suggestionsScroll = NSScrollView()
+    private let suggestionsScroll = OverlayScrollView()
     private let suggestionsStack = NSStackView()
     private let suggestionsHairline = NSView()
 
-    private let tableScroll = NSScrollView()
+    private let tableScroll = OverlayScrollView()
     private let tableView = GlobalSearchTableView()
 
     private let statusContainer = NSView()
@@ -351,7 +351,6 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
         tableScroll.drawsBackground = false
         tableScroll.hasVerticalScroller = true
         tableScroll.autohidesScrollers = true
-        tableScroll.scrollerStyle = .overlay
         tableScroll.borderType = .noBorder
         tableScroll.translatesAutoresizingMaskIntoConstraints = false
         listContainer.addSubview(tableScroll)

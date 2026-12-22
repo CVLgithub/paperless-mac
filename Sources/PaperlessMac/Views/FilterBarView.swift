@@ -19,10 +19,10 @@ final class FilterBarView: NSView {
     private let sortContainer = NSView()
     private var sortButtons: [SortField: SortSegmentButton] = [:]
 
-    private let docTypeScroll = NSScrollView()
+    private let docTypeScroll = OverlayScrollView()
     private let docTypeRow = FilterPillRowView()
 
-    private let correspondentScroll = NSScrollView()
+    private let correspondentScroll = OverlayScrollView()
     private let correspondentRow = FilterPillRowView()
 
     /// Built when it is opened for the first time; it then keeps its unsaved input.

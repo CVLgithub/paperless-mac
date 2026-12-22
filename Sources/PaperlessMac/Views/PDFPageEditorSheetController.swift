@@ -35,7 +35,7 @@ final class PDFPageEditorSheetController: NSWindowController,
     private let moveRightButton = PillIconButton(icon: .chevronRight, title: "Nach rechts")
     private let deletePageButton = PillIconButton(icon: .trash, title: "Seite löschen")
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let collectionView = NSCollectionView()
     private let flowLayout = NSCollectionViewFlowLayout()
 
@@ -168,7 +168,6 @@ final class PDFPageEditorSheetController: NSWindowController,
         scrollView.backgroundColor = RedesignTheme.bgViewerCanvas
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.wantsLayer = true
         scrollView.layer?.cornerRadius = RedesignTheme.radiusMD

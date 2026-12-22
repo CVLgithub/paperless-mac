@@ -27,7 +27,7 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
     private let onOpenDocument: (PaperlessDocument) -> Void
     private let onExportDocument: (PaperlessDocument) -> Void
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let tableView = KeyHandlingTableView()
     private var rows: [TableRow] = []
     private var groups: [DocumentTimeGroup] = []
@@ -335,7 +335,7 @@ extension DocumentListViewController: NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let title = DragFileManager.shared.localFileURLIfCached(for: doc) != nil
+        let title = DragFileManager.shared.isCached(doc)
             ? "Im Finder zeigen"
             : "Für Browser-Drag lokal laden"
         let revealItem = NSMenuItem(title: title, action: #selector(menuReveal(_:)), keyEquivalent: "")

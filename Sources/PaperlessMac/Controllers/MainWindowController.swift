@@ -644,21 +644,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: win) { [weak self] response in
             guard response == .OK, let destURL = panel.url, let self = self else { return }
-            DragFileManager.shared.ensureLocalFile(for: document, state: self.state) { result in
+            DragFileManager.shared.export(document, state: self.state, to: destURL) { result in
                 switch result {
-                case .success(let localURL):
-                    do {
-                        let fm = FileManager.default
-                        if fm.fileExists(atPath: destURL.path) {
-                            try fm.removeItem(at: destURL)
-                        }
-                        try fm.copyItem(at: localURL, to: destURL)
-                        self.state.showToast("Dokument exportiert.")
-                    } catch {
-                        self.presentErrorAlert(title: "Export fehlgeschlagen", message: error.localizedDescription)
-                    }
-                case .failure(let apiError):
-                    self.presentErrorAlert(title: "Download fehlgeschlagen", message: apiError.userMessage)
+                case .success:
+                    self.state.showToast("Dokument exportiert.")
+                case .failure(.copy(let error)):
+                    self.presentErrorAlert(title: "Export fehlgeschlagen", message: error.localizedDescription)
+                case .failure(.download(let error)):
+                    self.presentErrorAlert(title: "Download fehlgeschlagen", message: error.userMessage)
                 }
             }
         }

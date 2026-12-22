@@ -15,7 +15,7 @@ final class VersionInboxPopoverController: NSViewController {
     private let markAllButton = NSButton()
     private let refreshButton = NSButton()
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let listStack = NSStackView()
 
     private let stateContainer = NSView()
@@ -240,7 +240,6 @@ final class VersionInboxPopoverController: NSViewController {
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(scrollView)

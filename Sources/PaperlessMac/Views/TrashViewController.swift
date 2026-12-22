@@ -19,7 +19,7 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
     private let selectionHintLabel = NSTextField(labelWithString: "Versionen werden zusammen mit ihrem Hauptdokument wiederhergestellt.")
     private let deleteSelectedButton = TrashDangerButton(icon: .trash, title: "Ausgewählte löschen")
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let tableView = NSTableView()
 
     private let emptyContainer = NSView()

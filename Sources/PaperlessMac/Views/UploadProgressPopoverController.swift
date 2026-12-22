@@ -7,7 +7,7 @@ final class UploadProgressPopoverController: NSViewController {
     private let state: AppState
     private let onOpenTasks: () -> Void
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let documentContainer = PopoverFlippedView()
     private let contentStack = NSStackView()
 
@@ -56,7 +56,6 @@ final class UploadProgressPopoverController: NSViewController {
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(scrollView)

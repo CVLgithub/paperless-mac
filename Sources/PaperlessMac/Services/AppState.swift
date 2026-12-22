@@ -127,6 +127,8 @@ extension Notification.Name {
     static let paperlessGlassSettingDidChange = Notification.Name("de.cvl.paperless-mac.glassDidChange")
     static let paperlessUnauthorized = Notification.Name("de.cvl.paperless-mac.unauthorized")
     static let paperlessToastDidChange = Notification.Name("de.cvl.paperless-mac.toastDidChange")
+    /// Login, logout or change to the demo: nothing shown before may stay.
+    static let paperlessSessionDidChange = Notification.Name("de.cvl.paperless-mac.sessionDidChange")
     static let paperlessStudiumDidChange = Notification.Name("de.cvl.paperless-mac.studiumDidChange")
 }
 
@@ -680,6 +682,7 @@ final class AppState {
         studiumProblemCount = 0
         studiumBadgesByDocID = [:]
         rebuildLookupTables()
+        NotificationCenter.default.post(name: .paperlessSessionDidChange, object: self)
     }
 
     private func syncFromDemoStore() {

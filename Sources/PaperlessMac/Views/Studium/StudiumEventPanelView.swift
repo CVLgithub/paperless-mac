@@ -28,7 +28,7 @@ final class StudiumEventPanelView: NSView {
     private var shownLinkedDocuments: LinkedDocuments?
     private var shownGapDocuments: GapDocuments?
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let documentContainer = StudiumFlippedView()
     private let contentStack = NSStackView()
     private let emptyLabel = NSTextField(labelWithString: "Wähle einen Termin aus, um Details anzuzeigen.")

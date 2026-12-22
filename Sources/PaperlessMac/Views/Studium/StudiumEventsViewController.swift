@@ -64,7 +64,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
     private let statusPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let resetFiltersButton = StudiumActionPillButton(title: "Zurücksetzen", style: .neutral)
 
-    private let summaryScroll = NSScrollView()
+    private let summaryScroll = OverlayScrollView()
     private let summaryStack = NSStackView()
 
     private let splitContainer = NSView()
@@ -73,7 +73,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         border: RedesignTheme.borderSubtle,
         cornerRadius: RedesignTheme.radiusLG
     )
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let tableView = NSTableView()
     private let emptyLabel = NSTextField(labelWithString: "Keine Termine für die gewählten Filter.")
 
@@ -127,6 +127,12 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
             name: .paperlessStudiumDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(sessionDidChange),
+            name: .paperlessSessionDidChange,
+            object: nil
+        )
     }
 
     override func viewDidLoad() {
@@ -141,8 +147,9 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         spinner.startAnimation(nil)
 
         let group = DispatchGroup()
-        var loadedEvents: [StudiumEvent] = []
-        var loadedSeries: [StudiumSeries] = []
+        // What fails to load keeps its last state.
+        var loadedEvents: [StudiumEvent]?
+        var loadedSeries: [StudiumSeries]?
         var errorMsg: String?
 
         group.enter()
@@ -168,8 +175,8 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
             if let err = errorMsg {
                 self.state.showToast(err, isError: true)
             }
-            self.allEvents = loadedEvents
-            self.allSeries = loadedSeries
+            if let events = loadedEvents { self.allEvents = events }
+            if let series = loadedSeries { self.allSeries = series }
             self.populateFilterPopups()
             self.applyFiltersAndReload()
 
@@ -181,6 +188,20 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
                 }
             }
         }
+    }
+
+    /// A failed request keeps what is shown, so data of the former account has to go right away,
+    /// even while the page is hidden. Answers that are still on their way no longer count.
+    @objc private func sessionDidChange() {
+        loadGeneration += 1
+        spinner.stopAnimation(nil)
+        allEvents = []
+        allSeries = []
+        selectedModuleID = nil
+        selectedSeriesID = nil
+        selectEvent(nil)
+        populateFilterPopups()
+        applyFiltersAndReload()
     }
 
     // MARK: - Setup UI

@@ -30,7 +30,7 @@ final class StudiumSettingsViewController: NSViewController {
     private let spinner = NSProgressIndicator()
     private let refreshButton = PillIconButton(icon: .refresh, title: nil)
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let documentContainer = StudiumFlippedView()
     private let sectionsStack = NSStackView()
 
@@ -79,6 +79,12 @@ final class StudiumSettingsViewController: NSViewController {
             name: .paperlessStudiumDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(sessionDidChange),
+            name: .paperlessSessionDidChange,
+            object: nil
+        )
     }
 
     override func viewDidLoad() {
@@ -93,9 +99,10 @@ final class StudiumSettingsViewController: NSViewController {
         spinner.startAnimation(nil)
 
         let group = DispatchGroup()
+        // What fails to load keeps its last state.
         var loadedSync: StudiumSyncState?
-        var loadedSeries: [StudiumSeries] = []
-        var loadedPeriods: [StudiumLectureFreePeriod] = []
+        var loadedSeries: [StudiumSeries]?
+        var loadedPeriods: [StudiumLectureFreePeriod]?
         var firstError: String?
 
         group.enter()
@@ -131,13 +138,27 @@ final class StudiumSettingsViewController: NSViewController {
             if let err = firstError {
                 self.state.showToast(err, isError: true)
             }
-            self.syncState = loadedSync
-            self.seriesList = loadedSeries
-            self.lectureFreePeriods = loadedPeriods
+            if let sync = loadedSync { self.syncState = sync }
+            if let series = loadedSeries { self.seriesList = series }
+            if let periods = loadedPeriods { self.lectureFreePeriods = periods }
             self.renderSyncSection()
             self.renderSeriesSection()
             self.renderPeriodsSection()
         }
+    }
+
+    /// A failed request keeps what is shown, so data of the former account has to go right away,
+    /// even while the page is hidden. Answers that are still on their way no longer count.
+    @objc private func sessionDidChange() {
+        loadGeneration += 1
+        spinner.stopAnimation(nil)
+        syncState = nil
+        isSyncing = false
+        seriesList = []
+        lectureFreePeriods = []
+        renderSyncSection()
+        renderSeriesSection()
+        renderPeriodsSection()
     }
 
     // MARK: - Setup UI
@@ -432,6 +453,7 @@ final class StudiumSettingsViewController: NSViewController {
     private func renderSyncSection() {
         showUnmappedEvents(syncState?.unmapped ?? [])
         syncNowButton.isEnabled = !isSyncing
+        syncNowButton.title = isSyncing ? "Synchronisiere …" : "Jetzt synchronisieren"
 
         guard let sync = syncState else {
             syncStatusChip.configure(text: "Unbekannt", tone: .neutral)
@@ -444,7 +466,6 @@ final class StudiumSettingsViewController: NSViewController {
             text: sync.enabled ? "Aktiviert" : "Deaktiviert",
             tone: sync.enabled ? .success : .neutral
         )
-        syncNowButton.title = isSyncing ? "Synchronisiere …" : "Jetzt synchronisieren"
 
         let lastSuccessText = formatTimestamp(sync.lastSuccess)
         let lastAttemptText = formatTimestamp(sync.lastAttempt)
@@ -1144,7 +1165,7 @@ private final class StudiumSeriesEditorSheetController: NSWindowController {
         guard let contentView = window?.contentView else { return }
         contentView.wantsLayer = true
 
-        let scroll = NSScrollView()
+        let scroll = OverlayScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.borderType = .noBorder

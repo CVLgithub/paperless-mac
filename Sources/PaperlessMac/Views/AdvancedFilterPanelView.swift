@@ -74,14 +74,14 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
     // Block 3: Tags
     private let tagModeSegment = NSSegmentedControl(labels: ["Alle", "Mindestens eins", "Ohne"], trackingMode: .selectOne, target: nil, action: nil)
     private let tagAddPopup = NSPopUpButton()
-    private let tagChipsScroll = NSScrollView()
+    private let tagChipsScroll = OverlayScrollView()
     private let tagChipsStack = NSStackView()
     private let tagEmptyLabel = NSTextField(labelWithString: "Keine Tag-Filter aktiv")
 
     // Block 4: Storage Paths
     private let storagePathModePopup = NSPopUpButton()
     private let storagePathSelectPopup = NSPopUpButton()
-    private let storagePathChipsScroll = NSScrollView()
+    private let storagePathChipsScroll = OverlayScrollView()
     private let storagePathChipsStack = NSStackView()
     private let storagePathEmptyLabel = NSTextField(labelWithString: "Alle Speicherpfade")
 
@@ -91,7 +91,7 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
 
     // Block 6: Custom Fields
     private let customFieldAddPopup = NSPopUpButton()
-    private let customFieldChipsScroll = NSScrollView()
+    private let customFieldChipsScroll = OverlayScrollView()
     private let customFieldChipsStack = NSStackView()
     private let customFieldEmptyLabel = NSTextField(labelWithString: "Keine Feld-Filter aktiv")
 

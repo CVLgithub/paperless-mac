@@ -34,7 +34,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
     private var filterButtons: [FilterTab: TaskFilterPillButton] = [:]
     private var selectedFilter: FilterTab = .all
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let tableView = NSTableView()
 
     private let emptyContainer = NSView()

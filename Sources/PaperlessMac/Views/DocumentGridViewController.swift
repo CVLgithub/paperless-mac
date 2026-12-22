@@ -13,7 +13,7 @@ final class DocumentGridViewController: NSViewController,
     private let onOpenDocument: (PaperlessDocument) -> Void
     private let onExportDocument: (PaperlessDocument) -> Void
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let collectionView = KeyHandlingCollectionView()
     private let flowLayout = NSCollectionViewFlowLayout()
 
@@ -70,18 +70,9 @@ final class DocumentGridViewController: NSViewController,
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.contentView.postsBoundsChangedNotifications = true
-        scrollView.contentView.postsFrameChangedNotifications = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(scrollView)
 
-        // The width also changes without a layout pass of this view, for example when
-        // plugging in a mouse makes the system show classic scroll bars.
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(visibleWidthDidChange),
-            name: NSView.frameDidChangeNotification,
-            object: scrollView.contentView
-        )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(scrollBoundsDidChange(_:)),
@@ -219,10 +210,6 @@ final class DocumentGridViewController: NSViewController,
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        updateItemSize(force: false)
-    }
-
-    @objc private func visibleWidthDidChange() {
         updateItemSize(force: false)
     }
 
@@ -749,7 +736,7 @@ final class DocumentCardItem: NSCollectionViewItem {
 
         menu.addItem(.separator())
 
-        let prefetchTitle = DragFileManager.shared.localFileURLIfCached(for: doc) != nil
+        let prefetchTitle = DragFileManager.shared.isCached(doc)
             ? "Im Finder zeigen"
             : "Für Browser-Drag lokal laden"
         let finderItem = NSMenuItem(title: prefetchTitle, action: #selector(ctxRevealOrPrefetch), keyEquivalent: "")

@@ -24,7 +24,7 @@ final class UploadDialogController: NSWindowController {
     private let filesHeaderLabel = NSTextField(labelWithString: "Dateien")
     private let addFilesButton = PillIconButton(icon: .plus, title: "Dateien hinzufügen…")
     private let filesContainer = NSView()
-    private let filesScrollView = NSScrollView()
+    private let filesScrollView = OverlayScrollView()
     private let filesStack = NSStackView()
     private let emptyFilesLabel = NSTextField(labelWithString: "Keine Dateien ausgewählt. Klicke auf „Dateien hinzufügen…“.")
 
@@ -37,7 +37,7 @@ final class UploadDialogController: NSWindowController {
 
     private let tagsHeaderLabel = NSTextField(labelWithString: "Tags")
     private let tagsContainer = NSView()
-    private let tagsScrollView = NSScrollView()
+    private let tagsScrollView = OverlayScrollView()
     private let tagsStack = NSStackView()
 
     private let errorBanner = NSView()
@@ -297,7 +297,6 @@ final class UploadDialogController: NSWindowController {
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(scrollView)

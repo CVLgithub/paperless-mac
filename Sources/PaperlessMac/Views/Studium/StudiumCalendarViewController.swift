@@ -109,6 +109,12 @@ final class StudiumCalendarViewController: NSViewController {
             name: .paperlessStudiumDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(sessionDidChange),
+            name: .paperlessSessionDidChange,
+            object: nil
+        )
     }
 
     override func viewDidLoad() {
@@ -159,6 +165,20 @@ final class StudiumCalendarViewController: NSViewController {
                 self.showCalendarGrid()
             }
         }
+    }
+
+    /// A failed request keeps what is shown, so data of the former account has to go right away,
+    /// even while the page is hidden. Answers that are still on their way no longer count.
+    @objc private func sessionDidChange() {
+        loadGeneration += 1
+        spinner.stopAnimation(nil)
+        isLoading = false
+        events = []
+        unassignedDocuments = []
+        errorMessage = nil
+        errorBanner.setIsHidden(true)
+        selectEvent(nil)
+        showCalendarGrid()
     }
 
     // MARK: - Setup UI
@@ -596,7 +616,7 @@ final class StudiumCalendarViewController: NSViewController {
         let totalHours = StudiumLogic.gridEndHour - StudiumLogic.gridStartHour
         let gridHeight = CGFloat(totalHours) * hourHeight
 
-        let timeScroll = NSScrollView()
+        let timeScroll = OverlayScrollView()
         timeScroll.drawsBackground = false
         timeScroll.hasVerticalScroller = true
         timeScroll.autohidesScrollers = true
@@ -697,7 +717,7 @@ final class StudiumCalendarViewController: NSViewController {
         }
 
         // Scrollable month weeks
-        let scroll = NSScrollView()
+        let scroll = OverlayScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true

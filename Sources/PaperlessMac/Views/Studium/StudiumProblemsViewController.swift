@@ -61,7 +61,7 @@ final class StudiumProblemsViewController: NSViewController {
     private let tabsRow = NSStackView()
     private var tabButtons: [Tab: StudiumActionPillButton] = [:]
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let documentContainer = StudiumFlippedView()
     private let listStack = NSStackView()
 
@@ -96,6 +96,12 @@ final class StudiumProblemsViewController: NSViewController {
             name: .paperlessStudiumDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(sessionDidChange),
+            name: .paperlessSessionDidChange,
+            object: nil
+        )
     }
 
     override func viewDidLoad() {
@@ -112,10 +118,11 @@ final class StudiumProblemsViewController: NSViewController {
         let isLevel2 = state.studiumApiState.isLevel2
         let group = DispatchGroup()
 
-        var loadedProblems: [StudiumProblemItem] = []
-        var loadedPending: [StudiumEvent] = []
-        var loadedDismissed: [StudiumProblemItem] = []
-        var loadedManual: [StudiumManualAssignment] = []
+        // What fails to load keeps its last state.
+        var loadedProblems: [StudiumProblemItem]?
+        var loadedPending: [StudiumEvent]?
+        var loadedDismissed: [StudiumProblemItem]?
+        var loadedManual: [StudiumManualAssignment]?
         var firstError: String?
 
         group.enter()
@@ -159,13 +166,28 @@ final class StudiumProblemsViewController: NSViewController {
             if let err = firstError {
                 self.state.showToast(err, isError: true)
             }
-            self.problemItems = loadedProblems
-            self.pendingEvents = loadedPending
-            self.dismissedItems = loadedDismissed
-            self.manualItems = loadedManual
+            if let items = loadedProblems { self.problemItems = items }
+            if let events = loadedPending { self.pendingEvents = events }
+            if let items = loadedDismissed { self.dismissedItems = items }
+            if let items = loadedManual { self.manualItems = items }
             self.updateTabButtons()
             self.rebuildList()
         }
+    }
+
+    /// A failed request keeps what is shown, so data of the former account has to go right away,
+    /// even while the page is hidden. Answers that are still on their way no longer count.
+    @objc private func sessionDidChange() {
+        loadGeneration += 1
+        spinner.stopAnimation(nil)
+        problemItems = []
+        pendingEvents = []
+        dismissedItems = []
+        manualItems = []
+        busyDocumentIDs = []
+        busyEventIDs = []
+        updateTabButtons()
+        rebuildList()
     }
 
     // MARK: - Setup UI

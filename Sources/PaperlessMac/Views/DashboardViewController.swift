@@ -8,7 +8,7 @@ final class DashboardViewController: NSViewController {
     private let onOpenDocument: (PaperlessDocument) -> Void
     private let onNavigate: (SidebarDestination) -> Void
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let documentContainer = DashboardFlippedView()
     private let contentStack = NSStackView()
 
@@ -722,7 +722,7 @@ private final class DashboardSavedViewSectionView: NSView {
     private let countLabel = NSTextField(labelWithString: "")
     private let showAllButton = PillIconButton(icon: .chevronRight, title: "Alle anzeigen")
 
-    private let stripScroll = NSScrollView()
+    private let stripScroll = OverlayScrollView()
     private let stripDocView = DashboardFlippedView()
     private let cardsStack = DashboardCardStackView()
     private let statusLabel = NSTextField(labelWithString: "")
@@ -783,7 +783,6 @@ private final class DashboardSavedViewSectionView: NSView {
         stripScroll.hasHorizontalScroller = true
         stripScroll.hasVerticalScroller = false
         stripScroll.autohidesScrollers = true
-        stripScroll.scrollerStyle = .overlay
         stripScroll.borderType = .noBorder
         stripScroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stripScroll)
@@ -898,7 +897,7 @@ private final class DashboardRecentSectionView: NSView {
     private let titleLabel = NSTextField(labelWithString: "Zuletzt hinzugefügt")
     private let showAllButton = PillIconButton(icon: .chevronRight, title: "Alle Dokumente")
 
-    private let stripScroll = NSScrollView()
+    private let stripScroll = OverlayScrollView()
     private let stripDocView = DashboardFlippedView()
     private let cardsStack = DashboardCardStackView()
     private let emptyLabel = NSTextField(labelWithString: "Noch keine Dokumente geladen.")
@@ -940,7 +939,6 @@ private final class DashboardRecentSectionView: NSView {
         stripScroll.hasHorizontalScroller = true
         stripScroll.hasVerticalScroller = false
         stripScroll.autohidesScrollers = true
-        stripScroll.scrollerStyle = .overlay
         stripScroll.borderType = .noBorder
         stripScroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stripScroll)

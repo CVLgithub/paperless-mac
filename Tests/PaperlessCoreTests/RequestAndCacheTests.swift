@@ -246,6 +246,100 @@ final class CacheTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted(), ["3", "4"])
     }
 
+    // MARK: - Folder cache
+
+    private func folderCache(limit: Int64, target: Int64) -> FolderCache {
+        FolderCache(directory: directory, limit: limit, target: target, keepTime: 600)
+    }
+
+    /// Writes one entry that was last used `age` seconds ago.
+    @discardableResult
+    private func addEntry(_ name: String, bytes: Int?, age: TimeInterval) throws -> URL {
+        let folder = directory.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("Größe \(name).pdf")
+        if let bytes = bytes { try Data(count: bytes).write(to: file) }
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: folder.path
+        )
+        return file
+    }
+
+    private func entryNames() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+    }
+
+    func testFileLargerThanTheLimitStaysAfterLoading() throws {
+        let cache = folderCache(limit: 3000, target: 1500)
+        try addEntry("alt", bytes: 1000, age: 5000)
+        let large = try addEntry("neu", bytes: 9000, age: 0)
+        cache.removeExcess()
+        XCTAssertEqual(try entryNames(), ["neu"])
+        XCTAssertTrue(FolderCache.contains(large))
+
+        cache.removeExcess(now: Date().addingTimeInterval(3600))
+        XCTAssertEqual(try entryNames(), [], "Später zählt das Limit wieder.")
+    }
+
+    func testOldFileStaysOnceItIsUsedAgain() throws {
+        let cache = folderCache(limit: 3500, target: 2000)
+        let oldest = try addEntry("1", bytes: 1000, age: 9000)
+        for number in 2...4 { try addEntry("\(number)", bytes: 1000, age: 9000 - Double(number) * 1000) }
+        XCTAssertTrue(cache.use(oldest))
+        cache.removeExcess()
+        XCTAssertEqual(try entryNames(), ["1", "4"])
+    }
+
+    func testUseIsRememberedOnDisk() throws {
+        let cache = folderCache(limit: 3500, target: 2000)
+        let oldest = try addEntry("1", bytes: 1000, age: 9000)
+        for number in 2...4 { try addEntry("\(number)", bytes: 1000, age: 9000 - Double(number) * 1000) }
+        XCTAssertTrue(cache.use(oldest))
+        let isDated = expectation(for: NSPredicate { _, _ in
+            let folder = oldest.deletingLastPathComponent().path
+            let date = (try? FileManager.default.attributesOfItem(atPath: folder))?[.modificationDate] as? Date
+            return date.map { Date().timeIntervalSince($0) < 600 } ?? false
+        }, evaluatedWith: nil)
+        wait(for: [isDated], timeout: 5)
+
+        // As after a new launch, which knows nothing but the files.
+        folderCache(limit: 3500, target: 2000).removeExcess()
+        XCTAssertEqual(try entryNames(), ["1", "4"])
+    }
+
+    func testHeldFileStaysUntilItIsReleased() throws {
+        let cache = folderCache(limit: 500, target: 0)
+        let shown = try addEntry("offen", bytes: 1000, age: 9000)
+        try addEntry("alt", bytes: 1000, age: 5000)
+        cache.hold(shown)
+        cache.hold(shown)
+        cache.release(shown)
+        cache.removeExcess()
+        XCTAssertEqual(try entryNames(), ["offen"])
+
+        cache.release(shown)
+        cache.removeExcess()
+        XCTAssertEqual(try entryNames(), [])
+    }
+
+    func testEmptyFoldersLeaveUnlessSomethingIsLoadedIntoThem() throws {
+        let cache = folderCache(limit: 5000, target: 2500)
+        try addEntry("leer", bytes: nil, age: 5000)
+        try addEntry("gerade-angelegt", bytes: nil, age: 0)
+        let loading = try addEntry("laedt", bytes: nil, age: 5000)
+        try addEntry("voll", bytes: 1000, age: 9000)
+        cache.hold(loading)
+        cache.removeExcess()
+        XCTAssertEqual(try entryNames(), ["gerade-angelegt", "laedt", "voll"])
+    }
+
+    func testMissingFileIsNoHit() throws {
+        let cache = folderCache(limit: 5000, target: 2500)
+        XCTAssertFalse(cache.use(directory.appendingPathComponent("weg/Datei.pdf")))
+        let empty = try addEntry("leer", bytes: nil, age: 0)
+        XCTAssertFalse(cache.use(empty))
+    }
+
     func testSnapshotIsPrivateAndHoldsNoTokenAndNoText() throws {
         let store = ServerSnapshotStore(directory: directory)
         let document = PaperlessDocument(id: 3, title: "Erfundene Rechnung", content: "Geheimer Volltext", tags: [2])

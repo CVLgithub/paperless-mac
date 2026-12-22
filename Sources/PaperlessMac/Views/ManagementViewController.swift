@@ -23,7 +23,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private let titleLabel = NSTextField(labelWithString: "Verwaltung")
     private let subtitleLabel = NSTextField(labelWithString: "")
 
-    private let sectionScroll = NSScrollView()
+    private let sectionScroll = OverlayScrollView()
     private let sectionStack = NSStackView()
     private var sectionPills: [(section: ManageSection, pill: ManagementSectionPill)] = []
 
@@ -32,7 +32,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private let createButton = PillTextButton(title: "Neu erstellen", primary: true)
     private let reloadShareLinksButton = PillIconButton(icon: .refresh, title: "Aktualisieren")
 
-    private let tableScroll = NSScrollView()
+    private let tableScroll = OverlayScrollView()
     private let tableView = NSTableView()
 
     private let emptyStateView = NSView()

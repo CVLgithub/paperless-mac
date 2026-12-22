@@ -42,7 +42,7 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
     private let docSubtitleLabel = NSTextField(wrappingLabelWithString: "")
     private let searchField = NSSearchField()
     private let unassignedOptionCard = AssignUnassignedOptionView()
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let tableView = NSTableView()
     private let loadingSpinner = NSProgressIndicator()
     private let emptyStateLabel = NSTextField(labelWithString: "")

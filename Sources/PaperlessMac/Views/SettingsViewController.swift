@@ -534,12 +534,3 @@ private final class SettingsRowView: NSView {
         separator.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: effectiveAppearance)
     }
 }
-
-/// Keeps slim overlay scrollers even when a mouse is attached: AppKit otherwise switches back to
-/// the wide legacy scrollers, which take space away from the content.
-final class OverlayScrollView: NSScrollView {
-    override var scrollerStyle: NSScroller.Style {
-        get { return .overlay }
-        set { super.scrollerStyle = .overlay }
-    }
-}

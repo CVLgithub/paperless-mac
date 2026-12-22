@@ -107,7 +107,9 @@ final class DocumentDetailViewController: NSViewController,
     private let studiumSectionBuilder: ((PaperlessDocument) -> NSView?)?
 
     private var currentDocument: PaperlessDocument?
-    private var loadedLocalFileURL: URL?
+    private var loadedLocalFileURL: URL? {
+        didSet { DragFileManager.shared.viewedFile = loadedLocalFileURL }
+    }
     private var lockedPDFDocument: PDFDocument?
     private var activePageEditor: PDFPageEditorSheetController?
 
@@ -173,7 +175,7 @@ final class DocumentDetailViewController: NSViewController,
     private let thumbnailStrip = PDFThumbnailView()
     private var thumbnailStripWidthConstraint: NSLayoutConstraint?
     private let pdfView = PDFView()
-    private let fallbackTextView = NSScrollView()
+    private let fallbackTextView = OverlayScrollView()
     private let fallbackTextContent = NSTextView()
     private let loadingLabel = NSTextField(labelWithString: "Dokument wird geladen …")
 
@@ -233,7 +235,7 @@ final class DocumentDetailViewController: NSViewController,
     private let tabContentArea = NSView()
 
     // Details tab
-    private let detailsScroll = NSScrollView()
+    private let detailsScroll = OverlayScrollView()
     private let detailsStack = NSStackView()
     private let dragChip = DraggableFileChipView()
     private let exportQuickBtn = PillTextButton(title: "Exportieren…", primary: false)
@@ -261,15 +263,15 @@ final class DocumentDetailViewController: NSViewController,
     private lazy var storagePathMenu = PopUpMenuFiller(storagePathPopup, placeholder: "Keiner")
 
     // Notes tab
-    private let notesScroll = NSScrollView()
+    private let notesScroll = OverlayScrollView()
     private let notesStack = NSStackView()
-    private let noteInputScroll = NSScrollView()
+    private let noteInputScroll = OverlayScrollView()
     private let noteInputView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 78))
     private let addNoteButton = PillTextButton(title: "Notiz hinzufügen", primary: true)
     private let notesListStack = NSStackView()
 
     // Versions tab
-    private let versionsScroll = NSScrollView()
+    private let versionsScroll = OverlayScrollView()
     private let versionsView: DocumentVersionsView
 
     // OCR Content tab
@@ -278,11 +280,11 @@ final class DocumentDetailViewController: NSViewController,
     private let ocrMatchLabel = NSTextField(labelWithString: "")
     private let ocrPrevMatchBtn = NSButton()
     private let ocrNextMatchBtn = NSButton()
-    private let ocrScroll = NSScrollView()
+    private let ocrScroll = OverlayScrollView()
     private let ocrTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
 
     // Info & History tab
-    private let infoScroll = NSScrollView()
+    private let infoScroll = OverlayScrollView()
     private let infoStack = NSStackView()
     private let metadataStack = NSStackView()
     private let shareLinksListStack = NSStackView()
@@ -406,6 +408,7 @@ final class DocumentDetailViewController: NSViewController,
             isContentComplete = false
             originalDraft = nil
             draft = nil
+            loadedLocalFileURL = nil
             lockedPDFDocument = nil
             viewerGeneration += 1
             pdfView.document = nil
@@ -2832,8 +2835,27 @@ final class DocumentDetailViewController: NSViewController,
     }
 
     @objc private func revealInFinderClicked() {
-        if let url = loadedLocalFileURL {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+        guard let shown = loadedLocalFileURL, let document = currentDocument else { return }
+        if DragFileManager.shared.use(shown) {
+            NSWorkspace.shared.activateFileViewerSelecting([shown])
+            return
+        }
+        // The file is gone, for example because the cache was emptied: load it again.
+        let generation = viewerGeneration
+        DragFileManager.shared.ensureLocalFile(
+            for: document,
+            state: state,
+            original: showOriginal,
+            versionId: effectiveVersionParamForAPI()
+        ) { [weak self] result in
+            guard let self = self, self.viewerGeneration == generation else { return }
+            switch result {
+            case .success(let url):
+                self.loadedLocalFileURL = url
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            case .failure(let error):
+                self.state.showToast(error.userMessage, isError: true)
+            }
         }
     }
 
