@@ -57,7 +57,7 @@ final class APIClientTests: XCTestCase {
         // 1. MFA required
         CountingMockURLProtocol.handler = { request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/token/")
+            XCTAssertEqual(request.url?.absoluteString, "https://mock.paperless.invalid/api/token/")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json; version=10")
 
             let body = #"{"non_field_errors":["MFA code is required"]}"#

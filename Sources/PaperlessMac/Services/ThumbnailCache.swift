@@ -71,9 +71,9 @@ final class ThumbnailCache {
         let bucket = Int(maxPixelSize.rounded())
         let cacheVersion = document.thumbnailCacheKey ?? "v1"
         let modePrefix = demoContext != nil ? "demo" : "live"
-        let key = "\(modePrefix)_\(document.id)_\(cacheVersion)_\(bucket)" as NSString
+        let keyString = "\(modePrefix)_\(document.id)_\(cacheVersion)_\(bucket)"
 
-        if let cached = memoryCache.object(forKey: key) {
+        if let cached = memoryCache.object(forKey: keyString as NSString) {
             completion(cached)
             return token
         }
@@ -99,7 +99,7 @@ final class ThumbnailCache {
                 let size = NSSize(width: maxPixelSize, height: maxPixelSize * 1.414)
                 let image = firstPage.thumbnail(of: size, for: .mediaBox)
                 let cost = Int(size.width * size.height * 4)
-                self.memoryCache.setObject(image, forKey: key, cost: cost)
+                self.memoryCache.setObject(image, forKey: keyString as NSString, cost: cost)
                 DispatchQueue.main.async {
                     if !token.isCancelled { completion(image) }
                 }
@@ -114,7 +114,7 @@ final class ThumbnailCache {
             return token
         }
 
-        let safeKey = FilenameBuilder.sanitize(key as String)
+        let safeKey = FilenameBuilder.sanitize(keyString)
         let diskURL = diskDirectory.appendingPathComponent("\(safeKey).bin")
 
         let op = BlockOperation { [weak self] in
@@ -123,7 +123,7 @@ final class ThumbnailCache {
             if let diskData = try? Data(contentsOf: diskURL),
                let image = Self.downsampledImage(from: diskData, maxPixelSize: maxPixelSize) {
                 let cost = Int(image.size.width * image.size.height * 4)
-                self.memoryCache.setObject(image, forKey: key, cost: cost)
+                self.memoryCache.setObject(image, forKey: keyString as NSString, cost: cost)
                 DispatchQueue.main.async {
                     if !token.isCancelled { completion(image) }
                 }
@@ -144,7 +144,7 @@ final class ThumbnailCache {
                         let image = Self.downsampledImage(from: data, maxPixelSize: maxPixelSize)
                         if let image = image {
                             let cost = Int(image.size.width * image.size.height * 4)
-                            self.memoryCache.setObject(image, forKey: key, cost: cost)
+                            self.memoryCache.setObject(image, forKey: keyString as NSString, cost: cost)
                         }
                         DispatchQueue.main.async {
                             if !token.isCancelled { completion(image) }
