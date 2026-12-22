@@ -53,6 +53,20 @@ enum ManageSection: String, CaseIterable, Equatable {
     }
 }
 
+enum AppearanceMode: String, CaseIterable {
+    case system
+    case light
+    case dark
+
+    var title: String {
+        switch self {
+        case .system: return "Automatisch"
+        case .light: return "Hell"
+        case .dark: return "Dunkel"
+        }
+    }
+}
+
 enum SidebarDestination: Equatable {
     case dashboard
     case allDocuments
@@ -68,6 +82,7 @@ enum SidebarDestination: Equatable {
     case studiumEvents
     case studiumProblems
     case studiumSettings
+    case settings
 
     var isDocumentListDestination: Bool {
         switch self {
@@ -107,6 +122,7 @@ struct VersionInboxItem: Equatable, Identifiable {
 
 extension Notification.Name {
     static let paperlessStateDidChange = Notification.Name("de.cvl.paperless-mac.stateDidChange")
+    static let paperlessAppearanceDidChange = Notification.Name("de.cvl.paperless-mac.appearanceDidChange")
     static let paperlessGlassSettingDidChange = Notification.Name("de.cvl.paperless-mac.glassDidChange")
     static let paperlessUnauthorized = Notification.Name("de.cvl.paperless-mac.unauthorized")
     static let paperlessToastDidChange = Notification.Name("de.cvl.paperless-mac.toastDidChange")
@@ -202,6 +218,14 @@ final class AppState {
         }
     }
 
+    var appearanceMode: AppearanceMode {
+        didSet {
+            preferences.appearance = appearanceMode.rawValue
+            NotificationCenter.default.post(name: .paperlessAppearanceDidChange, object: self)
+            notifyChange()
+        }
+    }
+
     var isGlassEnabled: Bool {
         didSet {
             preferences.glassEnabled = isGlassEnabled
@@ -254,6 +278,7 @@ final class AppState {
         self.tokenStore = tokenStore
         self.displayMode = DisplayMode(rawValue: preferences.displayMode) ?? .grid
         self.isGlassEnabled = preferences.glassEnabled
+        self.appearanceMode = AppearanceMode(rawValue: preferences.appearance) ?? .system
 
         let unauthorizedHandler: () -> Void = { [weak self] in
             DispatchQueue.main.async {
@@ -383,7 +408,20 @@ final class AppState {
             return "Studium · Probleme"
         case .studiumSettings:
             return "Studium · Einstellungen"
+        case .settings:
+            return "Einstellungen"
         }
+    }
+
+    var isServerAdmin: Bool {
+        guard let user = uiSettings?.user else { return true }
+        return user.isSuperuser == true || user.isStaff == true
+    }
+
+    /// `codename` without app prefix, e.g. `view_workflow`. Unknown rights count as granted; the server decides.
+    func hasPermission(_ codename: String) -> Bool {
+        guard let settings = uiSettings, settings.user.isSuperuser != true else { return true }
+        return settings.permissions.contains { $0 == codename || $0.hasSuffix("." + codename) }
     }
 
     var hasActiveFilters: Bool {
@@ -610,7 +648,7 @@ final class AppState {
         case .trash:
             refreshTrash()
             notifyChange()
-        case .manage:
+        case .manage, .settings:
             notifyChange()
         case .studiumCalendar, .studiumEvents, .studiumProblems, .studiumSettings:
             refreshStudiumSummary()

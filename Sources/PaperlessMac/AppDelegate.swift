@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
+        applyAppearance()
 
         let controller = MainWindowController(state: state)
         mainWindowController = controller
@@ -24,6 +25,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self,
             selector: #selector(syncMenuStates),
             name: .paperlessGlassSettingDidChange,
+            object: state
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applyAppearance),
+            name: .paperlessAppearanceDidChange,
             object: state
         )
 
@@ -72,6 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Über Paperless für macOS", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Einstellungen…", action: #selector(goSettings), keyEquivalent: ",")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Mit Server verbinden…", action: #selector(openLogin), keyEquivalent: "l")
         let demoItem = NSMenuItem(title: "Demo-Ansicht öffnen", action: #selector(openDemoMode), keyEquivalent: "D")
@@ -193,6 +203,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         syncMenuStates()
     }
 
+    @objc private func applyAppearance() {
+        switch state.appearanceMode {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
     @objc private func syncMenuStates() {
         glassMenuItem?.state = state.isGlassEnabled ? .on : .off
         gridMenuItem?.state = (state.displayMode == .grid) ? .on : .off
@@ -227,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func goStudiumEvents() { state.selectDestination(.studiumEvents) }
     @objc private func goStudiumProblems() { state.selectDestination(.studiumProblems) }
     @objc private func goStudiumSettings() { state.selectDestination(.studiumSettings) }
+    @objc private func goSettings() { state.selectDestination(.settings) }
     @objc private func goTasks() { state.selectDestination(.tasks) }
     @objc private func goTrash() { state.selectDestination(.trash) }
     @objc private func goManage() { state.selectDestination(.manage(.tags)) }

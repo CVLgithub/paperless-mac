@@ -58,6 +58,8 @@ enum VectorIcons {
         case copy
         case more
         case settings
+        case person
+        case mail
         case pages
     }
 
@@ -600,16 +602,42 @@ enum VectorIcons {
                 }
 
             case .settings:
-                let outer = NSBezierPath(ovalIn: NSRect(x: s * 0.22, y: s * 0.22, width: s * 0.56, height: s * 0.56))
-                strokePath(outer)
-                let inner = NSBezierPath(ovalIn: NSRect(x: s * 0.38, y: s * 0.38, width: s * 0.24, height: s * 0.24))
-                strokePath(inner)
-                let spokes = NSBezierPath()
-                spokes.move(to: NSPoint(x: s * 0.50, y: s * 0.88)); spokes.line(to: NSPoint(x: s * 0.50, y: s * 0.78))
-                spokes.move(to: NSPoint(x: s * 0.50, y: s * 0.22)); spokes.line(to: NSPoint(x: s * 0.50, y: s * 0.12))
-                spokes.move(to: NSPoint(x: s * 0.12, y: s * 0.50)); spokes.line(to: NSPoint(x: s * 0.22, y: s * 0.50))
-                spokes.move(to: NSPoint(x: s * 0.78, y: s * 0.50)); spokes.line(to: NSPoint(x: s * 0.88, y: s * 0.50))
-                strokePath(spokes)
+                let center = NSPoint(x: s * 0.5, y: s * 0.5)
+                func ring(_ radius: CGFloat) -> NSBezierPath {
+                    return NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+                }
+                strokePath(ring(s * 0.28))
+                strokePath(ring(s * 0.10))
+                let teeth = NSBezierPath()
+                for i in 0..<8 {
+                    let angle = CGFloat(i) * .pi / 4
+                    teeth.move(to: NSPoint(x: center.x + cos(angle) * s * 0.32, y: center.y + sin(angle) * s * 0.32))
+                    teeth.line(to: NSPoint(x: center.x + cos(angle) * s * 0.42, y: center.y + sin(angle) * s * 0.42))
+                }
+                teeth.lineWidth = s * 0.14
+                teeth.stroke()
+
+            case .person:
+                strokePath(NSBezierPath(ovalIn: NSRect(x: s * 0.34, y: s * 0.52, width: s * 0.32, height: s * 0.32)))
+                let shoulders = NSBezierPath()
+                shoulders.move(to: NSPoint(x: s * 0.18, y: s * 0.14))
+                shoulders.curve(
+                    to: NSPoint(x: s * 0.82, y: s * 0.14),
+                    controlPoint1: NSPoint(x: s * 0.22, y: s * 0.48),
+                    controlPoint2: NSPoint(x: s * 0.78, y: s * 0.48)
+                )
+                strokePath(shoulders)
+
+            case .mail:
+                strokePath(NSBezierPath(
+                    roundedRect: NSRect(x: s * 0.12, y: s * 0.22, width: s * 0.76, height: s * 0.56),
+                    xRadius: s * 0.08, yRadius: s * 0.08
+                ))
+                let flap = NSBezierPath()
+                flap.move(to: NSPoint(x: s * 0.16, y: s * 0.70))
+                flap.line(to: NSPoint(x: s * 0.50, y: s * 0.44))
+                flap.line(to: NSPoint(x: s * 0.84, y: s * 0.70))
+                strokePath(flap)
 
             case .pages:
                 let left = NSBezierPath(roundedRect: NSRect(x: s * 0.14, y: s * 0.20, width: s * 0.32, height: s * 0.60), xRadius: s * 0.06, yRadius: s * 0.06)

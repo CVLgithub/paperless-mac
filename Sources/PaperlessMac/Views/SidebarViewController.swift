@@ -3,8 +3,6 @@ import PaperlessCore
 
 final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private let state: AppState
-    private let onConnectRequest: () -> Void
-    private let onLogoutRequest: () -> Void
 
     private enum RowItem {
         case primary(id: SidebarDestination, title: String, icon: VectorIcons.Name, count: Int?, highlightWarning: Bool)
@@ -42,7 +40,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let brandTitleLabel = NSTextField(labelWithString: "Paperless")
     private let collapseButton = NSButton()
 
-    private let scrollView = NSScrollView()
+    private let scrollView = OverlayScrollView()
     private let tableView = NSTableView()
 
     private let footerDivider = NSView()
@@ -50,16 +48,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let avatarLabel = NSTextField(labelWithString: "PL")
     private let userLabel = NSTextField(labelWithString: "")
     private let serverSubLabel = NSTextField(labelWithString: "")
-    private let accountButton = NSButton()
+    private let settingsButton = NSButton()
 
-    init(
-        state: AppState,
-        onConnectRequest: @escaping () -> Void,
-        onLogoutRequest: @escaping () -> Void
-    ) {
+    /// Header and footer need their own constraints per state: those of the wide layout
+    /// cannot be satisfied at 68 pt and would push everything off-centre.
+    private var expandedConstraints: [NSLayoutConstraint] = []
+    private var collapsedConstraints: [NSLayoutConstraint] = []
+
+    init(state: AppState) {
         self.state = state
-        self.onConnectRequest = onConnectRequest
-        self.onLogoutRequest = onLogoutRequest
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -86,6 +83,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         setupHeader()
         setupTable()
         setupFooter()
+        updateCollapsedChrome()
         rebuildRows()
         updateFooter()
     }
@@ -150,13 +148,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
             brandTitleLabel.leadingAnchor.constraint(equalTo: brandIconBox.trailingAnchor, constant: 9),
             brandTitleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            brandTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6),
 
-            collapseButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
             collapseButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             collapseButton.widthAnchor.constraint(equalToConstant: 28),
             collapseButton.heightAnchor.constraint(equalToConstant: 28)
         ])
+        expandedConstraints += [
+            brandTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: collapseButton.leadingAnchor, constant: -6),
+            collapseButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14)
+        ]
+        collapsedConstraints.append(collapseButton.centerXAnchor.constraint(equalTo: header.centerXAnchor))
 
         applyHeaderColors()
     }
@@ -168,6 +169,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.headerView = nil
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
+        if #available(macOS 11.0, *) {
+            tableView.style = .plain // no extra side margins, same as on Catalina
+        }
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.dataSource = self
         tableView.delegate = self
@@ -178,7 +182,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         glassContainer.addSubview(scrollView)
@@ -229,14 +232,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         serverSubLabel.translatesAutoresizingMaskIntoConstraints = false
         footer.addSubview(serverSubLabel)
 
-        accountButton.isBordered = false
-        accountButton.image = VectorIcons.icon(.sliders, size: 14, template: true)
-        accountButton.contentTintColor = RedesignTheme.textSecondary
-        accountButton.toolTip = "Verwaltung & Konto-Menü"
-        accountButton.target = self
-        accountButton.action = #selector(accountButtonClicked)
-        accountButton.translatesAutoresizingMaskIntoConstraints = false
-        footer.addSubview(accountButton)
+        settingsButton.isBordered = false
+        settingsButton.image = VectorIcons.icon(.settings, size: 16, template: true)
+        settingsButton.contentTintColor = RedesignTheme.textSecondary
+        settingsButton.toolTip = "Einstellungen (⌘,)"
+        settingsButton.target = self
+        settingsButton.action = #selector(settingsClicked)
+        settingsButton.translatesAutoresizingMaskIntoConstraints = false
+        footer.addSubview(settingsButton)
 
         NSLayoutConstraint.activate([
             footer.topAnchor.constraint(equalTo: footerDivider.bottomAnchor),
@@ -254,17 +257,20 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
             userLabel.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 9),
             userLabel.topAnchor.constraint(equalTo: footer.topAnchor, constant: 11),
-            userLabel.trailingAnchor.constraint(lessThanOrEqualTo: accountButton.leadingAnchor, constant: -6),
 
             serverSubLabel.leadingAnchor.constraint(equalTo: userLabel.leadingAnchor),
             serverSubLabel.topAnchor.constraint(equalTo: userLabel.bottomAnchor, constant: 1),
-            serverSubLabel.trailingAnchor.constraint(lessThanOrEqualTo: accountButton.leadingAnchor, constant: -6),
 
-            accountButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12),
-            accountButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            accountButton.widthAnchor.constraint(equalToConstant: 28),
-            accountButton.heightAnchor.constraint(equalToConstant: 28)
+            settingsButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            settingsButton.widthAnchor.constraint(equalToConstant: 28),
+            settingsButton.heightAnchor.constraint(equalToConstant: 28)
         ])
+        expandedConstraints += [
+            userLabel.trailingAnchor.constraint(lessThanOrEqualTo: settingsButton.leadingAnchor, constant: -6),
+            serverSubLabel.trailingAnchor.constraint(lessThanOrEqualTo: settingsButton.leadingAnchor, constant: -6),
+            settingsButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12)
+        ]
+        collapsedConstraints.append(settingsButton.centerXAnchor.constraint(equalTo: footer.centerXAnchor))
     }
 
     private func applyHeaderColors() {
@@ -286,10 +292,18 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         brandIconBox.isHidden = collapsed
         userLabel.isHidden = collapsed
         serverSubLabel.isHidden = collapsed
-        accountButton.isHidden = collapsed
+        avatarView.isHidden = collapsed
+        // The scroller would cover the icons; scrolling itself keeps working.
+        scrollView.hasVerticalScroller = !collapsed
+
+        NSLayoutConstraint.deactivate(collapsed ? expandedConstraints : collapsedConstraints)
+        NSLayoutConstraint.activate(collapsed ? collapsedConstraints : expandedConstraints)
     }
 
     private func updateFooter() {
+        settingsButton.contentTintColor = state.openDocument == nil && state.destination == .settings
+            ? RedesignTheme.accent
+            : RedesignTheme.textSecondary
         userLabel.stringValue = state.displayUsername
         let parts = state.displayUsername.split(separator: " ")
         if parts.count >= 2 {
@@ -420,56 +434,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         state.isSidebarCollapsed.toggle()
     }
 
-    @objc private func accountButtonClicked() {
-        let menu = NSMenu()
-
-        // Management shortcuts
-        for section in ManageSection.allCases {
-            let item = NSMenuItem(title: section.title, action: #selector(openManageSection(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = section.rawValue
-            menu.addItem(item)
-        }
-        let studiumSet = NSMenuItem(title: "Studium-Einstellungen", action: #selector(openStudiumSettings), keyEquivalent: "")
-        studiumSet.target = self
-        menu.addItem(studiumSet)
-
-        menu.addItem(.separator())
-
-        let connectTitle = (state.session != nil && !state.isDemoMode) ? "Server wechseln…" : "Mit Server verbinden…"
-        let switchItem = NSMenuItem(title: connectTitle, action: #selector(triggerConnect), keyEquivalent: "")
-        switchItem.target = self
-        menu.addItem(switchItem)
-
-        if !state.isDemoMode {
-            let demoItem = NSMenuItem(title: "Demo-Ansicht öffnen", action: #selector(triggerDemo), keyEquivalent: "")
-            demoItem.target = self
-            menu.addItem(demoItem)
-        }
-
-        if state.session != nil && !state.isDemoMode {
-            menu.addItem(.separator())
-            let logoutItem = NSMenuItem(title: "Abmelden & Token löschen", action: #selector(triggerLogout), keyEquivalent: "")
-            logoutItem.target = self
-            menu.addItem(logoutItem)
-        }
-
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: accountButton.bounds.height), in: accountButton)
+    @objc private func settingsClicked() {
+        state.selectDestination(.settings)
     }
-
-    @objc private func openManageSection(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String, let section = ManageSection(rawValue: raw) {
-            state.selectDestination(.manage(section))
-        }
-    }
-
-    @objc private func openStudiumSettings() {
-        state.selectDestination(.studiumSettings)
-    }
-
-    @objc private func triggerConnect() { onConnectRequest() }
-    @objc private func triggerDemo() { state.activateDemoMode() }
-    @objc private func triggerLogout() { onLogoutRequest() }
 
     @objc private func rowClicked() {
         let idx = tableView.clickedRow
@@ -540,8 +507,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             line.translatesAutoresizingMaskIntoConstraints = false
             v.addSubview(line)
             NSLayoutConstraint.activate([
-                line.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 6),
-                line.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -6),
+                line.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: collapsed ? 14 : 6),
+                line.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: collapsed ? -14 : -6),
                 line.centerYAnchor.constraint(equalTo: v.centerYAnchor),
                 line.heightAnchor.constraint(equalToConstant: 1)
             ])
@@ -683,6 +650,10 @@ private final class SidebarNavCellView: NSTableCellView {
     private let dotView = NSView()
     private let label = NSTextField(labelWithString: "")
     private let countLabel = NSTextField(labelWithString: "")
+    /// Replaces the number while the sidebar is collapsed.
+    private let badgeDot = NSView()
+    private var expandedConstraints: [NSLayoutConstraint] = []
+    private var collapsedConstraints: [NSLayoutConstraint] = []
     private var isActive = false
     private var isHovered = false
     private var isWarningBadge = false
@@ -715,13 +686,30 @@ private final class SidebarNavCellView: NSTableCellView {
         countLabel.translatesAutoresizingMaskIntoConstraints = false
         bgView.addSubview(countLabel)
 
+        badgeDot.wantsLayer = true
+        badgeDot.layer?.cornerRadius = 3.5
+        badgeDot.translatesAutoresizingMaskIntoConstraints = false
+        bgView.addSubview(badgeDot)
+
+        expandedConstraints = [
+            iconView.leadingAnchor.constraint(equalTo: bgView.leadingAnchor, constant: 10),
+            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: countLabel.leadingAnchor, constant: -6),
+            countLabel.trailingAnchor.constraint(equalTo: bgView.trailingAnchor, constant: -10)
+        ]
+        collapsedConstraints = [iconView.centerXAnchor.constraint(equalTo: bgView.centerXAnchor)]
+
         NSLayoutConstraint.activate([
             bgView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             bgView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
             bgView.topAnchor.constraint(equalTo: topAnchor, constant: 1),
             bgView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
 
-            iconView.leadingAnchor.constraint(equalTo: bgView.leadingAnchor, constant: 10),
+            badgeDot.centerXAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 1),
+            badgeDot.centerYAnchor.constraint(equalTo: iconView.topAnchor, constant: 1),
+            badgeDot.widthAnchor.constraint(equalToConstant: 7),
+            badgeDot.heightAnchor.constraint(equalToConstant: 7),
+
             iconView.centerYAnchor.constraint(equalTo: bgView.centerYAnchor),
             iconView.widthAnchor.constraint(equalToConstant: 16),
             iconView.heightAnchor.constraint(equalToConstant: 16),
@@ -731,11 +719,7 @@ private final class SidebarNavCellView: NSTableCellView {
             dotView.widthAnchor.constraint(equalToConstant: 8),
             dotView.heightAnchor.constraint(equalToConstant: 8),
 
-            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
             label.centerYAnchor.constraint(equalTo: bgView.centerYAnchor),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: countLabel.leadingAnchor, constant: -6),
-
-            countLabel.trailingAnchor.constraint(equalTo: bgView.trailingAnchor, constant: -10),
             countLabel.centerYAnchor.constraint(equalTo: bgView.centerYAnchor)
         ])
     }
@@ -784,7 +768,10 @@ private final class SidebarNavCellView: NSTableCellView {
     ) {
         self.isActive = isActive
         self.isWarningBadge = warningBadge
-        toolTip = collapsed ? title : nil
+        toolTip = collapsed ? (count.map { "\(title) (\($0))" } ?? title) : nil
+        badgeDot.isHidden = !collapsed || count == nil
+        NSLayoutConstraint.deactivate(collapsed ? expandedConstraints : collapsedConstraints)
+        NSLayoutConstraint.activate(collapsed ? collapsedConstraints : expandedConstraints)
 
         if let icon = icon {
             iconView.isHidden = false
@@ -816,6 +803,9 @@ private final class SidebarNavCellView: NSTableCellView {
 
     private func updateColors() {
         let appearance = effectiveAppearance
+        badgeDot.layer?.backgroundColor = RedesignTheme.resolveCGColor(
+            isWarningBadge ? RedesignTheme.warning : RedesignTheme.accent, for: appearance
+        )
         if isActive {
             bgView.layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,

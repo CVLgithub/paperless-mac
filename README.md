@@ -41,7 +41,16 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 - **API-Level-2-Kompatibilität:** Automatische Prüfung über `GET /api/studium/meta/` mit Server-Hinweisbanner bei älteren Servern und sicherem Level-2-Gate für Dry-Run-Vorschauen (`?dry_run=1`), ausgeblendete Hinweise und manuelle Zuordnungen.
 - **Funktionen:** Studium-Badges auf Dokumentkarten & Listenzeilen, Dokument-Termin-Zuordnung im Inspektor & Zuordnungs-Sheet (mit Live-Titelvorschau), Wochen-/Monatskalender, Terminliste mit Detailpanel (Anwesenheit, Ausgefallen, Erledigt, Offene Nummern, Lückendokumente), Probleme/Hinweise/Manuelle Zuordnungen sowie Studium-Einstellungen (Kalender-Sync, Serien & Vorlesungsfreie Zeiten mit Dry-Run-Vorschau).
 
+### Einstellungen (`⌘,` oder Zahnrad unten in der Seitenleiste)
+- **Darstellung:** Erscheinungsbild (Automatisch / Hell / Dunkel), Raster oder Liste, Glas-Effekte.
+- **Konto & Server, Verwaltung, Speicher:** Server wechseln, abmelden, Stammdaten, Studium, Zwischenspeicher leeren.
+- **Server-Verwaltung:** Workflows, E-Mail, Konfiguration, Benutzer & Gruppen und Protokolle öffnen sich im Browser, sichtbar je nach Rechten des Kontos.
+
+### Vorschaubilder
+Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst dekodiert. Die App bringt deshalb den Decoder von libwebp mit (`Sources/CWebPDecoder`).
+
 ## Tastenkürzel (Auswahl)
+- `⌘,` — Einstellungen
 - `⌘U` — Dokumente hochladen
 - `⌘F` — Globale Suche fokussieren
 - `⌘1` / `⌘2` — Raster- / Listenansicht

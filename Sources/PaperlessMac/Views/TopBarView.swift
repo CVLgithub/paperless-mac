@@ -666,6 +666,13 @@ final class PillTextButton: NSButton {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func setTitle(_ newTitle: String) {
+        guard title != newTitle else { return }
+        title = newTitle
+        applyColors()
+        invalidateIntrinsicContentSize()
+    }
+
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
         return NSSize(width: base.width + 26, height: 32)
