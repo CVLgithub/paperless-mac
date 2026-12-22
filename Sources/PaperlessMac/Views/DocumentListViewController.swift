@@ -1,7 +1,8 @@
 import AppKit
 import PaperlessCore
 
-/// Reusable `NSTableView`-based document list matching `redesign-document-list-row`.
+/// Reusable `NSTableView`-based document list matching `redesign-document-list-row`,
+/// supporting bulk selection mode and Studium badges.
 final class DocumentListViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private static let rowCellID = NSUserInterfaceItemIdentifier("DocumentListRowCell")
     private static let sectionCellID = NSUserInterfaceItemIdentifier("DocumentListSectionCell")
@@ -46,6 +47,7 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         tableView.intercellSpacing = NSSize(width: 0, height: 6)
         tableView.dataSource = self
         tableView.delegate = self
+        tableView.action = #selector(rowSingleClicked)
         tableView.doubleAction = #selector(rowDoubleClicked)
         tableView.target = self
         tableView.setDraggingSourceOperationMask(.copy, forLocal: false)
@@ -71,6 +73,12 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(studiumBadgesDidChange),
+            name: .paperlessStudiumDidChange,
+            object: state
+        )
 
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
@@ -82,6 +90,12 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func studiumBadgesDidChange() {
+        if !view.isHidden {
+            tableView.reloadData()
+        }
     }
 
     func refresh() {
@@ -107,16 +121,31 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         }
     }
 
+    @objc private func rowSingleClicked() {
+        guard state.isSelectionMode else { return }
+        let row = tableView.clickedRow
+        guard row >= 0, row < rows.count, case .document(let doc) = rows[row] else { return }
+        state.toggleDocumentSelection(doc.id)
+    }
+
     @objc private func rowDoubleClicked() {
         let row = tableView.clickedRow
         guard row >= 0, row < rows.count, case .document(let doc) = rows[row] else { return }
-        onOpenDocument(doc)
+        if state.isSelectionMode {
+            state.toggleDocumentSelection(doc.id)
+        } else {
+            onOpenDocument(doc)
+        }
     }
 
     private func openSelectedRow() {
         let row = tableView.selectedRow
         guard row >= 0, row < rows.count, case .document(let doc) = rows[row] else { return }
-        onOpenDocument(doc)
+        if state.isSelectionMode {
+            state.toggleDocumentSelection(doc.id)
+        } else {
+            onOpenDocument(doc)
+        }
     }
 
     // MARK: - NSTableViewDataSource / Delegate
@@ -140,11 +169,15 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
     func tableViewSelectionDidChange(_ notification: Notification) {
         let selected = tableView.selectedRow
         for idx in 0..<rows.count {
-            if let cell = tableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? DocumentListRowCellView {
-                cell.setRowSelected(idx == selected)
+            if case .document(let doc) = rows[idx],
+               let cell = tableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? DocumentListRowCellView {
+                let highlighted = state.isSelectionMode
+                    ? state.selectedDocumentIDs.contains(doc.id)
+                    : (idx == selected)
+                cell.setRowSelected(highlighted)
             }
         }
-        if selected >= 0, selected < rows.count, case .document(let doc) = rows[selected] {
+        if !state.isSelectionMode, selected >= 0, selected < rows.count, case .document(let doc) = rows[selected] {
             DragFileManager.shared.prefetchInBackground(document: doc, state: state)
         }
     }
@@ -162,7 +195,18 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
             let cell = (tableView.makeView(withIdentifier: Self.rowCellID, owner: self) as? DocumentListRowCellView)
                 ?? DocumentListRowCellView()
             cell.identifier = Self.rowCellID
-            cell.configure(document: doc, state: state, isSelected: row == tableView.selectedRow)
+            let isChecked = state.selectedDocumentIDs.contains(doc.id)
+            let isHighlighted = state.isSelectionMode ? isChecked : (row == tableView.selectedRow)
+            cell.configure(
+                document: doc,
+                state: state,
+                isSelected: isHighlighted,
+                selectionMode: state.isSelectionMode,
+                isBulkChecked: isChecked,
+                onToggleCheck: { [weak self] in
+                    self?.state.toggleDocumentSelection(doc.id)
+                }
+            )
             return cell
         }
     }
@@ -184,6 +228,16 @@ extension DocumentListViewController: NSMenuDelegate {
         openItem.representedObject = doc
         menu.addItem(openItem)
 
+        let checked = state.selectedDocumentIDs.contains(doc.id)
+        let selectItem = NSMenuItem(
+            title: checked ? "Auswahl aufheben" : "Für Massenaktion auswählen",
+            action: #selector(menuToggleSelect(_:)),
+            keyEquivalent: ""
+        )
+        selectItem.target = self
+        selectItem.representedObject = doc
+        menu.addItem(selectItem)
+
         let exportItem = NSMenuItem(title: "Datei exportieren…", action: #selector(menuExport(_:)), keyEquivalent: "")
         exportItem.target = self
         exportItem.representedObject = doc
@@ -198,14 +252,36 @@ extension DocumentListViewController: NSMenuDelegate {
         revealItem.target = self
         revealItem.representedObject = doc
         menu.addItem(revealItem)
+
+        menu.addItem(.separator())
+
+        let trashItem = NSMenuItem(title: "In Papierkorb verschieben", action: #selector(menuMoveToTrash(_:)), keyEquivalent: "")
+        trashItem.target = self
+        trashItem.representedObject = doc
+        menu.addItem(trashItem)
     }
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
         if let doc = sender.representedObject as? PaperlessDocument { onOpenDocument(doc) }
     }
 
+    @objc private func menuToggleSelect(_ sender: NSMenuItem) {
+        if let doc = sender.representedObject as? PaperlessDocument { state.toggleDocumentSelection(doc.id) }
+    }
+
     @objc private func menuExport(_ sender: NSMenuItem) {
         if let doc = sender.representedObject as? PaperlessDocument { onExportDocument(doc) }
+    }
+
+    @objc private func menuMoveToTrash(_ sender: NSMenuItem) {
+        guard let doc = sender.representedObject as? PaperlessDocument else { return }
+        state.deleteDocument(id: doc.id) { [weak self] result in
+            if case .success = result {
+                self?.state.showToast("„\(doc.displayTitle)“ in den Papierkorb verschoben.")
+            } else if case .failure(let err) = result {
+                self?.state.showToast(err.userMessage, isError: true)
+            }
+        }
     }
 
     @objc private func menuReveal(_ sender: NSMenuItem) {
@@ -268,10 +344,13 @@ private final class DocumentListSectionCellView: NSTableCellView {
 
 private final class DocumentListRowCellView: NSTableCellView {
     private let cardView = NSView()
+    private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private var thumbLeadingConstraint: NSLayoutConstraint?
     private let thumbWrap = NSView()
     private let thumbView = AspectFillTopImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let correspondentLabel = NSTextField(labelWithString: "")
+    private let studiumBadge = StudiumBadgeView()
     private let tagsStack = NSStackView()
     private let typeBadge = NSView()
     private let typeLabel = NSTextField(labelWithString: "")
@@ -281,6 +360,7 @@ private final class DocumentListRowCellView: NSTableCellView {
     private var documentID: Int?
     private var thumbnailToken: ThumbnailToken?
     private var isRowSelected = false
+    private var onToggleCheck: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -291,6 +371,12 @@ private final class DocumentListRowCellView: NSTableCellView {
         cardView.layer?.borderWidth = 1
         cardView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(cardView)
+
+        checkbox.target = self
+        checkbox.action = #selector(checkboxClicked)
+        checkbox.isHidden = true
+        checkbox.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(checkbox)
 
         thumbWrap.wantsLayer = true
         thumbWrap.layer?.cornerRadius = RedesignTheme.radiusXS
@@ -315,6 +401,11 @@ private final class DocumentListRowCellView: NSTableCellView {
         correspondentLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         correspondentLabel.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(correspondentLabel)
+
+        studiumBadge.setContentHuggingPriority(.required, for: .horizontal)
+        studiumBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        studiumBadge.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(studiumBadge)
 
         tagsStack.orientation = .horizontal
         tagsStack.spacing = 5
@@ -347,13 +438,19 @@ private final class DocumentListRowCellView: NSTableCellView {
         dateLabel.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(dateLabel)
 
+        let thumbLead = thumbWrap.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12)
+        thumbLeadingConstraint = thumbLead
+
         NSLayoutConstraint.activate([
             cardView.leadingAnchor.constraint(equalTo: leadingAnchor),
             cardView.trailingAnchor.constraint(equalTo: trailingAnchor),
             cardView.topAnchor.constraint(equalTo: topAnchor, constant: 1),
             cardView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
 
-            thumbWrap.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
+            checkbox.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
+            checkbox.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
+
+            thumbLead,
             thumbWrap.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
             thumbWrap.widthAnchor.constraint(equalToConstant: 34),
             thumbWrap.heightAnchor.constraint(equalToConstant: 44),
@@ -365,11 +462,11 @@ private final class DocumentListRowCellView: NSTableCellView {
 
             titleLabel.leadingAnchor.constraint(equalTo: thumbWrap.trailingAnchor, constant: 12),
             titleLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: tagsStack.leadingAnchor, constant: -12),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: studiumBadge.leadingAnchor, constant: -10),
 
             correspondentLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             correspondentLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            correspondentLabel.trailingAnchor.constraint(lessThanOrEqualTo: tagsStack.leadingAnchor, constant: -12),
+            correspondentLabel.trailingAnchor.constraint(lessThanOrEqualTo: studiumBadge.leadingAnchor, constant: -10),
 
             dateLabel.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -14),
             dateLabel.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
@@ -388,12 +485,19 @@ private final class DocumentListRowCellView: NSTableCellView {
             typeLabel.trailingAnchor.constraint(equalTo: typeBadge.trailingAnchor, constant: -9),
             typeLabel.centerYAnchor.constraint(equalTo: typeBadge.centerYAnchor),
 
-            tagsStack.trailingAnchor.constraint(equalTo: typeBadge.leadingAnchor, constant: -12),
-            tagsStack.centerYAnchor.constraint(equalTo: cardView.centerYAnchor)
+            tagsStack.trailingAnchor.constraint(equalTo: typeBadge.leadingAnchor, constant: -10),
+            tagsStack.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
+
+            studiumBadge.trailingAnchor.constraint(equalTo: tagsStack.leadingAnchor, constant: -8),
+            studiumBadge.centerYAnchor.constraint(equalTo: cardView.centerYAnchor)
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func checkboxClicked() {
+        onToggleCheck?()
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -401,6 +505,7 @@ private final class DocumentListRowCellView: NSTableCellView {
         thumbnailToken = nil
         thumbView.image = nil
         documentID = nil
+        studiumBadge.configure(badge: nil)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -413,10 +518,24 @@ private final class DocumentListRowCellView: NSTableCellView {
         applyColors()
     }
 
-    func configure(document: PaperlessDocument, state: AppState, isSelected: Bool) {
+    func configure(
+        document: PaperlessDocument,
+        state: AppState,
+        isSelected: Bool,
+        selectionMode: Bool,
+        isBulkChecked: Bool,
+        onToggleCheck: @escaping () -> Void
+    ) {
         thumbnailToken?.cancel()
         self.documentID = document.id
         self.isRowSelected = isSelected
+        self.onToggleCheck = onToggleCheck
+
+        checkbox.isHidden = !selectionMode
+        checkbox.state = isBulkChecked ? .on : .off
+        thumbLeadingConstraint?.constant = selectionMode ? 36 : 12
+
+        studiumBadge.configure(badge: state.studiumBadge(for: document.id))
 
         titleLabel.stringValue = document.displayTitle
         correspondentLabel.stringValue = state.correspondentName(for: document.correspondent) ?? ""

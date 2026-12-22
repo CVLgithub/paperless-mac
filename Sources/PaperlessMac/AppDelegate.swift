@@ -40,8 +40,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         if !state.restoreSavedSessionIfAvailable() {
-            // Load Demo view in the background so the window looks rich immediately,
-            // and offer Login sheet right away.
             state.activateDemoMode()
             controller.presentLoginSheet(showsCancel: true)
         }
@@ -69,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 1. App Menu
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Über Paperless (Prototyp)", action: #selector(showAbout), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Über Paperless für macOS", action: #selector(showAbout), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Mit Server verbinden…", action: #selector(openLogin), keyEquivalent: "l")
         let demoItem = NSMenuItem(title: "Demo-Ansicht öffnen", action: #selector(openDemoMode), keyEquivalent: "D")
@@ -90,7 +88,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 2. Ablage
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "Ablage")
+        fileMenu.addItem(withTitle: "Dokumente hochladen…", action: #selector(uploadDocuments), keyEquivalent: "u")
         fileMenu.addItem(withTitle: "PDF exportieren…", action: #selector(exportCurrentDocument), keyEquivalent: "e")
+        fileMenu.addItem(withTitle: "Drucken…", action: #selector(printCurrentDocument), keyEquivalent: "p")
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Aktualisieren", action: #selector(refreshData), keyEquivalent: "r")
         fileMenu.addItem(.separator())
@@ -98,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileItem.submenu = fileMenu
         mainMenu.addItem(fileItem)
 
-        // 3. Bearbeiten (required for Cmd+C/V/A/X in search & login fields)
+        // 3. Bearbeiten
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Bearbeiten")
         editMenu.addItem(withTitle: "Widerrufen", action: Selector(("undo:")), keyEquivalent: "z")
@@ -113,7 +113,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
-        // 4. Ansicht (including Glass Toggle!)
+        // 4. Gehe zu
+        let goItem = NSMenuItem()
+        let goMenu = NSMenu(title: "Gehe zu")
+        let dashItem = NSMenuItem(title: "Startseite", action: #selector(goDashboard), keyEquivalent: "H")
+        dashItem.keyEquivalentModifierMask = [.command, .shift]
+        goMenu.addItem(dashItem)
+        let inboxItem = NSMenuItem(title: "Posteingang", action: #selector(goInbox), keyEquivalent: "I")
+        inboxItem.keyEquivalentModifierMask = [.command, .shift]
+        goMenu.addItem(inboxItem)
+        let allItem = NSMenuItem(title: "Alle Dokumente", action: #selector(goAllDocuments), keyEquivalent: "A")
+        allItem.keyEquivalentModifierMask = [.command, .shift]
+        goMenu.addItem(allItem)
+        goMenu.addItem(.separator())
+        let calItem = NSMenuItem(title: "Studium · Kalender", action: #selector(goStudiumCalendar), keyEquivalent: "K")
+        calItem.keyEquivalentModifierMask = [.command, .shift]
+        goMenu.addItem(calItem)
+        let evItem = NSMenuItem(title: "Studium · Termine", action: #selector(goStudiumEvents), keyEquivalent: "T")
+        evItem.keyEquivalentModifierMask = [.command, .shift]
+        goMenu.addItem(evItem)
+        goMenu.addItem(withTitle: "Studium · Probleme", action: #selector(goStudiumProblems), keyEquivalent: "")
+        goMenu.addItem(withTitle: "Studium · Einstellungen", action: #selector(goStudiumSettings), keyEquivalent: "")
+        goMenu.addItem(.separator())
+        goMenu.addItem(withTitle: "Aufgaben", action: #selector(goTasks), keyEquivalent: "")
+        goMenu.addItem(withTitle: "Papierkorb", action: #selector(goTrash), keyEquivalent: "")
+        goMenu.addItem(withTitle: "Stammdaten & Verwaltung", action: #selector(goManage), keyEquivalent: "")
+        goItem.submenu = goMenu
+        mainMenu.addItem(goItem)
+
+        // 5. Ansicht (including Glass Toggle!)
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "Ansicht")
 
@@ -148,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
-        // 5. Fenster
+        // 6. Fenster
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Fenster")
         windowMenu.addItem(withTitle: "Im Dock ablegen", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -169,14 +197,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showAbout() {
         let alert = NSAlert()
-        alert.messageText = "Paperless für macOS (Prototyp)"
-        alert.informativeText = "Nativer AppKit- & PDFKit-Prototyp für macOS 10.15 Catalina und neuer.\n\nStrikt im Nur-Lesen-Modus (nur GET-Anfragen sowie POST /api/token/ zur Anmeldung)."
+        alert.messageText = "Paperless für macOS"
+        alert.informativeText = "Native AppKit- & PDFKit-App für macOS 10.15 Catalina (x86_64) und neuer.\n\nVollständige Paperless-ngx API v10 Unterstützung inkl. Upload, Metadaten-Bearbeitung, Versionen, PDF-Seiten-Editor, Bulk-Aktionen, Verwaltung und Studium-Integration."
         alert.runModal()
     }
 
     @objc private func openLogin() { mainWindowController?.presentLoginSheet(showsCancel: true) }
     @objc private func openDemoMode() { state.activateDemoMode() }
     @objc private func logout() { mainWindowController?.handleLogout() }
+    @objc private func uploadDocuments() { mainWindowController?.presentUploadDialog(initialURLs: []) }
+    @objc private func printCurrentDocument() { mainWindowController?.printCurrentDocument() }
     @objc private func refreshData() { state.refreshAll() }
     @objc private func focusSearch() { mainWindowController?.focusSearchField() }
     @objc private func setGridMode() { state.displayMode = .grid }
@@ -185,6 +215,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleInspector() { state.isInspectorOpen.toggle() }
     @objc private func toggleGlassEffects() { state.isGlassEnabled.toggle() }
     @objc private func resetFilters() { state.resetFilters() }
+
+    @objc private func goDashboard() { state.selectDestination(.dashboard) }
+    @objc private func goInbox() { state.selectDestination(.inbox) }
+    @objc private func goAllDocuments() { state.selectDestination(.allDocuments) }
+    @objc private func goStudiumCalendar() { state.selectDestination(.studiumCalendar) }
+    @objc private func goStudiumEvents() { state.selectDestination(.studiumEvents) }
+    @objc private func goStudiumProblems() { state.selectDestination(.studiumProblems) }
+    @objc private func goStudiumSettings() { state.selectDestination(.studiumSettings) }
+    @objc private func goTasks() { state.selectDestination(.tasks) }
+    @objc private func goTrash() { state.selectDestination(.trash) }
+    @objc private func goManage() { state.selectDestination(.manage(.tags)) }
 
     @objc private func exportCurrentDocument() {
         if let doc = state.openDocument {

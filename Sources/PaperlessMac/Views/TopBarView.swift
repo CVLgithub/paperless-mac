@@ -2,10 +2,14 @@ import AppKit
 import PaperlessCore
 
 /// Sticky top header bar backed by a single large `GlassSurfaceView`.
-final class TopBarView: NSView, NSSearchFieldDelegate {
+/// Hosts global live search popover, upload button, upload/task progress pill,
+/// version inbox bell popover, view mode toggle, and detail toolbar controls.
+final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     private let state: AppState
     private let onConnectRequest: () -> Void
     private let onExportDocument: () -> Void
+    private let onUploadRequest: () -> Void
+    private let onPrintDocument: () -> Void
 
     private let glassBackground = GlassSurfaceView(
         material: .headerView,
@@ -26,9 +30,12 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
     private let modeBadge = NSView()
     private let modeBadgeLabel = NSTextField(labelWithString: "")
 
-    // Right controls (list mode)
+    // Right controls (list / general mode)
     private let listRightStack = NSStackView()
+    private let uploadProgressPill = PillIconButton(icon: .tasks, title: nil)
     private let searchField = NSSearchField()
+    private let uploadButton = PillIconButton(icon: .upload, title: "Hochladen")
+    private let versionInboxButton = PillIconButton(icon: .bell, title: nil)
     private let viewToggleContainer = NSView()
     private let gridButton = NSButton()
     private let listButton = NSButton()
@@ -39,17 +46,30 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
     private let detailRightStack = NSStackView()
     private let prevDocButton = PillIconButton(icon: .chevronLeft, title: nil)
     private let nextDocButton = PillIconButton(icon: .chevronRight, title: nil)
+    private let printButton = PillIconButton(icon: .print, title: nil)
     private let exportButton = PillIconButton(icon: .exportFile, title: "Export")
     private let inspectorButton = PillIconButton(icon: .inspector, title: nil)
+
+    // Popovers
+    private var searchPopover: NSPopover?
+    private var searchPopoverVC: GlobalSearchPopoverController?
+    private var uploadPopover: NSPopover?
+    private var uploadPopoverVC: UploadProgressPopoverController?
+    private var versionInboxPopover: NSPopover?
+    private var versionInboxPopoverVC: VersionInboxPopoverController?
 
     init(
         state: AppState,
         onConnectRequest: @escaping () -> Void,
-        onExportDocument: @escaping () -> Void
+        onExportDocument: @escaping () -> Void,
+        onUploadRequest: @escaping () -> Void,
+        onPrintDocument: @escaping () -> Void
     ) {
         self.state = state
         self.onConnectRequest = onConnectRequest
         self.onExportDocument = onExportDocument
+        self.onUploadRequest = onUploadRequest
+        self.onPrintDocument = onPrintDocument
         super.init(frame: .zero)
         setup()
     }
@@ -76,8 +96,49 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
 
         listRightStack.isHidden = inDetail
         connectButton.isHidden = (!state.isDemoMode && state.session != nil)
+        viewToggleContainer.isHidden = !state.destination.isDocumentListDestination
 
         detailRightStack.isHidden = !inDetail
+
+        // Upload & active tasks pill
+        let activeUploads = state.activeUploadCount
+        let activeServerTasks = state.taskCounts.inProgress
+        let attentionTasks = state.taskCounts.needsAttention
+        let hasUploadOrTaskActivity = activeUploads > 0 || activeServerTasks > 0 || attentionTasks > 0 || !state.activeUploads.isEmpty
+        uploadProgressPill.isHidden = !hasUploadOrTaskActivity
+        if activeUploads > 0 {
+            let avg = state.activeUploads.reduce(0.0) { $0 + $1.progress } / Double(max(1, state.activeUploads.count))
+            let pct = Int((avg * 100).rounded())
+            uploadProgressPill.title = " Upload \(pct) % "
+            uploadProgressPill.imagePosition = .imageLeading
+            uploadProgressPill.isActiveState = true
+        } else if activeServerTasks > 0 {
+            uploadProgressPill.title = " \(activeServerTasks) aktiv "
+            uploadProgressPill.imagePosition = .imageLeading
+            uploadProgressPill.isActiveState = true
+        } else if attentionTasks > 0 {
+            uploadProgressPill.title = " \(attentionTasks) Hinweis "
+            uploadProgressPill.imagePosition = .imageLeading
+            uploadProgressPill.isActiveState = true
+        } else {
+            uploadProgressPill.title = " Uploads "
+            uploadProgressPill.imagePosition = .imageLeading
+            uploadProgressPill.isActiveState = false
+        }
+        uploadProgressPill.invalidateIntrinsicContentSize()
+
+        // Version Inbox Bell
+        let unreadVersions = state.unreadVersionInboxCount
+        if unreadVersions > 0 {
+            versionInboxButton.title = " \(unreadVersions) "
+            versionInboxButton.imagePosition = .imageLeading
+            versionInboxButton.isActiveState = true
+        } else {
+            versionInboxButton.title = ""
+            versionInboxButton.imagePosition = .imageOnly
+            versionInboxButton.isActiveState = false
+        }
+        versionInboxButton.invalidateIntrinsicContentSize()
 
         if let doc = state.openDocument {
             breadcrumbParentLabel.stringValue = state.pageTitle
@@ -86,19 +147,21 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
             nextDocButton.isEnabled = state.canNavigateNextDocument
             inspectorButton.isActiveState = state.isInspectorOpen
         } else {
-            if searchField.stringValue != state.searchText {
+            if searchField.stringValue != state.searchText && window?.firstResponder != searchField.currentEditor() {
                 searchField.stringValue = state.searchText
             }
             if state.isDemoMode {
                 modeBadgeLabel.stringValue = "Demo-Ansicht · Erfundene Beispieldaten"
             } else if let session = state.session {
                 let host = URL(string: session.serverURL)?.host ?? session.serverURL
-                modeBadgeLabel.stringValue = "\(host) · Nur lesen"
+                modeBadgeLabel.stringValue = host
             } else {
                 modeBadgeLabel.stringValue = "Nicht verbunden"
             }
         }
 
+        uploadPopoverVC?.refresh()
+        versionInboxPopoverVC?.refresh()
         updateViewToggleAppearance()
         applyColors()
     }
@@ -115,7 +178,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
         addSubview(bottomHairline)
 
         // Left stack
-        backButton.toolTip = "Zurück zur Dokumentliste (Esc)"
+        backButton.toolTip = "Zurück (Esc)"
         backButton.target = self
         backButton.action = #selector(backClicked)
         backButton.translatesAutoresizingMaskIntoConstraints = false
@@ -148,7 +211,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
         modeBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         modeBadge.addSubview(modeBadgeLabel)
 
-        // List right stack (detaches hidden views so connectButton collapses cleanly when live)
+        // List right stack
         listRightStack.orientation = .horizontal
         listRightStack.alignment = .centerY
         listRightStack.spacing = 8
@@ -156,14 +219,32 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
         listRightStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(listRightStack)
 
-        // Search field
-        searchField.placeholderString = "Dokumente suchen …"
+        uploadProgressPill.toolTip = "Upload-Fortschritt & aktive Aufgaben"
+        uploadProgressPill.target = self
+        uploadProgressPill.action = #selector(uploadProgressPillClicked)
+        uploadProgressPill.isHidden = true
+        uploadProgressPill.translatesAutoresizingMaskIntoConstraints = false
+        listRightStack.addArrangedSubview(uploadProgressPill)
+
+        searchField.placeholderString = "Suchen … (⌘F)"
         searchField.font = NSFont.systemFont(ofSize: 13)
         searchField.sendsSearchStringImmediately = true
         searchField.sendsWholeSearchString = false
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
         listRightStack.addArrangedSubview(searchField)
+
+        uploadButton.toolTip = "Dokumente hochladen (⌘U)"
+        uploadButton.target = self
+        uploadButton.action = #selector(uploadClicked)
+        uploadButton.translatesAutoresizingMaskIntoConstraints = false
+        listRightStack.addArrangedSubview(uploadButton)
+
+        versionInboxButton.toolTip = "Versions-Inbox"
+        versionInboxButton.target = self
+        versionInboxButton.action = #selector(versionInboxClicked)
+        versionInboxButton.translatesAutoresizingMaskIntoConstraints = false
+        listRightStack.addArrangedSubview(versionInboxButton)
 
         // View toggle pill
         viewToggleContainer.wantsLayer = true
@@ -224,6 +305,12 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
         nextDocButton.translatesAutoresizingMaskIntoConstraints = false
         detailRightStack.addArrangedSubview(nextDocButton)
 
+        printButton.toolTip = "Drucken (⌘P)"
+        printButton.target = self
+        printButton.action = #selector(printClicked)
+        printButton.translatesAutoresizingMaskIntoConstraints = false
+        detailRightStack.addArrangedSubview(printButton)
+
         exportButton.toolTip = "PDF exportieren (⌘E)"
         exportButton.target = self
         exportButton.action = #selector(exportClicked)
@@ -275,7 +362,10 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
             listRightStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
             listRightStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            searchField.widthAnchor.constraint(equalToConstant: 230),
+            searchField.widthAnchor.constraint(equalToConstant: 210),
+            uploadProgressPill.heightAnchor.constraint(equalToConstant: 32),
+            uploadButton.heightAnchor.constraint(equalToConstant: 32),
+            versionInboxButton.heightAnchor.constraint(equalToConstant: 32),
             viewToggleContainer.widthAnchor.constraint(equalToConstant: 64),
             viewToggleContainer.heightAnchor.constraint(equalToConstant: 32),
 
@@ -301,6 +391,8 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
             prevDocButton.heightAnchor.constraint(equalToConstant: 30),
             nextDocButton.widthAnchor.constraint(equalToConstant: 30),
             nextDocButton.heightAnchor.constraint(equalToConstant: 30),
+            printButton.widthAnchor.constraint(equalToConstant: 32),
+            printButton.heightAnchor.constraint(equalToConstant: 32),
             exportButton.heightAnchor.constraint(equalToConstant: 32),
             inspectorButton.widthAnchor.constraint(equalToConstant: 32),
             inspectorButton.heightAnchor.constraint(equalToConstant: 32)
@@ -339,28 +431,120 @@ final class TopBarView: NSView, NSSearchFieldDelegate {
         listButton.contentTintColor = !isGrid ? RedesignTheme.accent : RedesignTheme.textSecondary
     }
 
-    // MARK: - Actions
+    // MARK: - Actions & Popovers
 
     @objc private func backClicked() { state.closeDocumentDetail() }
     @objc private func gridClicked() { state.displayMode = .grid }
     @objc private func listClicked() { state.displayMode = .list }
     @objc private func refreshClicked() { state.refreshAll() }
     @objc private func connectClicked() { onConnectRequest() }
+    @objc private func uploadClicked() { onUploadRequest() }
     @objc private func prevDocClicked() { state.openPreviousDocument() }
     @objc private func nextDocClicked() { state.openNextDocument() }
+    @objc private func printClicked() { onPrintDocument() }
     @objc private func exportClicked() { onExportDocument() }
     @objc private func inspectorClicked() { state.isInspectorOpen.toggle() }
+
+    @objc private func uploadProgressPillClicked() {
+        if let pop = uploadPopover, pop.isShown {
+            pop.performClose(nil)
+            return
+        }
+        let vc = UploadProgressPopoverController(state: state) { [weak self] in
+            self?.uploadPopover?.performClose(nil)
+            self?.state.selectDestination(.tasks)
+        }
+        let pop = NSPopover()
+        pop.contentViewController = vc
+        pop.behavior = .transient
+        pop.delegate = self
+        uploadPopoverVC = vc
+        uploadPopover = pop
+        pop.show(relativeTo: uploadProgressPill.bounds, of: uploadProgressPill, preferredEdge: .maxY)
+        vc.refresh()
+    }
+
+    @objc private func versionInboxClicked() {
+        if let pop = versionInboxPopover, pop.isShown {
+            pop.performClose(nil)
+            return
+        }
+        let vc = VersionInboxPopoverController(state: state) { [weak self] docID in
+            self?.versionInboxPopover?.performClose(nil)
+            self?.state.openDocumentDetail(byID: docID)
+        }
+        let pop = NSPopover()
+        pop.contentViewController = vc
+        pop.behavior = .transient
+        pop.delegate = self
+        versionInboxPopoverVC = vc
+        versionInboxPopover = pop
+        pop.show(relativeTo: versionInboxButton.bounds, of: versionInboxButton, preferredEdge: .maxY)
+        state.refreshVersionInbox()
+        vc.refresh()
+    }
+
+    private func showOrUpdateGlobalSearchPopover(query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else {
+            searchPopover?.performClose(nil)
+            return
+        }
+        if searchPopoverVC == nil {
+            let vc = GlobalSearchPopoverController(
+                state: state,
+                onSelectDocument: { [weak self] doc in
+                    self?.searchPopover?.performClose(nil)
+                    self?.state.openDocumentDetail(doc)
+                },
+                onSelectDestination: { [weak self] dest in
+                    self?.searchPopover?.performClose(nil)
+                    self?.state.selectDestination(dest)
+                },
+                onApplyQuery: { [weak self] term in
+                    self?.searchPopover?.performClose(nil)
+                    self?.searchField.stringValue = term
+                    if self?.state.destination.isDocumentListDestination != true {
+                        self?.state.selectDestination(.allDocuments)
+                    }
+                    self?.state.setSearchText(term, immediate: true)
+                }
+            )
+            let pop = NSPopover()
+            pop.contentViewController = vc
+            pop.behavior = .semitransient
+            pop.delegate = self
+            searchPopoverVC = vc
+            searchPopover = pop
+        }
+        if let pop = searchPopover, !pop.isShown {
+            pop.show(relativeTo: searchField.bounds, of: searchField, preferredEdge: .maxY)
+        }
+        searchPopoverVC?.updateQuery(trimmed)
+    }
 
     // MARK: - NSSearchFieldDelegate
 
     func controlTextDidChange(_ obj: Notification) {
         guard let field = obj.object as? NSSearchField else { return }
-        state.setSearchText(field.stringValue, immediate: false)
+        let text = field.stringValue
+        if state.destination.isDocumentListDestination {
+            state.setSearchText(text, immediate: false)
+        }
+        showOrUpdateGlobalSearchPopover(query: text)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            searchPopover?.performClose(nil)
+            if !state.destination.isDocumentListDestination {
+                state.selectDestination(.allDocuments)
+            }
             state.setSearchText(searchField.stringValue, immediate: true)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            searchPopover?.performClose(nil)
             return true
         }
         return false

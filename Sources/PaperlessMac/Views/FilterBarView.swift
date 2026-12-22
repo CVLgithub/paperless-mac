@@ -1,16 +1,21 @@
 import AppKit
 import PaperlessCore
 
-/// Page title, document count, sort segmented control, and quick filter pill rows
-/// (Document Types + Correspondents), closely matching `document-list.component.html`.
+/// Page title, document count, selection mode toggle, advanced filter toggle,
+/// save-view button, sort segmented control, quick filter pill rows, and collapsible AdvancedFilterPanelView.
 final class FilterBarView: NSView {
     private let state: AppState
+    private let onRequestSaveView: () -> Void
 
     private let rootStack = NSStackView()
     private let titleLabel = NSTextField(labelWithString: "Alle Dokumente")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let resetLinkButton = NSButton()
 
+    private let rightControlsStack = NSStackView()
+    private let selectModeButton = PillIconButton(icon: .checkCircle, title: "Auswählen")
+    private let advancedFilterButton = PillIconButton(icon: .filter, title: "Filter")
+    private let saveViewButton = PillIconButton(icon: .bookmark, title: "Speichern")
     private let sortContainer = NSView()
     private var sortButtons: [SortField: SortSegmentButton] = [:]
 
@@ -20,11 +25,15 @@ final class FilterBarView: NSView {
     private let correspondentScroll = NSScrollView()
     private let correspondentStack = NSStackView()
 
+    private let advancedFilterPanel: AdvancedFilterPanelView
+
     private let errorBanner = NSView()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
 
-    init(state: AppState) {
+    init(state: AppState, onRequestSaveView: @escaping () -> Void) {
         self.state = state
+        self.onRequestSaveView = onRequestSaveView
+        self.advancedFilterPanel = AdvancedFilterPanelView(state: state, onRequestSaveView: onRequestSaveView)
         super.init(frame: .zero)
         setup()
     }
@@ -37,6 +46,7 @@ final class FilterBarView: NSView {
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
         rootStack.spacing = 10
+        rootStack.detachesHiddenViews = true
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rootStack)
 
@@ -47,7 +57,7 @@ final class FilterBarView: NSView {
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
         ])
 
-        // Header Row (Title + Subtitle left, Sort segmented right)
+        // Header Row (Title + Subtitle left, Actions + Sort right)
         let headerRow = NSView()
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         rootStack.addArrangedSubview(headerRow)
@@ -72,11 +82,35 @@ final class FilterBarView: NSView {
         resetLinkButton.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(resetLinkButton)
 
+        rightControlsStack.orientation = .horizontal
+        rightControlsStack.alignment = .centerY
+        rightControlsStack.spacing = 8
+        rightControlsStack.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(rightControlsStack)
+
+        selectModeButton.toolTip = "Mehrfachauswahl für Bulk-Aktionen umschalten"
+        selectModeButton.target = self
+        selectModeButton.action = #selector(toggleSelectionModeClicked)
+        selectModeButton.translatesAutoresizingMaskIntoConstraints = false
+        rightControlsStack.addArrangedSubview(selectModeButton)
+
+        advancedFilterButton.toolTip = "Erweiterte Filter ein-/ausblenden"
+        advancedFilterButton.target = self
+        advancedFilterButton.action = #selector(toggleAdvancedFilterClicked)
+        advancedFilterButton.translatesAutoresizingMaskIntoConstraints = false
+        rightControlsStack.addArrangedSubview(advancedFilterButton)
+
+        saveViewButton.toolTip = "Aktuelle Filter als Gespeicherte Ansicht sichern"
+        saveViewButton.target = self
+        saveViewButton.action = #selector(saveViewClicked)
+        saveViewButton.translatesAutoresizingMaskIntoConstraints = false
+        rightControlsStack.addArrangedSubview(saveViewButton)
+
         sortContainer.wantsLayer = true
         sortContainer.layer?.cornerRadius = 16
         sortContainer.layer?.borderWidth = 1
         sortContainer.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(sortContainer)
+        rightControlsStack.addArrangedSubview(sortContainer)
 
         let sortStack = NSStackView()
         sortStack.orientation = .horizontal
@@ -95,7 +129,7 @@ final class FilterBarView: NSView {
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: headerRow.topAnchor),
             titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: sortContainer.leadingAnchor, constant: -16),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: rightControlsStack.leadingAnchor, constant: -14),
 
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             subtitleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
@@ -104,8 +138,12 @@ final class FilterBarView: NSView {
             resetLinkButton.leadingAnchor.constraint(equalTo: subtitleLabel.trailingAnchor, constant: 10),
             resetLinkButton.centerYAnchor.constraint(equalTo: subtitleLabel.centerYAnchor),
 
-            sortContainer.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            sortContainer.topAnchor.constraint(equalTo: headerRow.topAnchor, constant: 4),
+            rightControlsStack.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            rightControlsStack.topAnchor.constraint(equalTo: headerRow.topAnchor, constant: 4),
+
+            selectModeButton.heightAnchor.constraint(equalToConstant: 32),
+            advancedFilterButton.heightAnchor.constraint(equalToConstant: 32),
+            saveViewButton.heightAnchor.constraint(equalToConstant: 32),
             sortContainer.heightAnchor.constraint(equalToConstant: 32),
 
             sortStack.leadingAnchor.constraint(equalTo: sortContainer.leadingAnchor, constant: 3),
@@ -124,6 +162,12 @@ final class FilterBarView: NSView {
         rootStack.addArrangedSubview(correspondentScroll)
         correspondentScroll.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
         correspondentScroll.heightAnchor.constraint(equalToConstant: 30).isActive = true
+
+        // Collapsible Advanced Filter Panel
+        advancedFilterPanel.isHidden = true
+        advancedFilterPanel.translatesAutoresizingMaskIntoConstraints = false
+        rootStack.addArrangedSubview(advancedFilterPanel)
+        advancedFilterPanel.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Error banner (hidden unless API/TLS error)
         errorBanner.wantsLayer = true
@@ -199,6 +243,19 @@ final class FilterBarView: NSView {
                 .foregroundColor: RedesignTheme.accent
             ]
         )
+
+        selectModeButton.title = state.isSelectionMode ? " Fertig " : " Auswählen "
+        selectModeButton.isActiveState = state.isSelectionMode
+        selectModeButton.invalidateIntrinsicContentSize()
+
+        let hasAdv = !state.advancedFilter.isEmpty || state.moreLikeDocumentID != nil
+        advancedFilterButton.isActiveState = state.isAdvancedFilterOpen || hasAdv
+
+        let showPanel = state.isAdvancedFilterOpen || state.moreLikeDocumentID != nil
+        advancedFilterPanel.isHidden = !showPanel
+        if showPanel {
+            advancedFilterPanel.refresh()
+        }
 
         for (field, btn) in sortButtons {
             btn.update(isActive: state.sortField == field, descending: state.sortReverse)
@@ -299,6 +356,18 @@ final class FilterBarView: NSView {
 
     @objc private func resetFiltersClicked() {
         state.resetFilters()
+    }
+
+    @objc private func toggleSelectionModeClicked() {
+        state.toggleSelectionMode()
+    }
+
+    @objc private func toggleAdvancedFilterClicked() {
+        state.isAdvancedFilterOpen.toggle()
+    }
+
+    @objc private func saveViewClicked() {
+        onRequestSaveView()
     }
 
     @objc private func sortButtonClicked(_ sender: SortSegmentButton) {

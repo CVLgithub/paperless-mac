@@ -7,7 +7,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let onLogoutRequest: () -> Void
 
     private enum RowItem {
-        case primary(id: SidebarDestination, title: String, icon: VectorIcons.Name, count: Int?)
+        case primary(id: SidebarDestination, title: String, icon: VectorIcons.Name, count: Int?, highlightWarning: Bool)
         case divider
         case sectionLabel(String)
         case savedView(SavedView)
@@ -230,8 +230,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         footer.addSubview(serverSubLabel)
 
         accountButton.isBordered = false
-        accountButton.image = VectorIcons.icon(.server, size: 14, template: true)
+        accountButton.image = VectorIcons.icon(.sliders, size: 14, template: true)
         accountButton.contentTintColor = RedesignTheme.textSecondary
+        accountButton.toolTip = "Verwaltung & Konto-Menü"
         accountButton.target = self
         accountButton.action = #selector(accountButtonClicked)
         accountButton.translatesAutoresizingMaskIntoConstraints = false
@@ -299,21 +300,34 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
         if state.isDemoMode {
             serverSubLabel.stringValue = "Beispieldaten · Lokal"
-            accountButton.toolTip = "Mit Paperless-Server verbinden…"
         } else if let session = state.session {
-            serverSubLabel.stringValue = (URL(string: session.serverURL)?.host ?? session.serverURL) + " · Nur lesen"
-            accountButton.toolTip = "Server wechseln oder abmelden…"
+            serverSubLabel.stringValue = (URL(string: session.serverURL)?.host ?? session.serverURL) + " · API v10"
         } else {
             serverSubLabel.stringValue = "Nicht verbunden"
-            accountButton.toolTip = "Mit Paperless-Server verbinden…"
         }
     }
 
     private func rebuildRows() {
         var items: [RowItem] = [
-            .primary(id: .inbox, title: "Posteingang", icon: .inbox, count: state.inboxCount > 0 ? state.inboxCount : nil),
-            .primary(id: .allDocuments, title: "Alle Dokumente", icon: .files, count: nil)
+            .primary(id: .dashboard, title: "Startseite", icon: .home, count: nil, highlightWarning: false),
+            .primary(id: .inbox, title: "Posteingang", icon: .inbox, count: state.inboxCount > 0 ? state.inboxCount : nil, highlightWarning: false),
+            .primary(id: .allDocuments, title: "Alle Dokumente", icon: .files, count: nil, highlightWarning: false)
         ]
+
+        // Studium Section (matching redesign-sidebar.component.html)
+        items.append(.divider)
+        if !state.isSidebarCollapsed {
+            items.append(.sectionLabel("Studium"))
+        }
+        items.append(.primary(id: .studiumCalendar, title: "Kalender", icon: .calendar, count: nil, highlightWarning: false))
+        items.append(.primary(id: .studiumEvents, title: "Termine", icon: .listBullet, count: nil, highlightWarning: false))
+        items.append(.primary(
+            id: .studiumProblems,
+            title: "Probleme",
+            icon: .warning,
+            count: state.studiumProblemCount > 0 ? state.studiumProblemCount : nil,
+            highlightWarning: state.studiumProblemCount > 0
+        ))
 
         let views = state.sidebarSavedViews
         if !views.isEmpty {
@@ -371,6 +385,34 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             }
         }
 
+        // System / Management Quick Section
+        items.append(.divider)
+        if !state.isSidebarCollapsed {
+            items.append(.sectionLabel("Verwaltung"))
+        }
+        let taskBadgeCount = state.taskCounts.needsAttention + state.taskCounts.inProgress
+        items.append(.primary(
+            id: .tasks,
+            title: "Aufgaben",
+            icon: .tasks,
+            count: taskBadgeCount > 0 ? taskBadgeCount : nil,
+            highlightWarning: state.taskCounts.needsAttention > 0
+        ))
+        items.append(.primary(
+            id: .trash,
+            title: "Papierkorb",
+            icon: .trash,
+            count: state.trashedTotalCount > 0 ? state.trashedTotalCount : nil,
+            highlightWarning: false
+        ))
+        items.append(.primary(
+            id: .manage(.tags),
+            title: "Stammdaten",
+            icon: .sliders,
+            count: nil,
+            highlightWarning: false
+        ))
+
         self.rows = items
     }
 
@@ -379,26 +421,50 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     @objc private func accountButtonClicked() {
-        if state.session != nil && !state.isDemoMode {
-            let menu = NSMenu()
-            let switchItem = NSMenuItem(title: "Server wechseln…", action: #selector(triggerConnect), keyEquivalent: "")
-            switchItem.target = self
-            menu.addItem(switchItem)
+        let menu = NSMenu()
 
+        // Management shortcuts
+        for section in ManageSection.allCases {
+            let item = NSMenuItem(title: section.title, action: #selector(openManageSection(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = section.rawValue
+            menu.addItem(item)
+        }
+        let studiumSet = NSMenuItem(title: "Studium-Einstellungen", action: #selector(openStudiumSettings), keyEquivalent: "")
+        studiumSet.target = self
+        menu.addItem(studiumSet)
+
+        menu.addItem(.separator())
+
+        let connectTitle = (state.session != nil && !state.isDemoMode) ? "Server wechseln…" : "Mit Server verbinden…"
+        let switchItem = NSMenuItem(title: connectTitle, action: #selector(triggerConnect), keyEquivalent: "")
+        switchItem.target = self
+        menu.addItem(switchItem)
+
+        if !state.isDemoMode {
             let demoItem = NSMenuItem(title: "Demo-Ansicht öffnen", action: #selector(triggerDemo), keyEquivalent: "")
             demoItem.target = self
             menu.addItem(demoItem)
+        }
 
+        if state.session != nil && !state.isDemoMode {
             menu.addItem(.separator())
-
             let logoutItem = NSMenuItem(title: "Abmelden & Token löschen", action: #selector(triggerLogout), keyEquivalent: "")
             logoutItem.target = self
             menu.addItem(logoutItem)
-
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: accountButton.bounds.height), in: accountButton)
-        } else {
-            onConnectRequest()
         }
+
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: accountButton.bounds.height), in: accountButton)
+    }
+
+    @objc private func openManageSection(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let section = ManageSection(rawValue: raw) {
+            state.selectDestination(.manage(section))
+        }
+    }
+
+    @objc private func openStudiumSettings() {
+        state.selectDestination(.studiumSettings)
     }
 
     @objc private func triggerConnect() { onConnectRequest() }
@@ -410,7 +476,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard idx >= 0 && idx < rows.count else { return }
 
         switch rows[idx] {
-        case .primary(let dest, _, _, _):
+        case .primary(let dest, _, _, _, _):
             state.selectDestination(dest)
         case .savedView(let view):
             state.selectDestination(.savedView(view.id))
@@ -433,6 +499,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
     }
 
+    private func isDestinationActive(_ dest: SidebarDestination) -> Bool {
+        if case .manage = dest, case .manage = state.destination {
+            return true
+        }
+        return state.destination == dest
+    }
+
     // MARK: - NSTableViewDataSource / Delegate
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -441,7 +514,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch rows[row] {
-        case .primary, .savedView: return 34
+        case .primary, .savedView: return 33
         case .divider: return 11
         case .sectionLabel: return 22
         case .collapsibleHeader: return 28
@@ -505,15 +578,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             cell.configure(title: title, expanded: expanded)
             return cell
 
-        case .primary(let dest, let title, let icon, let count):
+        case .primary(let dest, let title, let icon, let count, let highlightWarning):
             let cell = SidebarNavCellView()
             cell.configure(
                 title: title,
                 icon: VectorIcons.icon(icon, size: 15, template: true),
                 dotColor: nil,
                 count: count,
-                isActive: state.destination == dest,
-                collapsed: collapsed
+                isActive: isDestinationActive(dest),
+                collapsed: collapsed,
+                warningBadge: highlightWarning
             )
             return cell
 
@@ -611,6 +685,7 @@ private final class SidebarNavCellView: NSTableCellView {
     private let countLabel = NSTextField(labelWithString: "")
     private var isActive = false
     private var isHovered = false
+    private var isWarningBadge = false
     private var tracking: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
@@ -634,7 +709,7 @@ private final class SidebarNavCellView: NSTableCellView {
         label.translatesAutoresizingMaskIntoConstraints = false
         bgView.addSubview(label)
 
-        countLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        countLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         countLabel.alignment = .right
         countLabel.setContentHuggingPriority(.required, for: .horizontal)
         countLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -704,9 +779,11 @@ private final class SidebarNavCellView: NSTableCellView {
         count: Int?,
         isActive: Bool,
         collapsed: Bool,
-        squareDot: Bool = false
+        squareDot: Bool = false,
+        warningBadge: Bool = false
     ) {
         self.isActive = isActive
+        self.isWarningBadge = warningBadge
         toolTip = collapsed ? title : nil
 
         if let icon = icon {
@@ -746,14 +823,14 @@ private final class SidebarNavCellView: NSTableCellView {
             )
             label.textColor = RedesignTheme.accent
             iconView.contentTintColor = RedesignTheme.accent
-            countLabel.textColor = RedesignTheme.accent
+            countLabel.textColor = isWarningBadge ? RedesignTheme.warning : RedesignTheme.accent
         } else {
             bgView.layer?.backgroundColor = isHovered
                 ? RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
                 : NSColor.clear.cgColor
             label.textColor = RedesignTheme.textPrimary
             iconView.contentTintColor = RedesignTheme.textSecondary
-            countLabel.textColor = RedesignTheme.textTertiary
+            countLabel.textColor = isWarningBadge ? RedesignTheme.warning : RedesignTheme.textTertiary
         }
     }
 }

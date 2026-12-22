@@ -72,7 +72,7 @@ final class LoginWindowController: NSWindowController {
         heading.textColor = RedesignTheme.textPrimary
         root.addArrangedSubview(heading)
 
-        let subtitle = NSTextField(wrappingLabelWithString: "Nur-Lesen-Prototyp · Dein API-Token wird ausschließlich im macOS-Schlüsselbund gespeichert.")
+        let subtitle = NSTextField(wrappingLabelWithString: "Verbindung via Paperless-API v10 · Dein API-Token wird ausschließlich im macOS-Schlüsselbund gespeichert.")
         subtitle.font = NSFont.systemFont(ofSize: 12)
         subtitle.textColor = RedesignTheme.textSecondary
         root.addArrangedSubview(subtitle)

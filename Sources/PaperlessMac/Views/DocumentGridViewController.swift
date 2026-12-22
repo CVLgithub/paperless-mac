@@ -44,7 +44,7 @@ final class DocumentGridViewController: NSViewController,
 
         flowLayout.minimumInteritemSpacing = 18
         flowLayout.minimumLineSpacing = 22
-        flowLayout.sectionInset = NSEdgeInsets(top: 10, left: 20, bottom: 24, right: 20)
+        flowLayout.sectionInset = NSEdgeInsets(top: 10, left: 20, bottom: 84, right: 20)
 
         collectionView.collectionViewLayout = flowLayout
         collectionView.isSelectable = true
@@ -79,6 +79,12 @@ final class DocumentGridViewController: NSViewController,
             name: NSView.boundsDidChangeNotification,
             object: scrollView.contentView
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(studiumBadgesDidChange),
+            name: .paperlessStudiumDidChange,
+            object: state
+        )
 
         setupEmptyState(in: root)
 
@@ -92,6 +98,12 @@ final class DocumentGridViewController: NSViewController,
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func studiumBadgesDidChange() {
+        if !view.isHidden {
+            collectionView.reloadData()
+        }
     }
 
     private func setupEmptyState(in root: NSView) {
@@ -187,7 +199,11 @@ final class DocumentGridViewController: NSViewController,
     private func openSelectedDocument() {
         guard let indexPath = collectionView.selectionIndexPaths.first,
               let doc = document(at: indexPath) else { return }
-        onOpenDocument(doc)
+        if state.isSelectionMode {
+            state.toggleDocumentSelection(doc.id)
+        } else {
+            onOpenDocument(doc)
+        }
     }
 
     @objc private func scrollBoundsDidChange(_ notification: Notification) {
@@ -221,7 +237,8 @@ final class DocumentGridViewController: NSViewController,
             document: doc,
             state: state,
             onOpen: { [weak self] in self?.onOpenDocument(doc) },
-            onExport: { [weak self] in self?.onExportDocument(doc) }
+            onExport: { [weak self] in self?.onExportDocument(doc) },
+            onToggleSelect: { [weak self] in self?.state.toggleDocumentSelection(doc.id) }
         )
         return card
     }
@@ -259,8 +276,11 @@ final class DocumentGridViewController: NSViewController,
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
         if let first = indexPaths.first, let doc = document(at: first) {
-            // Prefetch PDF into local DragCache on selection so dragging to a browser upload field
-            // immediately offers a real local file URL.
+            if state.isSelectionMode {
+                collectionView.deselectItems(at: indexPaths)
+                state.toggleDocumentSelection(doc.id)
+                return
+            }
             DragFileManager.shared.prefetchInBackground(document: doc, state: state)
         }
     }
@@ -278,7 +298,7 @@ private final class KeyHandlingCollectionView: NSCollectionView {
     var onEnterOrSpace: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 49 { // Return or Space
+        if event.keyCode == 36 || event.keyCode == 49 {
             onEnterOrSpace?()
             return
         }
@@ -327,6 +347,10 @@ final class DocumentCardItem: NSCollectionViewItem {
     private let sheetView = NSView()
     private let thumbImageView = AspectFillTopImageView()
 
+    private let checkCircle = NSView()
+    private let checkIcon = NSImageView()
+    private let studiumBadge = StudiumBadgeView()
+
     private let typeBadge = NSView()
     private let typeBadgeLabel = NSTextField(labelWithString: "")
     private let pageBadge = NSView()
@@ -341,10 +365,18 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var thumbnailToken: ThumbnailToken?
     private var onOpen: (() -> Void)?
     private var onExport: (() -> Void)?
+    private var onToggleSelect: (() -> Void)?
+    private var isBulkChecked = false
 
     override func loadView() {
         let root = CardRootView()
-        root.onDoubleClick = { [weak self] in self?.onOpen?() }
+        root.onDoubleClick = { [weak self] in
+            if self?.state?.isSelectionMode == true {
+                self?.onToggleSelect?()
+            } else {
+                self?.onOpen?()
+            }
+        }
         root.onContextMenu = { [weak self] in self?.buildContextMenu() }
         root.onAppearanceChanged = { [weak self] in self?.applyColors() }
         self.view = root
@@ -362,6 +394,24 @@ final class DocumentCardItem: NSCollectionViewItem {
 
         thumbImageView.translatesAutoresizingMaskIntoConstraints = false
         sheetView.addSubview(thumbImageView)
+
+        // Bulk selection circle (top-left)
+        checkCircle.wantsLayer = true
+        checkCircle.layer?.cornerRadius = 11
+        checkCircle.layer?.borderWidth = 1.5
+        checkCircle.isHidden = true
+        checkCircle.translatesAutoresizingMaskIntoConstraints = false
+        sheetView.addSubview(checkCircle)
+
+        checkIcon.image = VectorIcons.icon(.check, size: 12, template: true)
+        checkIcon.contentTintColor = .white
+        checkIcon.isHidden = true
+        checkIcon.translatesAutoresizingMaskIntoConstraints = false
+        checkCircle.addSubview(checkIcon)
+
+        // Studium badge (top-right)
+        studiumBadge.translatesAutoresizingMaskIntoConstraints = false
+        sheetView.addSubview(studiumBadge)
 
         // Type badge (bottom-left)
         typeBadge.wantsLayer = true
@@ -422,6 +472,18 @@ final class DocumentCardItem: NSCollectionViewItem {
             thumbImageView.trailingAnchor.constraint(equalTo: sheetView.trailingAnchor),
             thumbImageView.bottomAnchor.constraint(equalTo: sheetView.bottomAnchor),
 
+            checkCircle.topAnchor.constraint(equalTo: sheetView.topAnchor, constant: 8),
+            checkCircle.leadingAnchor.constraint(equalTo: sheetView.leadingAnchor, constant: 8),
+            checkCircle.widthAnchor.constraint(equalToConstant: 22),
+            checkCircle.heightAnchor.constraint(equalToConstant: 22),
+
+            checkIcon.centerXAnchor.constraint(equalTo: checkCircle.centerXAnchor),
+            checkIcon.centerYAnchor.constraint(equalTo: checkCircle.centerYAnchor),
+
+            studiumBadge.topAnchor.constraint(equalTo: sheetView.topAnchor, constant: 8),
+            studiumBadge.trailingAnchor.constraint(equalTo: sheetView.trailingAnchor, constant: -8),
+            studiumBadge.leadingAnchor.constraint(greaterThanOrEqualTo: checkCircle.trailingAnchor, constant: 6),
+
             typeBadge.leadingAnchor.constraint(equalTo: sheetView.leadingAnchor, constant: 8),
             typeBadge.bottomAnchor.constraint(equalTo: sheetView.bottomAnchor, constant: -8),
             typeBadge.heightAnchor.constraint(equalToConstant: 19),
@@ -461,19 +523,27 @@ final class DocumentCardItem: NSCollectionViewItem {
         thumbnailToken = nil
         document = nil
         thumbImageView.image = nil
+        studiumBadge.configure(badge: nil)
     }
 
     func configure(
         document: PaperlessDocument,
         state: AppState,
         onOpen: @escaping () -> Void,
-        onExport: @escaping () -> Void
+        onExport: @escaping () -> Void,
+        onToggleSelect: @escaping () -> Void
     ) {
         thumbnailToken?.cancel()
         self.document = document
         self.state = state
         self.onOpen = onOpen
         self.onExport = onExport
+        self.onToggleSelect = onToggleSelect
+        self.isBulkChecked = state.selectedDocumentIDs.contains(document.id)
+
+        checkCircle.isHidden = !state.isSelectionMode
+        checkIcon.isHidden = !isBulkChecked
+        studiumBadge.configure(badge: state.studiumBadge(for: document.id))
 
         titleLabel.stringValue = document.displayTitle
         dateLabel.stringValue = DateFormatting.formatMediumGermanDate(document.effectiveCreatedDateString)
@@ -542,12 +612,20 @@ final class DocumentCardItem: NSCollectionViewItem {
             ? NSColor.white.cgColor
             : RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: appearance)
 
-        if isSelected {
-            sheetView.layer?.borderWidth = 2
+        if isSelected || isBulkChecked {
+            sheetView.layer?.borderWidth = 2.5
             sheetView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
         } else {
             sheetView.layer?.borderWidth = 1
             sheetView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
+        }
+
+        if isBulkChecked {
+            checkCircle.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
+            checkCircle.layer?.borderColor = NSColor.white.cgColor
+        } else {
+            checkCircle.layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.45).cgColor
+            checkCircle.layer?.borderColor = NSColor.white.withAlphaComponent(0.9).cgColor
         }
 
         sheetShadowWrapper.shadow = NSShadow()
@@ -569,6 +647,14 @@ final class DocumentCardItem: NSCollectionViewItem {
         openItem.target = self
         menu.addItem(openItem)
 
+        let selectItem = NSMenuItem(
+            title: isBulkChecked ? "Auswahl aufheben" : "Für Massenaktion auswählen",
+            action: #selector(ctxToggleSelect),
+            keyEquivalent: ""
+        )
+        selectItem.target = self
+        menu.addItem(selectItem)
+
         let exportItem = NSMenuItem(title: "Datei exportieren…", action: #selector(ctxExport), keyEquivalent: "")
         exportItem.target = self
         menu.addItem(exportItem)
@@ -582,11 +668,29 @@ final class DocumentCardItem: NSCollectionViewItem {
         finderItem.target = self
         menu.addItem(finderItem)
 
+        menu.addItem(.separator())
+
+        let trashItem = NSMenuItem(title: "In Papierkorb verschieben", action: #selector(ctxMoveToTrash), keyEquivalent: "")
+        trashItem.target = self
+        menu.addItem(trashItem)
+
         return menu
     }
 
     @objc private func ctxOpen() { onOpen?() }
+    @objc private func ctxToggleSelect() { onToggleSelect?() }
     @objc private func ctxExport() { onExport?() }
+
+    @objc private func ctxMoveToTrash() {
+        guard let doc = document, let state = state else { return }
+        state.deleteDocument(id: doc.id) { result in
+            if case .success = result {
+                state.showToast("„\(doc.displayTitle)“ in den Papierkorb verschoben.")
+            } else if case .failure(let err) = result {
+                state.showToast(err.userMessage, isError: true)
+            }
+        }
+    }
 
     @objc private func ctxRevealOrPrefetch() {
         guard let doc = document, let state = state else { return }
@@ -640,7 +744,6 @@ final class AspectFillTopImageView: NSView {
         let drawW = image.size.width * scale
         let drawH = image.size.height * scale
         let drawX = (target.width - drawW) * 0.5
-        // Non-flipped coordinates: top of view is target.height
         let drawY = target.height - drawH
         image.draw(
             in: NSRect(x: drawX, y: drawY, width: drawW, height: drawH),

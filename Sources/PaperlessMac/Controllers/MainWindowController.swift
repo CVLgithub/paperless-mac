@@ -10,31 +10,55 @@ final class MainWindowController: NSWindowController {
 
     private let workspaceContainer = NSView()
     private let topBar: TopBarView
+
+    // Content Views
+    private let dashboardVC: DashboardViewController
     private let listWorkspace = NSView()
     private let filterBar: FilterBarView
     private let gridVC: DocumentGridViewController
     private let listVC: DocumentListViewController
+    private let bulkActionBar: BulkActionBarView
     private let detailVC: DocumentDetailViewController
+    private let tasksVC: TasksViewController
+    private let trashVC: TrashViewController
+    private let managementVC: ManagementViewController
 
+    // Studium Views
+    private let studiumCalendarVC: StudiumCalendarViewController
+    private let studiumEventsVC: StudiumEventsViewController
+    private let studiumProblemsVC: StudiumProblemsViewController
+    private let studiumSettingsVC: StudiumSettingsViewController
+
+    // Overlays & Banners
+    private let fileDropOverlay = FileDropOverlayView()
+    private let toastBanner = ToastBannerView()
+
+    // Active Modal Sheet Controllers
     private var activeLoginController: LoginWindowController?
+    private var activeUploadController: UploadDialogController?
+    private var activeSaveViewController: SaveViewDialogController?
 
     init(state: AppState) {
         self.state = state
 
         let window = EscHandlingWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
+            contentRect: NSRect(x: 0, y: 0, width: 1320, height: 840),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Paperless"
-        window.minSize = NSSize(width: 900, height: 600)
+        window.minSize = NSSize(width: 960, height: 620)
         window.center()
 
         var openLoginClosure: (() -> Void)?
         var logoutClosure: (() -> Void)?
         var exportCurrentClosure: (() -> Void)?
         var exportSpecificClosure: ((PaperlessDocument) -> Void)?
+        var uploadRequestClosure: (([URL]) -> Void)?
+        var printCurrentClosure: (() -> Void)?
+        var saveViewClosure: (() -> Void)?
+        var hostWindowClosure: (() -> NSWindow?)?
 
         self.sidebarVC = SidebarViewController(
             state: state,
@@ -45,10 +69,21 @@ final class MainWindowController: NSWindowController {
         self.topBar = TopBarView(
             state: state,
             onConnectRequest: { openLoginClosure?() },
-            onExportDocument: { exportCurrentClosure?() }
+            onExportDocument: { exportCurrentClosure?() },
+            onUploadRequest: { uploadRequestClosure?([]) },
+            onPrintDocument: { printCurrentClosure?() }
         )
 
-        self.filterBar = FilterBarView(state: state)
+        self.dashboardVC = DashboardViewController(
+            state: state,
+            onOpenDocument: { doc in state.openDocumentDetail(doc) },
+            onNavigate: { dest in state.selectDestination(dest) }
+        )
+
+        self.filterBar = FilterBarView(
+            state: state,
+            onRequestSaveView: { saveViewClosure?() }
+        )
 
         self.gridVC = DocumentGridViewController(
             state: state,
@@ -62,10 +97,54 @@ final class MainWindowController: NSWindowController {
             onExportDocument: { doc in exportSpecificClosure?(doc) }
         )
 
+        self.bulkActionBar = BulkActionBarView(
+            state: state,
+            hostWindowProvider: { hostWindowClosure?() }
+        )
+
         self.detailVC = DocumentDetailViewController(
             state: state,
-            onExportDocument: { exportCurrentClosure?() }
+            onExportDocument: { exportCurrentClosure?() },
+            studiumSectionBuilder: { doc in
+                StudiumDocumentEventView(
+                    state: state,
+                    document: doc,
+                    hostWindowProvider: { hostWindowClosure?() }
+                )
+            }
         )
+
+        self.tasksVC = TasksViewController(
+            state: state,
+            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) }
+        )
+
+        self.trashVC = TrashViewController(state: state)
+
+        self.managementVC = ManagementViewController(
+            state: state,
+            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) }
+        )
+
+        self.studiumCalendarVC = StudiumCalendarViewController(
+            state: state,
+            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) },
+            onOpenSettings: { state.selectDestination(.studiumSettings) }
+        )
+
+        self.studiumEventsVC = StudiumEventsViewController(
+            state: state,
+            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) },
+            onOpenSettings: { state.selectDestination(.studiumSettings) }
+        )
+
+        self.studiumProblemsVC = StudiumProblemsViewController(
+            state: state,
+            onOpenDocumentID: { docID in state.openDocumentDetail(byID: docID) },
+            onOpenSettings: { state.selectDestination(.studiumSettings) }
+        )
+
+        self.studiumSettingsVC = StudiumSettingsViewController(state: state)
 
         super.init(window: window)
 
@@ -74,9 +153,14 @@ final class MainWindowController: NSWindowController {
                 self?.state.closeDocumentDetail()
                 return true
             }
+            if self?.state.isSelectionMode == true {
+                self?.state.setSelectionMode(false)
+                return true
+            }
             return false
         }
 
+        hostWindowClosure = { [weak self] in self?.window }
         openLoginClosure = { [weak self] in self?.presentLoginSheet(showsCancel: true) }
         logoutClosure = { [weak self] in self?.handleLogout() }
         exportCurrentClosure = { [weak self] in
@@ -87,8 +171,18 @@ final class MainWindowController: NSWindowController {
         exportSpecificClosure = { [weak self] doc in
             self?.exportDocument(doc)
         }
+        uploadRequestClosure = { [weak self] urls in
+            self?.presentUploadDialog(initialURLs: urls)
+        }
+        printCurrentClosure = { [weak self] in
+            self?.printCurrentDocument()
+        }
+        saveViewClosure = { [weak self] in
+            self?.presentSaveViewDialog()
+        }
 
         setupLayout()
+        setupGlobalDragIn()
         observeState()
         refreshAllUI()
     }
@@ -103,7 +197,6 @@ final class MainWindowController: NSWindowController {
         guard let window = window else { return }
         window.contentView = rootView
 
-        // Floating rounded sidebar with 12pt outer margin
         let sidebarView = sidebarVC.view
         sidebarView.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(sidebarView)
@@ -115,6 +208,7 @@ final class MainWindowController: NSWindowController {
         topBar.translatesAutoresizingMaskIntoConstraints = false
         workspaceContainer.addSubview(topBar)
 
+        // Document List Workspace (FilterBar + Grid/List + Floating BulkBar)
         listWorkspace.translatesAutoresizingMaskIntoConstraints = false
         workspaceContainer.addSubview(listWorkspace)
 
@@ -129,9 +223,45 @@ final class MainWindowController: NSWindowController {
         listView.translatesAutoresizingMaskIntoConstraints = false
         listWorkspace.addSubview(listView)
 
-        let detailView = detailVC.view
-        detailView.translatesAutoresizingMaskIntoConstraints = false
-        workspaceContainer.addSubview(detailView)
+        bulkActionBar.isHidden = true
+        bulkActionBar.translatesAutoresizingMaskIntoConstraints = false
+        listWorkspace.addSubview(bulkActionBar)
+
+        // Attach all secondary & full-page workspaces pinned below topBar
+        let pageViews: [NSView] = [
+            dashboardVC.view,
+            detailVC.view,
+            tasksVC.view,
+            trashVC.view,
+            managementVC.view,
+            studiumCalendarVC.view,
+            studiumEventsVC.view,
+            studiumProblemsVC.view,
+            studiumSettingsVC.view
+        ]
+        for pv in pageViews {
+            pv.isHidden = true
+            pv.translatesAutoresizingMaskIntoConstraints = false
+            workspaceContainer.addSubview(pv)
+            NSLayoutConstraint.activate([
+                pv.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+                pv.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor),
+                pv.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
+                pv.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor)
+            ])
+        }
+
+        // Global Drag-In Overlay (covers entire window above everything)
+        fileDropOverlay.isHidden = true
+        fileDropOverlay.updateGlass(state.isGlassEnabled)
+        fileDropOverlay.translatesAutoresizingMaskIntoConstraints = false
+        rootView.addSubview(fileDropOverlay)
+
+        // Toast Banner (top-center of workspace)
+        toastBanner.isHidden = true
+        toastBanner.onDismiss = { [weak self] in self?.state.dismissToast() }
+        toastBanner.translatesAutoresizingMaskIntoConstraints = false
+        workspaceContainer.addSubview(toastBanner)
 
         let sWidth = sidebarView.widthAnchor.constraint(equalToConstant: RedesignTheme.sidebarWidth)
         sidebarWidthConstraint = sWidth
@@ -171,11 +301,32 @@ final class MainWindowController: NSWindowController {
             listView.trailingAnchor.constraint(equalTo: listWorkspace.trailingAnchor),
             listView.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor),
 
-            detailView.topAnchor.constraint(equalTo: topBar.bottomAnchor),
-            detailView.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor),
-            detailView.trailingAnchor.constraint(equalTo: workspaceContainer.trailingAnchor),
-            detailView.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor)
+            bulkActionBar.centerXAnchor.constraint(equalTo: listWorkspace.centerXAnchor),
+            bulkActionBar.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor, constant: -16),
+
+            fileDropOverlay.topAnchor.constraint(equalTo: rootView.topAnchor),
+            fileDropOverlay.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+            fileDropOverlay.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+            fileDropOverlay.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
+
+            toastBanner.centerXAnchor.constraint(equalTo: workspaceContainer.centerXAnchor),
+            toastBanner.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 10)
         ])
+    }
+
+    private func setupGlobalDragIn() {
+        rootView.registerForDraggedTypes([.fileURL])
+        rootView.onDragEnteredFiles = { [weak self] urls in
+            self?.fileDropOverlay.showDropHighlight(fileCount: urls.count)
+        }
+        rootView.onDragExitedFiles = { [weak self] in
+            self?.fileDropOverlay.hideDropHighlight()
+        }
+        rootView.onDroppedFiles = { [weak self] urls in
+            self?.fileDropOverlay.hideDropHighlight()
+            guard !urls.isEmpty else { return }
+            self?.presentUploadDialog(initialURLs: urls)
+        }
     }
 
     private func observeState() {
@@ -197,10 +348,24 @@ final class MainWindowController: NSWindowController {
             name: .paperlessUnauthorized,
             object: state
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(toastDidChange),
+            name: .paperlessToastDidChange,
+            object: state
+        )
     }
 
     @objc private func stateDidChange() {
         refreshAllUI()
+    }
+
+    @objc private func toastDidChange() {
+        if let msg = state.toastMessage, !msg.isEmpty {
+            toastBanner.show(message: msg, isError: state.toastIsError)
+        } else {
+            toastBanner.isHidden = true
+        }
     }
 
     @objc private func glassSettingDidChange() {
@@ -208,6 +373,8 @@ final class MainWindowController: NSWindowController {
         sidebarVC.updateGlass(enabled)
         topBar.updateGlass(enabled)
         detailVC.updateGlass(enabled)
+        bulkActionBar.updateGlass(enabled)
+        fileDropOverlay.updateGlass(enabled)
     }
 
     @objc private func sessionUnauthorized() {
@@ -235,24 +402,69 @@ final class MainWindowController: NSWindowController {
             : RedesignTheme.sidebarWidth
 
         let inDetail = (state.openDocument != nil)
-        listWorkspace.isHidden = inDetail
-        detailVC.view.isHidden = !inDetail
 
-        if !inDetail {
-            let showGrid = (state.displayMode == .grid)
-            gridVC.view.isHidden = !showGrid
-            listVC.view.isHidden = showGrid
-        }
+        // Hide all workspaces first
+        dashboardVC.view.isHidden = true
+        listWorkspace.isHidden = true
+        detailVC.view.isHidden = true
+        tasksVC.view.isHidden = true
+        trashVC.view.isHidden = true
+        managementVC.view.isHidden = true
+        studiumCalendarVC.view.isHidden = true
+        studiumEventsVC.view.isHidden = true
+        studiumProblemsVC.view.isHidden = true
+        studiumSettingsVC.view.isHidden = true
 
         sidebarVC.refresh()
         topBar.refresh()
-        filterBar.refresh()
+
         if inDetail {
+            detailVC.view.isHidden = false
             detailVC.refresh()
-        } else if state.displayMode == .grid {
-            gridVC.refresh()
         } else {
-            listVC.refresh()
+            switch state.destination {
+            case .dashboard:
+                dashboardVC.view.isHidden = false
+                dashboardVC.refresh()
+            case .allDocuments, .inbox, .savedView, .tag, .correspondent, .documentType:
+                listWorkspace.isHidden = false
+                let showGrid = (state.displayMode == .grid)
+                gridVC.view.isHidden = !showGrid
+                listVC.view.isHidden = showGrid
+                filterBar.refresh()
+                if showGrid {
+                    gridVC.refresh()
+                } else {
+                    listVC.refresh()
+                }
+                let showBulk = state.isSelectionMode && !state.selectedDocumentIDs.isEmpty
+                bulkActionBar.isHidden = !showBulk
+                if showBulk {
+                    bulkActionBar.updateGlass(state.isGlassEnabled)
+                    bulkActionBar.refresh()
+                }
+            case .tasks:
+                tasksVC.view.isHidden = false
+                tasksVC.refresh()
+            case .trash:
+                trashVC.view.isHidden = false
+                trashVC.refresh()
+            case .manage:
+                managementVC.view.isHidden = false
+                managementVC.refresh()
+            case .studiumCalendar:
+                studiumCalendarVC.view.isHidden = false
+                studiumCalendarVC.refresh()
+            case .studiumEvents:
+                studiumEventsVC.view.isHidden = false
+                studiumEventsVC.refresh()
+            case .studiumProblems:
+                studiumProblemsVC.view.isHidden = false
+                studiumProblemsVC.refresh()
+            case .studiumSettings:
+                studiumSettingsVC.view.isHidden = false
+                studiumSettingsVC.refresh()
+            }
         }
 
         if let doc = state.openDocument {
@@ -267,6 +479,43 @@ final class MainWindowController: NSWindowController {
             state.closeDocumentDetail()
         }
         topBar.focusSearch()
+    }
+
+    func printCurrentDocument() {
+        if state.openDocument != nil {
+            detailVC.printCurrentDocument()
+        }
+    }
+
+    func presentUploadDialog(initialURLs: [URL] = []) {
+        guard let parent = window else { return }
+        let uploadWC = UploadDialogController(state: state, initialURLs: initialURLs) { [weak self] in
+            self?.activeUploadController = nil
+        }
+        activeUploadController = uploadWC
+        if let sheet = uploadWC.window {
+            parent.beginSheet(sheet) { [weak self] _ in
+                self?.activeUploadController = nil
+            }
+        }
+    }
+
+    func presentSaveViewDialog() {
+        guard let parent = window else { return }
+        let rules = state.currentFilterRules()
+        let saveWC = SaveViewDialogController(
+            state: state,
+            editingView: nil,
+            initialFilterRules: rules
+        ) { [weak self] _ in
+            self?.activeSaveViewController = nil
+        }
+        activeSaveViewController = saveWC
+        if let sheet = saveWC.window {
+            parent.beginSheet(sheet) { [weak self] _ in
+                self?.activeSaveViewController = nil
+            }
+        }
     }
 
     func presentLoginSheet(showsCancel: Bool) {
@@ -312,6 +561,7 @@ final class MainWindowController: NSWindowController {
                             try fm.removeItem(at: destURL)
                         }
                         try fm.copyItem(at: localURL, to: destURL)
+                        self.state.showToast("Dokument exportiert.")
                     } catch {
                         self.presentErrorAlert(title: "Export fehlgeschlagen", message: error.localizedDescription)
                     }
@@ -331,7 +581,7 @@ final class MainWindowController: NSWindowController {
         alert.beginSheetModal(for: win, completionHandler: nil)
     }
 
-    // MARK: - Headless Demo Screenshot Capture for CI
+    // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
         guard let window = window else {
@@ -340,7 +590,7 @@ final class MainWindowController: NSWindowController {
         }
 
         try? FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
-        window.setContentSize(NSSize(width: 1280, height: 820))
+        window.setContentSize(NSSize(width: 1320, height: 840))
         window.orderFrontRegardless()
         state.activateDemoMode()
 
@@ -355,48 +605,72 @@ final class MainWindowController: NSWindowController {
             }
         }
 
-        // Wait briefly for async demo PDF thumbnails to finish decoding off the main thread
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            // 1. Light Grid with Glass
+            // 1. Dashboard (Light)
             window.appearance = NSAppearance(named: .aqua)
             self.state.isGlassEnabled = true
-            self.state.displayMode = .grid
-            self.state.closeDocumentDetail()
+            self.state.selectDestination(.dashboard)
             self.refreshAllUI()
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                snap("01-grid-light.png")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                snap("01-dashboard-light.png")
 
-                // 2. Dark Grid with Glass
-                window.appearance = NSAppearance(named: .darkAqua)
+                // 2. Document Grid with Glass & Studium Badges (Light)
+                self.state.selectDestination(.allDocuments)
+                self.state.displayMode = .grid
                 self.refreshAllUI()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    snap("02-grid-dark.png")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    snap("02-grid-light.png")
 
-                    // 3. Light List View
-                    window.appearance = NSAppearance(named: .aqua)
-                    self.state.displayMode = .list
+                    // 3. Document Grid (Dark)
+                    window.appearance = NSAppearance(named: .darkAqua)
                     self.refreshAllUI()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        snap("03-list-light.png")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                        snap("03-grid-dark.png")
 
-                        // 4. Light Grid without Glass (for visual comparison)
-                        self.state.isGlassEnabled = false
-                        self.state.displayMode = .grid
+                        // 4. List View with Bulk Selection Bar (Light)
+                        window.appearance = NSAppearance(named: .aqua)
+                        self.state.displayMode = .list
+                        self.state.setSelectionMode(true)
+                        for doc in self.state.documents.prefix(3) {
+                            self.state.toggleDocumentSelection(doc.id)
+                        }
                         self.refreshAllUI()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            snap("04-grid-no-glass-light.png")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                            snap("04-list-bulk-light.png")
 
-                            // 5. PDF Detail View + Inspector (Light, Glass on)
-                            self.state.isGlassEnabled = true
+                            // 5. PDF Detail View + Editable Inspector + Studium Card
+                            self.state.setSelectionMode(false)
                             if let firstDoc = self.state.documents.first {
                                 self.state.isInspectorOpen = true
                                 self.state.openDocumentDetail(firstDoc)
                             }
                             self.refreshAllUI()
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                                snap("05-detail-pdf-light.png")
-                                completion(true)
+                                snap("05-detail-editor-light.png")
+
+                                // 6. Studium Calendar
+                                self.state.closeDocumentDetail()
+                                self.state.selectDestination(.studiumCalendar)
+                                self.refreshAllUI()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                                    snap("06-studium-calendar-light.png")
+
+                                    // 7. Studium Problems
+                                    self.state.selectDestination(.studiumProblems)
+                                    self.refreshAllUI()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                                        snap("07-studium-problems-light.png")
+
+                                        // 8. Management View (Tags)
+                                        self.state.selectDestination(.manage(.tags))
+                                        self.refreshAllUI()
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                                            snap("08-management-light.png")
+                                            completion(true)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -407,6 +681,10 @@ final class MainWindowController: NSWindowController {
 }
 
 private final class CanvasRootView: NSView {
+    var onDragEnteredFiles: (([URL]) -> Void)?
+    var onDragExitedFiles: (() -> Void)?
+    var onDroppedFiles: (([URL]) -> Void)?
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -422,6 +700,105 @@ private final class CanvasRootView: NSView {
 
     private func applyColor() {
         layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgCanvas, for: effectiveAppearance)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = FileDropOverlayView.extractDroppableFileURLs(from: sender)
+        guard !urls.isEmpty else { return [] }
+        onDragEnteredFiles?(urls)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let urls = FileDropOverlayView.extractDroppableFileURLs(from: sender)
+        return urls.isEmpty ? [] : .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        onDragExitedFiles?()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        onDragExitedFiles?()
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = FileDropOverlayView.extractDroppableFileURLs(from: sender)
+        guard !urls.isEmpty else {
+            onDragExitedFiles?()
+            return false
+        }
+        onDroppedFiles?(urls)
+        return true
+    }
+}
+
+private final class ToastBannerView: NSView {
+    var onDismiss: (() -> Void)?
+    private let label = NSTextField(labelWithString: "")
+    private let closeBtn = NSButton()
+    private var isError = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 16
+        layer?.borderWidth = 1
+
+        label.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        closeBtn.isBordered = false
+        closeBtn.image = VectorIcons.icon(.close, size: 11, template: true)
+        closeBtn.target = self
+        closeBtn.action = #selector(dismissClicked)
+        closeBtn.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(closeBtn)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 34),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            closeBtn.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8),
+            closeBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            closeBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
+            closeBtn.widthAnchor.constraint(equalToConstant: 18),
+            closeBtn.heightAnchor.constraint(equalToConstant: 18)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(message: String, isError: Bool) {
+        self.isError = isError
+        label.stringValue = message
+        isHidden = false
+        applyColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        let appearance = effectiveAppearance
+        if isError {
+            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: appearance)
+            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
+            label.textColor = RedesignTheme.danger
+            closeBtn.contentTintColor = RedesignTheme.danger
+        } else {
+            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgGlassStrongSolid, for: appearance)
+            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: appearance)
+            label.textColor = RedesignTheme.textPrimary
+            closeBtn.contentTintColor = RedesignTheme.textSecondary
+        }
+    }
+
+    @objc private func dismissClicked() {
+        onDismiss?()
     }
 }
 
