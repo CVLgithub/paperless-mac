@@ -737,6 +737,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                             self.state.selectDestination(.settings)
                                             self.refreshAllUI()
                                             snap("08b-settings-light.png")
+                                            self.settingsVC.scrollToEnd()
+                                            snap("08b2-settings-end-light.png")
+                                            assert(window.contentView?.bounds.width == 1320, "A page must not resize the window")
                                             self.state.isSidebarCollapsed = true
                                             self.state.selectDestination(.inbox)
                                             snap("08c-sidebar-collapsed-light.png")

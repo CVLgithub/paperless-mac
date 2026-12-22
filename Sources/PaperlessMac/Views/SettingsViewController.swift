@@ -78,6 +78,7 @@ final class SettingsViewController: NSViewController {
     private let onConnectRequest: () -> Void
     private let onLogoutRequest: () -> Void
 
+    private let scrollView = OverlayScrollView()
     private let sectionsStack = NSStackView()
 
     private let appearanceControl = NSSegmentedControl(
@@ -211,6 +212,10 @@ final class SettingsViewController: NSViewController {
         }
     }
 
+    func scrollToEnd() {
+        sectionsStack.scrollToVisible(NSRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
     // MARK: - Layout
 
     private func setupPage() {
@@ -220,7 +225,6 @@ final class SettingsViewController: NSViewController {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(titleLabel)
 
-        let scrollView = OverlayScrollView()
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -239,7 +243,8 @@ final class SettingsViewController: NSViewController {
         container.addSubview(sectionsStack)
 
         let fullWidth = sectionsStack.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -40)
-        fullWidth.priority = .defaultHigh
+        // Below `windowSizeStayPut` (500), otherwise the 720 pt limit would shrink the window.
+        fullWidth.priority = NSLayoutConstraint.Priority(rawValue: 490)
 
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
