@@ -173,7 +173,7 @@ final class StudiumBadgeView: NSView {
             fg = RedesignTheme.danger
         }
 
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)
+        layer?.backgroundColor = RedesignTheme.resolveOpaque(bg, over: RedesignTheme.bgSurface, for: appearance)
         layer?.borderColor = RedesignTheme.resolveCGColor(border, for: appearance)
         textLabel.textColor = fg
         iconView.contentTintColor = fg

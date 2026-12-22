@@ -66,6 +66,7 @@ final class FilterBarView: NSView {
         titleLabel.font = RedesignTheme.fontPageTitle
         titleLabel.textColor = RedesignTheme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(titleLabel)
 
@@ -180,6 +181,7 @@ final class FilterBarView: NSView {
 
         errorLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
         errorLabel.textColor = RedesignTheme.danger
+        errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
         errorBanner.addSubview(errorLabel)
         NSLayoutConstraint.activate([
@@ -392,6 +394,7 @@ private final class SortSegmentButton: NSButton {
         layer?.cornerRadius = 13
         title = field.title
         imagePosition = .imageTrailing
+        imageHugsTitle = true
         font = NSFont.systemFont(ofSize: 12, weight: .medium)
         update(isActive: false, descending: true)
     }

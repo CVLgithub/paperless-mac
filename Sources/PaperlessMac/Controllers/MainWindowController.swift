@@ -1,7 +1,7 @@
 import AppKit
 import PaperlessCore
 
-final class MainWindowController: NSWindowController {
+final class MainWindowController: NSWindowController, NSWindowDelegate {
     let state: AppState
 
     private let rootView = CanvasRootView()
@@ -37,6 +37,10 @@ final class MainWindowController: NSWindowController {
     private var activeLoginController: LoginWindowController?
     private var activeUploadController: UploadDialogController?
     private var activeSaveViewController: SaveViewDialogController?
+
+    private var isShowingUnauthorizedAlert = false
+    /// Studium page + data version currently on screen; avoids refetching on unrelated state changes.
+    private var shownStudiumKey: String?
 
     init(state: AppState) {
         self.state = state
@@ -147,6 +151,7 @@ final class MainWindowController: NSWindowController {
         self.studiumSettingsVC = StudiumSettingsViewController(state: state)
 
         super.init(window: window)
+        window.delegate = self
 
         window.onEscapeKey = { [weak self] in
             if self?.state.openDocument != nil {
@@ -302,6 +307,7 @@ final class MainWindowController: NSWindowController {
             listView.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor),
 
             bulkActionBar.centerXAnchor.constraint(equalTo: listWorkspace.centerXAnchor),
+            bulkActionBar.leadingAnchor.constraint(greaterThanOrEqualTo: listWorkspace.leadingAnchor, constant: 12),
             bulkActionBar.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor, constant: -16),
 
             fileDropOverlay.topAnchor.constraint(equalTo: rootView.topAnchor),
@@ -310,6 +316,7 @@ final class MainWindowController: NSWindowController {
             fileDropOverlay.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
 
             toastBanner.centerXAnchor.constraint(equalTo: workspaceContainer.centerXAnchor),
+            toastBanner.leadingAnchor.constraint(greaterThanOrEqualTo: workspaceContainer.leadingAnchor, constant: 16),
             toastBanner.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 10)
         ])
     }
@@ -377,7 +384,29 @@ final class MainWindowController: NSWindowController {
         fileDropOverlay.updateGlass(enabled)
     }
 
+    func windowDidResize(_ notification: Notification) {
+        updateCompactModes()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        return confirmDiscardingChanges()
+    }
+
+    func confirmDiscardingChanges() -> Bool {
+        return state.openDocument == nil || detailVC.confirmDiscardingChanges()
+    }
+
+    private func updateCompactModes() {
+        let sidebar = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
+        let width = (window?.contentView?.bounds.width ?? 0) - sidebar - 2 * RedesignTheme.shellGap
+        guard width > 0 else { return }
+        topBar.updateCompactMode(availableWidth: width)
+        bulkActionBar.updateCompactMode(availableWidth: width)
+    }
+
     @objc private func sessionUnauthorized() {
+        // Several parallel requests usually fail at once; ask only a single time.
+        guard !isShowingUnauthorizedAlert, state.session != nil else { return }
         let alert = NSAlert()
         alert.messageText = "Anmeldung abgelaufen"
         alert.informativeText = "Das gespeicherte Token wurde vom Server abgelehnt. Bitte melde dich erneut an."
@@ -385,8 +414,10 @@ final class MainWindowController: NSWindowController {
         alert.addButton(withTitle: "Neu anmelden")
         alert.addButton(withTitle: "Demo-Ansicht")
         guard let win = window else { return }
+        isShowingUnauthorizedAlert = true
         alert.beginSheetModal(for: win) { [weak self] response in
             guard let self = self else { return }
+            self.isShowingUnauthorizedAlert = false
             self.state.logout()
             if response == .alertFirstButtonReturn {
                 self.presentLoginSheet(showsCancel: false)
@@ -401,7 +432,14 @@ final class MainWindowController: NSWindowController {
             ? RedesignTheme.sidebarCollapsedWidth
             : RedesignTheme.sidebarWidth
 
+        updateCompactModes()
+
         let inDetail = (state.openDocument != nil)
+        if !inDetail { detailVC.resetIfClosed() }
+
+        let studiumKey = inDetail ? nil : "\(state.destination)|\(state.studiumDataVersion)"
+        let studiumNeedsLoad = (studiumKey != shownStudiumKey)
+        shownStudiumKey = studiumKey
 
         // Hide all workspaces first
         dashboardVC.view.isHidden = true
@@ -454,16 +492,16 @@ final class MainWindowController: NSWindowController {
                 managementVC.refresh()
             case .studiumCalendar:
                 studiumCalendarVC.view.isHidden = false
-                studiumCalendarVC.refresh()
+                if studiumNeedsLoad { studiumCalendarVC.refresh() }
             case .studiumEvents:
                 studiumEventsVC.view.isHidden = false
-                studiumEventsVC.refresh()
+                if studiumNeedsLoad { studiumEventsVC.refresh() }
             case .studiumProblems:
                 studiumProblemsVC.view.isHidden = false
-                studiumProblemsVC.refresh()
+                if studiumNeedsLoad { studiumProblemsVC.refresh() }
             case .studiumSettings:
                 studiumSettingsVC.view.isHidden = false
-                studiumSettingsVC.refresh()
+                if studiumNeedsLoad { studiumSettingsVC.refresh() }
             }
         }
 
@@ -590,6 +628,7 @@ final class MainWindowController: NSWindowController {
         }
 
         try? FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        (window as? EscHandlingWindow)?.ignoresScreenBounds = true
         window.setContentSize(NSSize(width: 1320, height: 840))
         window.orderFrontRegardless()
         state.activateDemoMode()
@@ -603,6 +642,21 @@ final class MainWindowController: NSWindowController {
                 let target = outputDirectory.appendingPathComponent(filename)
                 try? png.write(to: target, options: .atomic)
             }
+        }
+
+        /// PDFKit draws pages in its own tiled layers, which `cacheDisplay` cannot see. Let the window
+        /// server deliver the composited window instead (best effort).
+        func snapComposited(_ filename: String) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = [
+                "-x", "-o", "-l", String(window.windowNumber),
+                outputDirectory.appendingPathComponent(filename).path
+            ]
+            guard (try? process.run()) != nil else { return }
+            let deadline = Date().addingTimeInterval(10)
+            while process.isRunning && Date() < deadline { usleep(50_000) }
+            if process.isRunning { process.terminate() }
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
@@ -648,6 +702,7 @@ final class MainWindowController: NSWindowController {
                             self.refreshAllUI()
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
                                 snap("05-detail-editor-light.png")
+                                snapComposited("05b-detail-composited.png")
 
                                 // 6. Studium Calendar
                                 self.state.closeDocumentDetail()
@@ -667,7 +722,24 @@ final class MainWindowController: NSWindowController {
                                         self.refreshAllUI()
                                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                                             snap("08-management-light.png")
-                                            completion(true)
+
+                                            // 9. + 10. Smallest window: nothing may overlap or be cut off
+                                            window.setContentSize(NSSize(width: 960, height: 620))
+                                            self.state.selectDestination(.allDocuments)
+                                            for doc in self.state.documents.prefix(2) {
+                                                self.state.toggleDocumentSelection(doc.id)
+                                            }
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                                                snap("09-list-bulk-minimum-size.png")
+                                                self.state.setSelectionMode(false)
+                                                if let doc = self.state.documents.first {
+                                                    self.state.openDocumentDetail(doc)
+                                                }
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                                                    snap("10-detail-minimum-size.png")
+                                                    completion(true)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -746,6 +818,8 @@ private final class ToastBannerView: NSView {
         layer?.borderWidth = 1
 
         label.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
@@ -785,7 +859,7 @@ private final class ToastBannerView: NSView {
     private func applyColors() {
         let appearance = effectiveAppearance
         if isError {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: appearance)
+            layer?.backgroundColor = RedesignTheme.resolveOpaque(RedesignTheme.dangerSoft, over: RedesignTheme.bgSurface, for: appearance)
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
             label.textColor = RedesignTheme.danger
             closeBtn.contentTintColor = RedesignTheme.danger
@@ -804,6 +878,12 @@ private final class ToastBannerView: NSView {
 
 private final class EscHandlingWindow: NSWindow {
     var onEscapeKey: (() -> Bool)?
+    /// CI runners have small displays; screenshots still need the real window size.
+    var ignoresScreenBounds = false
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        return ignoresScreenBounds ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, onEscapeKey?() == true {

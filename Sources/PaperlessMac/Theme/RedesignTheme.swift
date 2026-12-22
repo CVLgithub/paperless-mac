@@ -128,6 +128,21 @@ enum RedesignTheme {
         }
     }
 
+    /// Flattens a translucent tint onto an opaque base so text stays readable above other content.
+    static func resolveOpaque(_ tint: NSColor, over base: NSColor, for appearance: NSAppearance) -> CGColor {
+        guard let t = NSColor(cgColor: resolveCGColor(tint, for: appearance))?.usingColorSpace(.sRGB),
+              let b = NSColor(cgColor: resolveCGColor(base, for: appearance))?.usingColorSpace(.sRGB) else {
+            return resolveCGColor(base, for: appearance)
+        }
+        let a = t.alphaComponent
+        return NSColor(
+            srgbRed: t.redComponent * a + b.redComponent * (1 - a),
+            green: t.greenComponent * a + b.greenComponent * (1 - a),
+            blue: t.blueComponent * a + b.blueComponent * (1 - a),
+            alpha: 1
+        ).cgColor
+    }
+
     static func isDark(_ appearance: NSAppearance) -> Bool {
         return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }

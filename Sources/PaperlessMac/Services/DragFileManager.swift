@@ -28,6 +28,27 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
 
     weak var appState: AppState?
 
+    private var cacheNamespace = "demo"
+
+    /// Separates cached files of different servers (and the demo), whose document ids overlap.
+    func setCacheNamespace(_ namespace: String) {
+        inFlightLock.lock()
+        cacheNamespace = namespace
+        inFlightLock.unlock()
+    }
+
+    /// Stable short key: a changed document (new version, OCR, rotation) never hits an old file.
+    private func contentKey(for document: PaperlessDocument) -> String {
+        inFlightLock.lock()
+        let namespace = cacheNamespace
+        inFlightLock.unlock()
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in "\(namespace)|\(document.checksum ?? "")|\(document.modified ?? "")".utf8 {
+            hash = (hash ^ UInt64(byte)) &* 0x100000001b3
+        }
+        return String(hash, radix: 16)
+    }
+
     private struct PromisePayload {
         let document: PaperlessDocument
         let filename: String
@@ -46,7 +67,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     }
 
     func cacheURL(for document: PaperlessDocument, original: Bool = false, versionId: Int? = nil) -> URL {
-        let filename = FilenameBuilder.suggestedFilename(for: document)
+        let filename = FilenameBuilder.suggestedFilename(for: document, original: original)
         let suffix: String
         if let versionId = versionId {
             suffix = original ? "\(document.id)_v\(versionId)_orig" : "\(document.id)_v\(versionId)"
@@ -54,7 +75,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             suffix = original ? "\(document.id)_orig" : String(document.id)
         }
         return cacheRoot
-            .appendingPathComponent(suffix, isDirectory: true)
+            .appendingPathComponent("\(suffix)_\(contentKey(for: document))", isDirectory: true)
             .appendingPathComponent(filename)
     }
 

@@ -50,6 +50,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        return (mainWindowController?.confirmDiscardingChanges() ?? true) ? .terminateNow : .terminateCancel
+    }
+
     private func screenshotOutputArgument() -> String? {
         let args = CommandLine.arguments
         guard let idx = args.firstIndex(of: "--render-demo-screenshots"),

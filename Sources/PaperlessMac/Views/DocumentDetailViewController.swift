@@ -93,6 +93,10 @@ final class DocumentDetailViewController: NSViewController,
     private var originalDraft: DocumentFormDraft?
     private var draft: DocumentFormDraft?
     private var isSavingDocument: Bool = false
+    /// List entries carry truncated OCR text. It must never be editable or saved.
+    private var isContentComplete = false {
+        didSet { ocrTextView.isEditable = isContentComplete }
+    }
     private var isPopulatingForm: Bool = false
     private var activeTab: InspectorTab = .details
 
@@ -292,6 +296,8 @@ final class DocumentDetailViewController: NSViewController,
         selectInspectorTab(.details)
         applyColors()
 
+        state.confirmLeavingDocument = { [weak self] in self?.confirmDiscardingChanges() ?? true }
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(pdfPageOrScaleChanged),
@@ -322,12 +328,32 @@ final class DocumentDetailViewController: NSViewController,
         inspectorPanel.isGlassEnabled = enabled
     }
 
+    /// Forgets the shown document once it is closed, so reopening it loads everything afresh.
+    func resetIfClosed() {
+        if currentDocument != nil && state.openDocument == nil { refresh() }
+    }
+
+    /// Returns `true` if there is nothing to lose or the user agrees to discard the edits.
+    func confirmDiscardingChanges() -> Bool {
+        guard hasUnsavedChanges else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Ungespeicherte Änderungen verwerfen?"
+        alert.informativeText = "Deine Änderungen an diesem Dokument wurden noch nicht gespeichert."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Weiter bearbeiten")
+        alert.addButton(withTitle: "Verwerfen")
+        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        draft = originalDraft
+        return true
+    }
+
     func refresh() {
         updateGlass(state.isGlassEnabled)
         updateInspectorVisibility()
 
         guard let doc = state.openDocument else {
             currentDocument = nil
+            isContentComplete = false
             originalDraft = nil
             draft = nil
             lockedPDFDocument = nil
@@ -341,12 +367,18 @@ final class DocumentDetailViewController: NSViewController,
         } else {
             // Same document still open: avoid clobbering user's unsaved form edits.
             if !hasUnsavedChanges && doc != currentDocument {
+                let versionsChanged = (doc.versions ?? []).map { $0.id } != (currentDocument?.versions ?? []).map { $0.id }
                 currentDocument = doc
                 let fresh = DocumentFormDraft.from(doc)
                 originalDraft = fresh
                 draft = fresh
                 populateFormControlsFromDraft()
                 rebuildStudiumSlot(for: doc)
+                if versionsChanged, let versions = doc.versions, !versions.isEmpty {
+                    documentVersions = DocumentVersionsView.sortNewestFirst(versions)
+                    selectVersion(documentVersions[0].id)
+                    updateTabBadges()
+                }
             }
             updateFooterButtons()
             refreshPopupsForTaxonomyChanges()
@@ -620,10 +652,16 @@ final class DocumentDetailViewController: NSViewController,
         pillStack.alignment = .centerY
         pillStack.spacing = 4
         pillStack.translatesAutoresizingMaskIntoConstraints = false
+        // In narrow windows drop the actions that are also available in the top bar/inspector.
+        pillStack.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        pillStack.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: 700), for: similarDocsBtn)
+        pillStack.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: 710), for: printBtn)
         viewerPill.addSubview(pillStack)
 
         NSLayoutConstraint.activate([
-            viewerPill.centerXAnchor.constraint(equalTo: pdfView.centerXAnchor),
+            viewerPill.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            viewerPill.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 8),
+            viewerPill.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -8),
             viewerPill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16),
             viewerPill.heightAnchor.constraint(equalToConstant: 38),
 
@@ -1075,7 +1113,7 @@ final class DocumentDetailViewController: NSViewController,
         ocrNextMatchBtn.translatesAutoresizingMaskIntoConstraints = false
         ocrContainer.addSubview(ocrNextMatchBtn)
 
-        ocrTextView.isEditable = true
+        ocrTextView.isEditable = false
         ocrTextView.isRichText = false
         ocrTextView.font = NSFont.userFixedPitchFont(ofSize: 11.5) ?? NSFont.systemFont(ofSize: 12)
         ocrTextView.textColor = RedesignTheme.textPrimary
@@ -1293,6 +1331,7 @@ final class DocumentDetailViewController: NSViewController,
 
     private func loadDocument(_ document: PaperlessDocument) {
         currentDocument = document
+        isContentComplete = false
         loadedLocalFileURL = nil
         lockedPDFDocument = nil
         showOriginal = false
@@ -1394,6 +1433,12 @@ final class DocumentDetailViewController: NSViewController,
                     } else {
                         self.displayUnlockedPDF(pdfDoc)
                     }
+                } else if let image = NSImage(contentsOf: fileURL), let page = PDFPage(image: image) {
+                    self.loadingLabel.isHidden = true
+                    let imageDocument = PDFDocument()
+                    imageDocument.insert(page, at: 0)
+                    self.displayUnlockedPDF(imageDocument)
+                    self.editPagesBtn.isEnabled = false
                 } else if let text = try? String(contentsOf: fileURL, encoding: .utf8) {
                     self.loadingLabel.isHidden = true
                     self.pdfView.isHidden = true
@@ -1479,7 +1524,14 @@ final class DocumentDetailViewController: NSViewController,
                     self.originalDraft = fresh
                     self.draft = fresh
                     self.populateFormControlsFromDraft()
+                } else {
+                    // Keep the user's edits, but swap the truncated text for the complete one.
+                    let fullContent = fullDoc.content ?? ""
+                    self.originalDraft?.content = fullContent
+                    self.draft?.content = fullContent
+                    self.ocrTextView.string = fullContent
                 }
+                self.isContentComplete = true
                 if let versions = fullDoc.versions, !versions.isEmpty {
                     self.documentVersions = DocumentVersionsView.sortNewestFirst(versions)
                     if self.selectedVersionId == nil {
@@ -1492,6 +1544,7 @@ final class DocumentDetailViewController: NSViewController,
                         selectedVersionId: self.selectedVersionId
                     )
                 }
+                self.state.adoptFullDocument(fullDoc)
             }
         }
 
@@ -1617,8 +1670,9 @@ final class DocumentDetailViewController: NSViewController,
         let hasArchive = meta.hasArchiveVersion ?? (currentDocument?.archivedFileName != nil)
         variantSegment.setEnabled(hasArchive, forSegment: 0)
         variantSegment.setEnabled(true, forSegment: 1)
-        if !hasArchive && !showOriginal {
-            showOriginal = true
+        if !hasArchive {
+            // The server already delivers the original here. Changing `showOriginal` would make a
+            // running download look outdated and leave the viewer stuck in its loading state.
             variantSegment.selectedSegment = 1
         }
     }
@@ -2547,7 +2601,7 @@ final class DocumentDetailViewController: NSViewController,
             patch.customFields = .value(cur.customFields)
         }
 
-        if cur.content != orig.content {
+        if isContentComplete && cur.content != orig.content {
             patch.content = .value(cur.content)
         }
 
@@ -2591,6 +2645,12 @@ final class DocumentDetailViewController: NSViewController,
         isSavingDocument = true
         updateFooterButtons()
 
+        // Saving may drop the document from the current list (e.g. inbox), so remember its neighbour.
+        let nextDocument: PaperlessDocument? = {
+            guard openNextAfter, let idx = state.currentDocumentIndex, idx + 1 < state.documents.count else { return nil }
+            return state.documents[idx + 1]
+        }()
+
         state.patchDocument(
             id: doc.id,
             patch: patch,
@@ -2610,8 +2670,8 @@ final class DocumentDetailViewController: NSViewController,
                     self.loadHistoryAndShareLinks(for: updated)
                 }
                 self.state.showToast("Dokument gespeichert.")
-                if openNextAfter && self.state.canNavigateNextDocument {
-                    self.state.openNextDocument()
+                if let next = nextDocument, self.state.openDocument?.id == updated.id {
+                    self.state.openDocumentDetail(next)
                 }
             case .failure(let error):
                 self.state.showToast(error.userMessage, isError: true)

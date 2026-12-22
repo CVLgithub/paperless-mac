@@ -231,6 +231,17 @@ final class AppState {
     private(set) var openDocument: PaperlessDocument?
 
     private var activeListTask: URLSessionDataTask?
+    /// Incremented per list load; late responses of superseded loads are dropped.
+    private var listGeneration = 0
+    /// Incremented on every login/logout/demo switch; late responses of the previous session are dropped.
+    private var sessionEpoch = 0
+    /// Incremented whenever Studium data may have changed; Studium pages reload when it differs.
+    private(set) var studiumDataVersion = 0
+    private var taskPollItem: DispatchWorkItem?
+    private var taskPollGrace = 0
+    private var taskPollFailures = 0
+    /// Asks the detail editor whether the open document may be left (unsaved changes).
+    var confirmLeavingDocument: (() -> Bool)?
     private var searchDebounceItem: DispatchWorkItem?
     private let pageSize = 40
     private let versionInboxReadKey = "de.cvl.paperless-mac.versionInboxRead"
@@ -262,9 +273,10 @@ final class AppState {
             onUnauthorized: unauthorizedHandler,
             onApiStateChange: { [weak self] newState in
                 DispatchQueue.main.async {
-                    self?.studiumApiState = newState
+                    guard let self = self, !self.isDemoMode else { return }
+                    self.studiumApiState = newState
                     NotificationCenter.default.post(name: .paperlessStudiumDidChange, object: self)
-                    self?.notifyChange()
+                    self.notifyChange()
                 }
             }
         )
@@ -438,8 +450,10 @@ final class AppState {
     func activateLiveSession(_ newSession: PaperlessSession) {
         activeListTask?.cancel()
         studiumClient.resetApiState()
+        clearLoadedData()
         isDemoMode = false
         session = newSession
+        DragFileManager.shared.setCacheNamespace(newSession.serverURL)
         preferences.serverURL = newSession.serverURL
         if let user = newSession.username, !user.isEmpty {
             preferences.username = user
@@ -465,8 +479,10 @@ final class AppState {
     func activateDemoMode() {
         activeListTask?.cancel()
         studiumClient.resetApiState()
+        clearLoadedData()
         isDemoMode = true
         session = nil
+        DragFileManager.shared.setCacheNamespace("demo")
         demoStore = DemoStore()
         studiumDemoStore = StudiumDemoStore()
         displayUsername = "Demo-Ansicht"
@@ -489,15 +505,48 @@ final class AppState {
         }
         activeListTask?.cancel()
         studiumClient.resetApiState()
+        clearLoadedData()
+        isDemoMode = false
         session = nil
-        documents = []
-        groupedDocuments = []
         openDocument = nil
         isSelectionMode = false
         selectedDocumentIDs.removeAll()
-        totalCount = 0
         errorMessage = nil
+        DragFileManager.shared.clearCache()
+        ThumbnailCache.shared.clearAll()
         notifyChange()
+    }
+
+    /// Drops everything loaded for the previous session so no data leaks into the next one.
+    private func clearLoadedData() {
+        sessionEpoch += 1
+        listGeneration += 1
+        taskPollItem?.cancel()
+        taskPollItem = nil
+        documents = []
+        groupedDocuments = []
+        totalCount = 0
+        hasMorePages = false
+        isLoading = false
+        isLoadingMore = false
+        tags = []
+        correspondents = []
+        documentTypes = []
+        storagePaths = []
+        customFields = []
+        savedViews = []
+        statistics = nil
+        uiSettings = nil
+        inboxCount = 0
+        taskCounts = PaperlessTaskStatusCounts(all: 0, needsAttention: 0, inProgress: 0, completed: 0)
+        activeTasks = []
+        allTasks = []
+        trashedDocuments = []
+        trashedTotalCount = 0
+        versionInboxItems = []
+        studiumProblemCount = 0
+        studiumBadgesByDocID = [:]
+        rebuildLookupTables()
     }
 
     private func syncFromDemoStore() {
@@ -523,6 +572,19 @@ final class AppState {
     // MARK: - Navigation & Filter Mutations
 
     func selectDestination(_ newDestination: SidebarDestination) {
+        guard mayLeaveDocument() else { return }
+        // Dashboard and saved views bring their own sorting; don't leak it into other lists.
+        switch destination {
+        case .dashboard, .savedView:
+            sortField = .created
+            sortReverse = true
+        default:
+            break
+        }
+        if newDestination == .dashboard {
+            sortField = .added
+            sortReverse = true
+        }
         destination = newDestination
         openDocument = nil
         isSelectionMode = false
@@ -646,7 +708,13 @@ final class AppState {
         reloadDocuments()
     }
 
+    private func mayLeaveDocument() -> Bool {
+        guard openDocument != nil else { return true }
+        return confirmLeavingDocument?() ?? true
+    }
+
     func showSimilarDocuments(to documentId: Int) {
+        guard mayLeaveDocument() else { return }
         openDocument = nil
         destination = .allDocuments
         resetFiltersInternal()
@@ -749,6 +817,9 @@ final class AppState {
     // MARK: - Detail Navigation
 
     func openDocumentDetail(_ document: PaperlessDocument) {
+        // List entries carry truncated content and must not replace the fully loaded open document.
+        if openDocument?.id == document.id { return }
+        guard mayLeaveDocument() else { return }
         openDocument = document
         notifyChange()
     }
@@ -768,18 +839,19 @@ final class AppState {
     }
 
     func closeDocumentDetail() {
+        guard mayLeaveDocument() else { return }
         openDocument = nil
         notifyChange()
     }
 
     func openPreviousDocument() {
-        guard let idx = currentDocumentIndex, idx > 0 else { return }
+        guard let idx = currentDocumentIndex, idx > 0, mayLeaveDocument() else { return }
         openDocument = documents[idx - 1]
         notifyChange()
     }
 
     func openNextDocument() {
-        guard let idx = currentDocumentIndex, idx + 1 < documents.count else { return }
+        guard let idx = currentDocumentIndex, idx + 1 < documents.count, mayLeaveDocument() else { return }
         openDocument = documents[idx + 1]
         notifyChange()
     }
@@ -800,12 +872,13 @@ final class AppState {
     private func loadInitialServerData() {
         guard !isDemoMode, session != nil else { return }
 
+        let epoch = sessionEpoch
         let group = DispatchGroup()
 
         group.enter()
         apiClient.fetchAllTags { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let list) = result { self?.tags = list }
+                if case .success(let list) = result, self?.sessionEpoch == epoch { self?.tags = list }
                 group.leave()
             }
         }
@@ -813,7 +886,7 @@ final class AppState {
         group.enter()
         apiClient.fetchAllCorrespondents { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let list) = result { self?.correspondents = list }
+                if case .success(let list) = result, self?.sessionEpoch == epoch { self?.correspondents = list }
                 group.leave()
             }
         }
@@ -821,7 +894,7 @@ final class AppState {
         group.enter()
         apiClient.fetchAllDocumentTypes { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let list) = result { self?.documentTypes = list }
+                if case .success(let list) = result, self?.sessionEpoch == epoch { self?.documentTypes = list }
                 group.leave()
             }
         }
@@ -829,7 +902,7 @@ final class AppState {
         group.enter()
         apiClient.fetchAllStoragePaths { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let list) = result { self?.storagePaths = list }
+                if case .success(let list) = result, self?.sessionEpoch == epoch { self?.storagePaths = list }
                 group.leave()
             }
         }
@@ -837,7 +910,7 @@ final class AppState {
         group.enter()
         apiClient.fetchAllCustomFields { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let list) = result { self?.customFields = list }
+                if case .success(let list) = result, self?.sessionEpoch == epoch { self?.customFields = list }
                 group.leave()
             }
         }
@@ -845,7 +918,7 @@ final class AppState {
         group.enter()
         apiClient.fetchAllSavedViews { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let list) = result { self?.savedViews = list }
+                if case .success(let list) = result, self?.sessionEpoch == epoch { self?.savedViews = list }
                 group.leave()
             }
         }
@@ -853,7 +926,7 @@ final class AppState {
         group.enter()
         apiClient.fetchStatistics { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let stats) = result {
+                if case .success(let stats) = result, self?.sessionEpoch == epoch {
                     self?.statistics = stats
                     self?.inboxCount = stats.documentsInbox ?? 0
                 }
@@ -864,7 +937,7 @@ final class AppState {
         group.enter()
         apiClient.fetchUiSettings { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let settings) = result {
+                if case .success(let settings) = result, self?.sessionEpoch == epoch {
                     self?.uiSettings = settings
                     let name = settings.user.displayName
                     self?.displayUsername = name
@@ -877,14 +950,16 @@ final class AppState {
         group.enter()
         apiClient.fetchTaskStatusCounts { [weak self] result in
             DispatchQueue.main.async {
-                if case .success(let counts) = result { self?.taskCounts = counts }
+                if case .success(let counts) = result, self?.sessionEpoch == epoch { self?.taskCounts = counts }
                 group.leave()
             }
         }
 
         group.notify(queue: .main) { [weak self] in
-            self?.rebuildLookupTables()
-            self?.notifyChange()
+            guard let self = self, self.sessionEpoch == epoch else { return }
+            self.rebuildLookupTables()
+            self.notifyChange()
+            if self.taskCounts.inProgress > 0 { self.trackServerTasks() }
         }
 
         reloadDocuments()
@@ -894,6 +969,9 @@ final class AppState {
 
     func reloadDocuments() {
         activeListTask?.cancel()
+        listGeneration += 1
+        let generation = listGeneration
+        isLoadingMore = false
         currentPage = 1
         hasMorePages = false
         errorMessage = nil
@@ -981,7 +1059,7 @@ final class AppState {
             extraQuery: query
         ) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, self.listGeneration == generation else { return }
                 self.isLoading = false
                 switch result {
                 case .success(let pageResult):
@@ -1007,6 +1085,7 @@ final class AppState {
     func loadNextPageIfNeeded() {
         guard !isDemoMode, !isLoading, !isLoadingMore, hasMorePages, session != nil else { return }
         isLoadingMore = true
+        let generation = listGeneration
         let nextPage = currentPage + 1
         let query = buildDocumentQuery()
         let ordering = FilterRules.orderingParam(sortField: sortField.rawValue, sortReverse: sortReverse)
@@ -1018,7 +1097,7 @@ final class AppState {
             extraQuery: query
         ) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, self.listGeneration == generation else { return }
                 self.isLoadingMore = false
                 switch result {
                 case .success(let pageResult):
@@ -1092,18 +1171,27 @@ final class AppState {
         let lock = NSLock()
 
         for url in urls {
-            guard let data = try? Data(contentsOf: url) else {
-                lock.lock(); failed += 1; lock.unlock()
-                continue
-            }
-            let fileName = url.lastPathComponent
-            let mime = mimeTypeForFileExtension(url.pathExtension)
             group.enter()
-            uploadFileData(data: data, fileName: fileName, mimeType: mime, fields: fields) { result in
-                lock.lock()
-                if case .success = result { succeeded += 1 } else { failed += 1 }
-                lock.unlock()
-                group.leave()
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = try? Data(contentsOf: url)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let data = data else {
+                        lock.lock(); failed += 1; lock.unlock()
+                        group.leave()
+                        return
+                    }
+                    self.uploadFileData(
+                        data: data,
+                        fileName: url.lastPathComponent,
+                        mimeType: mimeTypeForFileExtension(url.pathExtension),
+                        fields: fields
+                    ) { result in
+                        lock.lock()
+                        if case .success = result { succeeded += 1 } else { failed += 1 }
+                        lock.unlock()
+                        group.leave()
+                    }
+                }
             }
         }
 
@@ -1173,6 +1261,7 @@ final class AppState {
                     case .success(let taskId):
                         self.updateUploadItem(id: uploadId, progress: 1.0, status: .succeeded, taskId: taskId)
                         self.refreshTasks()
+                        self.trackServerTasks()
                     case .failure(let error):
                         self.updateUploadItem(id: uploadId, progress: 0, status: .failed(error.userMessage), taskId: nil)
                     }
@@ -1194,6 +1283,10 @@ final class AppState {
 
     private func updateUploadItem(id: UUID, progress: Double, status: UploadQueueStatus, taskId: String?) {
         guard let idx = activeUploads.firstIndex(where: { $0.id == id }) else { return }
+        // Byte-level progress arrives very often; only visible steps may refresh the UI.
+        if activeUploads[idx].status == status, taskId == nil, abs(activeUploads[idx].progress - progress) < 0.03 {
+            return
+        }
         activeUploads[idx].progress = progress
         activeUploads[idx].status = status
         if let taskId = taskId {
@@ -1248,6 +1341,7 @@ final class AppState {
                 if case .success(let updated) = result {
                     self?.replaceDocumentInMemory(updated)
                     self?.reloadDocuments()
+                    self?.refreshStatistics()
                 }
                 completion(result)
             }
@@ -1272,6 +1366,7 @@ final class AppState {
                     if self?.openDocument?.id == id { self?.openDocument = nil }
                     self?.selectedDocumentIDs.remove(id)
                     self?.reloadDocuments()
+                    self?.refreshStatistics()
                 }
                 completion(result)
             }
@@ -1446,6 +1541,7 @@ final class AppState {
                 if case .success = result {
                     DragFileManager.shared.invalidateCache(for: documentId)
                     self?.refreshVersionInbox()
+                    self?.trackServerTasks()
                 }
                 completion(result)
             }
@@ -1714,6 +1810,7 @@ final class AppState {
                 if case .success = result {
                     self?.reloadDocuments()
                     self?.refreshTasks()
+                    self?.trackServerTasks()
                 }
                 completion(result)
             }
@@ -1741,6 +1838,7 @@ final class AppState {
                     self?.isSelectionMode = false
                     self?.reloadDocuments()
                     self?.refreshTasks()
+                    self?.trackServerTasks()
                 }
                 completion(result)
             }
@@ -1765,6 +1863,7 @@ final class AppState {
                 if case .success = result {
                     for id in ids { DragFileManager.shared.invalidateCache(for: id) }
                     self?.refreshTasks()
+                    self?.trackServerTasks()
                 }
                 completion(result)
             }
@@ -1784,7 +1883,10 @@ final class AppState {
         }
         _ = apiClient.bulkReprocess(documentIds: ids) { [weak self] result in
             DispatchQueue.main.async {
-                if case .success = result { self?.refreshTasks() }
+                if case .success = result {
+                    self?.refreshTasks()
+                    self?.trackServerTasks()
+                }
                 completion(result)
             }
         }
@@ -1814,6 +1916,7 @@ final class AppState {
                     self?.isSelectionMode = false
                     self?.reloadDocuments()
                     self?.refreshTasks()
+                    self?.trackServerTasks()
                 }
                 completion(result)
             }
@@ -1846,6 +1949,7 @@ final class AppState {
                     self?.isSelectionMode = false
                     self?.reloadDocuments()
                     self?.refreshVersionInbox()
+                    self?.trackServerTasks()
                 }
                 completion(result)
             }
@@ -2095,6 +2199,79 @@ final class AppState {
 
     // MARK: - Tasks & Trash
 
+    private func refreshStatistics() {
+        guard !isDemoMode, session != nil else { return }
+        let epoch = sessionEpoch
+        apiClient.fetchStatistics { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.sessionEpoch == epoch, case .success(let stats) = result else { return }
+                self.statistics = stats
+                self.inboxCount = stats.documentsInbox ?? 0
+                self.notifyChange()
+            }
+        }
+    }
+
+    /// Follows server-side processing (consume, OCR, merge …) until it is done and then reloads the
+    /// affected data. Quiet: the UI is only notified when the counters change.
+    func trackServerTasks() {
+        guard !isDemoMode, session != nil else { return }
+        taskPollGrace = 2 // the server may need a moment to register the task
+        taskPollFailures = 0
+        pollTasks(after: 2)
+    }
+
+    private func pollTasks(after delay: TimeInterval) {
+        taskPollItem?.cancel()
+        let epoch = sessionEpoch
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self, self.sessionEpoch == epoch, self.session != nil else { return }
+            self.apiClient.fetchTaskStatusCounts { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self = self, self.sessionEpoch == epoch else { return }
+                    guard case .success(let counts) = result else {
+                        self.taskPollFailures += 1
+                        if self.taskPollFailures < 10 { self.pollTasks(after: 15) }
+                        return
+                    }
+                    self.taskPollFailures = 0
+                    if counts != self.taskCounts {
+                        self.taskCounts = counts
+                        self.notifyChange()
+                    }
+                    if counts.inProgress > 0 {
+                        self.taskPollGrace = 0
+                        self.pollTasks(after: 4)
+                    } else if self.taskPollGrace > 0 {
+                        self.taskPollGrace -= 1
+                        self.pollTasks(after: 3)
+                    } else {
+                        self.serverTasksDidFinish()
+                    }
+                }
+            }
+        }
+        taskPollItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func serverTasksDidFinish() {
+        refreshTasks()
+        reloadDocuments()
+        refreshVersionInbox()
+        refreshStatistics()
+        guard let openID = openDocument?.id else { return }
+        fetchFullDocument(id: openID) { [weak self] result in
+            if case .success(let full) = result { self?.adoptFullDocument(full) }
+        }
+    }
+
+    /// Replaces the open (possibly truncated) list entry with the fully loaded document.
+    func adoptFullDocument(_ full: PaperlessDocument) {
+        guard openDocument?.id == full.id, openDocument != full else { return }
+        replaceDocumentInMemory(full)
+    }
+
     func refreshTasks(completion: (() -> Void)? = nil) {
         if isDemoMode {
             DispatchQueue.main.async {
@@ -2294,23 +2471,28 @@ final class AppState {
         if isDemoMode {
             studiumApiState = studiumDemoStore.apiState
             studiumProblemCount = StudiumLogic.countProblems(studiumDemoStore.problems())
+            studiumDataVersion += 1
             loadStudiumBadgesForCurrentDocuments()
             NotificationCenter.default.post(name: .paperlessStudiumDidChange, object: self)
             notifyChange()
             return
         }
         guard session != nil else { return }
+        let epoch = sessionEpoch
         studiumClient.loadApiState(force: false) { [weak self] apiState in
             DispatchQueue.main.async {
-                self?.studiumApiState = apiState
-                self?.studiumClient.fetchProblems { [weak self] result in
+                guard let self = self, self.sessionEpoch == epoch else { return }
+                self.studiumApiState = apiState
+                self.studiumClient.fetchProblems { [weak self] result in
                     DispatchQueue.main.async {
+                        guard let self = self, self.sessionEpoch == epoch else { return }
                         if case .success(let items) = result {
-                            self?.studiumProblemCount = StudiumLogic.countProblems(items)
+                            self.studiumProblemCount = StudiumLogic.countProblems(items)
                         }
-                        self?.loadStudiumBadgesForCurrentDocuments()
+                        self.studiumDataVersion += 1
+                        self.loadStudiumBadgesForCurrentDocuments()
                         NotificationCenter.default.post(name: .paperlessStudiumDidChange, object: self)
-                        self?.notifyChange()
+                        self.notifyChange()
                     }
                 }
             }
@@ -2791,12 +2973,12 @@ final class AppState {
     }
 
     private func rebuildLookupTables() {
-        tagByID = Dictionary(uniqueKeysWithValues: tags.map { ($0.id, $0) })
-        correspondentByID = Dictionary(uniqueKeysWithValues: correspondents.map { ($0.id, $0) })
-        documentTypeByID = Dictionary(uniqueKeysWithValues: documentTypes.map { ($0.id, $0) })
-        storagePathByID = Dictionary(uniqueKeysWithValues: storagePaths.map { ($0.id, $0) })
-        customFieldByID = Dictionary(uniqueKeysWithValues: customFields.map { ($0.id, $0) })
-        savedViewByID = Dictionary(uniqueKeysWithValues: savedViews.map { ($0.id, $0) })
+        tagByID = Dictionary(tags.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        correspondentByID = Dictionary(correspondents.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        documentTypeByID = Dictionary(documentTypes.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        storagePathByID = Dictionary(storagePaths.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        customFieldByID = Dictionary(customFields.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        savedViewByID = Dictionary(savedViews.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
     }
 
     private func notifyChange() {

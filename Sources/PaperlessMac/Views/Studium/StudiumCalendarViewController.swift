@@ -101,7 +101,6 @@ final class StudiumCalendarViewController: NSViewController {
         super.viewDidLoad()
         updateHeading()
         updateBanner()
-        refresh()
     }
 
     func refresh() {

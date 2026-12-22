@@ -169,4 +169,17 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(name, "2026-12-01_Rechnung_ Strom _ Gas 2026_.pdf")
         XCTAssertEqual(FilenameBuilder.utiString(for: "application/pdf"), "com.adobe.pdf")
     }
+
+    func testOriginalVariantKeepsOriginalFileName() {
+        let doc = PaperlessDocument(
+            id: 7,
+            title: "Scan",
+            created: "2026-12-01",
+            mimeType: "image/png",
+            originalFileName: "scan.png",
+            archivedFileName: "2026-12-01 Scan.pdf"
+        )
+        XCTAssertEqual(FilenameBuilder.suggestedFilename(for: doc), "2026-12-01 Scan.pdf")
+        XCTAssertEqual(FilenameBuilder.suggestedFilename(for: doc, original: true), "scan.png")
+    }
 }

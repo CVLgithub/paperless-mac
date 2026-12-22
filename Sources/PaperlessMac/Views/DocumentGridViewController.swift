@@ -272,6 +272,17 @@ final class DocumentGridViewController: NSViewController,
         return label.isEmpty ? .zero : NSSize(width: collectionView.bounds.width, height: 32)
     }
 
+    func collectionView(
+        _ collectionView: NSCollectionView,
+        layout collectionViewLayout: NSCollectionViewLayout,
+        insetForSectionAt section: Int
+    ) -> NSEdgeInsets {
+        // Only the last section leaves room for the floating bulk bar.
+        var insets = flowLayout.sectionInset
+        insets.bottom = (section == groups.count - 1) ? 84 : 14
+        return insets
+    }
+
     // MARK: - Selection & Drag-Out
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {

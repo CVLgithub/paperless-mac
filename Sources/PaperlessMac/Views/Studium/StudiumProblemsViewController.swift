@@ -89,7 +89,6 @@ final class StudiumProblemsViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         updateBanner()
-        refresh()
     }
 
     func refresh() {

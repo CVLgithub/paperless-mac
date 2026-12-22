@@ -76,7 +76,6 @@ final class StudiumSettingsViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         updateBanner()
-        refresh()
     }
 
     func refresh() {

@@ -1124,7 +1124,7 @@ public enum StudiumLogic {
     ) -> [StudiumEvent] {
         let created = String((document.created ?? "").prefix(10))
         guard parseDateKey(created) != nil else { return [] }
-        let byId = Dictionary(uniqueKeysWithValues: series.map { ($0.id, $0) })
+        let byId = Dictionary(series.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
         let matching = events.filter { event in
             guard !event.cancelled, let ref = event.series else { return false }
@@ -1159,7 +1159,7 @@ public enum StudiumLogic {
         document: StudiumCandidateDocument,
         day: String
     ) -> Bool {
-        let byId = Dictionary(uniqueKeysWithValues: series.map { ($0.id, $0) })
+        let byId = Dictionary(series.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let count = events.filter { event in
             guard eventDayKey(event) == day, let ref = event.series else { return false }
             return isNoteOfSeries(byId[ref.id], document: document)
@@ -1174,7 +1174,7 @@ public enum StudiumLogic {
         document: StudiumCandidateDocument
     ) -> [StudiumEvent] {
         let created = String((document.created ?? "").prefix(10))
-        let byId = Dictionary(uniqueKeysWithValues: series.map { ($0.id, $0) })
+        let byId = Dictionary(series.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
         func rank(_ event: StudiumEvent) -> Int {
             guard let ref = event.series else { return 1 }
@@ -1203,7 +1203,7 @@ public enum StudiumLogic {
     ) -> [StudiumEvent] {
         let created = String((document.created ?? "").prefix(10))
         let hasCreatedDate = parseDateKey(created) != nil
-        let byId = Dictionary(uniqueKeysWithValues: series.map { ($0.id, $0) })
+        let byId = Dictionary(series.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
         func moduleRank(_ event: StudiumEvent) -> Int {
             guard let docCorr = document.correspondent else { return 0 }

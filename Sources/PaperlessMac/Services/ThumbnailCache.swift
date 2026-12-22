@@ -59,6 +59,13 @@ final class ThumbnailCache {
         memoryCache.removeAllObjects()
     }
 
+    /// Also removes thumbnails from disk (logout).
+    func clearAll() {
+        clearMemoryCache()
+        try? FileManager.default.removeItem(at: diskDirectory)
+        try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
+    }
+
     @discardableResult
     func loadThumbnail(
         for document: PaperlessDocument,

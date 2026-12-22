@@ -320,6 +320,7 @@ final class StudiumActionPillButton: NSButton {
         if let icon = icon {
             image = VectorIcons.icon(icon, size: 12, template: true)
             imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+            imageHugsTitle = true
         }
         applyAppearance()
     }

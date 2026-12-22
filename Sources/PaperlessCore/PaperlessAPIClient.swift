@@ -311,7 +311,8 @@ public final class PaperlessAPIClient {
     public static func makeDefaultURLSession(delegate: URLSessionDelegate? = nil) -> URLSession {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = defaultTimeout
-        config.timeoutIntervalForResource = 300
+        // Upper bound for a whole transfer; large uploads/downloads may take a while.
+        config.timeoutIntervalForResource = 3600
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.requestCachePolicy = .reloadIgnoringLocalCacheData

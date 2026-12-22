@@ -128,7 +128,6 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
     override func viewDidLoad() {
         super.viewDidLoad()
         updateBanner()
-        refresh()
     }
 
     func refresh() {

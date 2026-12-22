@@ -49,6 +49,14 @@ final class BulkActionBarView: NSView {
 
     // MARK: - Public API
 
+    /// Narrow windows show the taxonomy actions as icons (their tooltips keep the names).
+    func updateCompactMode(availableWidth: CGFloat) {
+        let compact = availableWidth < 960
+        for button in [tagsButton, correspondentButton, documentTypeButton, storagePathButton] {
+            button.showsIconOnly = compact
+        }
+    }
+
     func updateGlass(_ enabled: Bool) {
         glassSurface.isGlassEnabled = enabled
     }
@@ -707,6 +715,14 @@ private final class BulkActionButton: NSButton {
     private var isHovered = false
     private var tracking: NSTrackingArea?
 
+    var showsIconOnly = false {
+        didSet {
+            guard showsIconOnly != oldValue else { return }
+            imagePosition = showsIconOnly ? .imageOnly : .imageLeading
+            invalidateIntrinsicContentSize()
+        }
+    }
+
     override var isEnabled: Bool {
         didSet {
             alphaValue = isEnabled ? 1.0 : 0.45
@@ -721,6 +737,7 @@ private final class BulkActionButton: NSButton {
 
         isBordered = false
         wantsLayer = true
+        imageHugsTitle = true
 
         switch style {
         case .ghost:
@@ -762,6 +779,8 @@ private final class BulkActionButton: NSButton {
         switch style {
         case .iconCircle:
             return NSSize(width: 30, height: 30)
+        case .ghost where showsIconOnly:
+            return NSSize(width: 32, height: 32)
         case .ghost:
             return NSSize(width: base.width + 16, height: 32)
         case .primary, .danger:

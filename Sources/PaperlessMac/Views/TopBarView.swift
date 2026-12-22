@@ -151,7 +151,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
                 searchField.stringValue = state.searchText
             }
             if state.isDemoMode {
-                modeBadgeLabel.stringValue = "Demo-Ansicht · Erfundene Beispieldaten"
+                modeBadgeLabel.stringValue = isCompact ? "Demo" : "Demo-Ansicht · Erfundene Beispieldaten"
             } else if let session = state.session {
                 let host = URL(string: session.serverURL)?.host ?? session.serverURL
                 modeBadgeLabel.stringValue = host
@@ -164,6 +164,19 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         versionInboxPopoverVC?.refresh()
         updateViewToggleAppearance()
         applyColors()
+    }
+
+    private var isCompact = false
+
+    /// Narrow windows: icon-only upload button and a short mode badge, so nothing overlaps.
+    func updateCompactMode(availableWidth: CGFloat) {
+        let compact = availableWidth < 900
+        guard compact != isCompact else { return }
+        isCompact = compact
+        uploadButton.title = compact ? "" : " Hochladen "
+        uploadButton.imagePosition = compact ? .imageOnly : .imageLeading
+        uploadButton.invalidateIntrinsicContentSize()
+        refresh()
     }
 
     private func setup() {
@@ -197,6 +210,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         breadcrumbTitleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
         breadcrumbTitleLabel.textColor = RedesignTheme.textPrimary
         breadcrumbTitleLabel.lineBreakMode = .byTruncatingTail
+        breadcrumbTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         breadcrumbTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(breadcrumbTitleLabel)
 
@@ -208,6 +222,9 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
 
         modeBadgeLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         modeBadgeLabel.textColor = RedesignTheme.textSecondary
+        modeBadgeLabel.lineBreakMode = .byTruncatingTail
+        // Above the search field's preferred width (260), below anything that would resize the window.
+        modeBadgeLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(rawValue: 270), for: .horizontal)
         modeBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         modeBadge.addSubview(modeBadgeLabel)
 
@@ -323,7 +340,16 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         inspectorButton.translatesAutoresizingMaskIntoConstraints = false
         detailRightStack.addArrangedSubview(inspectorButton)
 
+        let preferredSearchWidth = searchField.widthAnchor.constraint(equalToConstant: 230)
+        preferredSearchWidth.priority = NSLayoutConstraint.Priority(rawValue: 260)
+        searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
         NSLayoutConstraint.activate([
+            preferredSearchWidth,
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
+            searchField.widthAnchor.constraint(lessThanOrEqualToConstant: 230),
+            modeBadge.trailingAnchor.constraint(lessThanOrEqualTo: listRightStack.leadingAnchor, constant: -12),
             glassBackground.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassBackground.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassBackground.topAnchor.constraint(equalTo: topAnchor),
@@ -362,7 +388,6 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
             listRightStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
             listRightStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            searchField.widthAnchor.constraint(equalToConstant: 210),
             uploadProgressPill.heightAnchor.constraint(equalToConstant: 32),
             uploadButton.heightAnchor.constraint(equalToConstant: 32),
             versionInboxButton.heightAnchor.constraint(equalToConstant: 32),
@@ -565,6 +590,7 @@ final class PillIconButton: NSButton {
         super.init(frame: .zero)
         isBordered = false
         wantsLayer = true
+        imageHugsTitle = true
         layer?.cornerRadius = 15
         layer?.borderWidth = 1
         image = VectorIcons.icon(icon, size: 14, template: true)

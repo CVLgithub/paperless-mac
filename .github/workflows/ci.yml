@@ -56,7 +56,7 @@ jobs:
         run: |
           mkdir -p demo-screenshots
           swift build -c debug --product PaperlessMac
-          .build/debug/PaperlessMac --render-demo-screenshots "$(pwd)/demo-screenshots" || true
+          .build/debug/PaperlessMac --render-demo-screenshots "$(pwd)/demo-screenshots"
           ls -la demo-screenshots
 
       - name: Upload macOS 10.15 App ZIP artifact

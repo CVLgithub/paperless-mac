@@ -2,9 +2,13 @@ import Foundation
 
 public enum FilenameBuilder {
     /// Produces a clean, macOS-safe filename for dragging or exporting a Paperless document.
-    public static func suggestedFilename(for document: PaperlessDocument) -> String {
+    /// With `original`, the name of the uploaded original file wins over the archived PDF's name.
+    public static func suggestedFilename(for document: PaperlessDocument, original: Bool = false) -> String {
         let candidate: String
-        if let archived = document.archivedFileName?.trimmingCharacters(in: .whitespacesAndNewlines), !archived.isEmpty {
+        if original,
+           let source = document.originalFileName?.trimmingCharacters(in: .whitespacesAndNewlines), !source.isEmpty {
+            candidate = (source as NSString).lastPathComponent
+        } else if let archived = document.archivedFileName?.trimmingCharacters(in: .whitespacesAndNewlines), !archived.isEmpty {
             candidate = (archived as NSString).lastPathComponent
         } else if let original = document.originalFileName?.trimmingCharacters(in: .whitespacesAndNewlines), !original.isEmpty {
             candidate = (original as NSString).lastPathComponent

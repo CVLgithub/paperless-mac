@@ -495,6 +495,7 @@ private final class TrashDangerButton: NSButton {
         layer?.borderWidth = 1
         image = VectorIcons.icon(icon, size: 13.5, template: true)
         imagePosition = .imageLeading
+        imageHugsTitle = true
         self.title = " \(title) "
         font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         applyColors()
