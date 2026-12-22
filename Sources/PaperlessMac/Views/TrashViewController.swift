@@ -534,7 +534,7 @@ private final class TrashRowCellView: NSTableCellView {
 
     private let actionsStack = NSStackView()
     private let restoreButton = PillIconButton(icon: .restore, title: "Wiederherstellen")
-    private let deleteButton = TrashDangerButton(icon: .trash, title: "Endgültig löschen")
+    private let deleteButton = PillIconButton(icon: .trash, title: "Endgültig löschen", style: .dangerSoft)
 
     private static let thumbnailSize: CGFloat = 96
     private var documentID: Int?

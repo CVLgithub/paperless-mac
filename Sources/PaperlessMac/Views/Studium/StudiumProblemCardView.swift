@@ -1,4 +1,5 @@
 import AppKit
+import PaperlessCore
 
 /// White card for one document or event (P2–P4): title, one grey line, the message, events to pick
 /// and on the right the actions. If the window is too narrow for both, message and events take the
