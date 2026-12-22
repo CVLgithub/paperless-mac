@@ -1,5 +1,12 @@
 import AppKit
 
+/// Table view whose cells always cover the full row width without macOS 11+ side insets (L5).
+class FullWidthTableView: NSTableView {
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        rect(ofRow: row).insetBy(dx: 0, dy: intercellSpacing.height / 2)
+    }
+}
+
 extension NSTableView {
     /// Shows new rows after the data source has them. Rows whose content is the same are left
     /// alone; changed ones are filled again in place, so nothing flickers and the position stays.

@@ -689,13 +689,6 @@ private struct NavRow: Equatable {
     let isWarning: Bool
 }
 
-/// The cell always covers its whole row, without side margins of the system.
-private final class FullWidthTableView: NSTableView {
-    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
-        rect(ofRow: row).insetBy(dx: 0, dy: intercellSpacing.height / 2)
-    }
-}
-
 private final class SidebarDividerCellView: NSView {
     private let line = NSView()
     private var insets: [NSLayoutConstraint] = []

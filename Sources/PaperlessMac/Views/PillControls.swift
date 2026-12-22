@@ -1396,3 +1396,317 @@ private final class UploadProgressRingView: NSView {
         progressLayer.strokeColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
     }
 }
+
+// MARK: - Circular Selection Checkbox (B5)
+
+/// Reusable 20 pt circular checkbox for Grid cards, List rows, and Trash (B5).
+/// Uses purely manual frame layout (zero constraints, zero NSStackView) so cards and rows scroll
+/// without Auto Layout overhead, while still reporting a 20×20 intrinsic size for Auto Layout hosts.
+final class CircularCheckboxButton: NSButton {
+    enum SurfaceStyle {
+        /// Used in list rows and Trash cards against themed surfaces.
+        case surface
+        /// Used over white/colored document thumbnails in Grid cards (crisp white disc, no per-card blur).
+        case onDocumentSheet
+    }
+
+    static let circleDiameter: CGFloat = 20
+    private static let checkIconSize: CGFloat = 11
+    private static let sheetFill = NSColor(white: 1.0, alpha: 0.92).cgColor
+    private static let sheetBorder = NSColor(white: 0.11, alpha: 0.30).cgColor
+
+    private let surfaceStyle: SurfaceStyle
+    private let circleView = NSView()
+    private let checkIcon = NSImageView()
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
+
+    var isChecked: Bool = false {
+        didSet {
+            guard isChecked != oldValue else { return }
+            checkIcon.isHidden = !isChecked
+            setAccessibilityValue(isChecked ? 1 : 0)
+            let label = isChecked ? "Auswahl aufheben" : "Dokument auswählen"
+            setAccessibilityLabel(label)
+            toolTip = label
+            applyColors()
+        }
+    }
+
+    init(surfaceStyle: SurfaceStyle = .surface) {
+        self.surfaceStyle = surfaceStyle
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.circleDiameter, height: Self.circleDiameter))
+        isBordered = false
+        title = ""
+        wantsLayer = true
+        focusRingType = .none
+
+        circleView.wantsLayer = true
+        circleView.layer?.cornerRadius = Self.circleDiameter / 2
+        circleView.layer?.borderWidth = 1.5
+        addSubview(circleView)
+
+        checkIcon.image = VectorIcons.icon(.check, size: Self.checkIconSize, template: true)
+        checkIcon.contentTintColor = .white
+        checkIcon.isHidden = true
+        circleView.addSubview(checkIcon)
+
+        setAccessibilityRole(.checkBox)
+        setAccessibilityValue(0)
+        setAccessibilityLabel("Dokument auswählen")
+        toolTip = "Dokument auswählen"
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: Self.circleDiameter, height: Self.circleDiameter)
+    }
+
+    override var isEnabled: Bool {
+        didSet {
+            if isEnabled != oldValue { applyColors() }
+        }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
+
+    override func layout() {
+        super.layout()
+        let d = Self.circleDiameter
+        let circleFrame = roundedToPixels(NSRect(
+            x: (bounds.width - d) / 2,
+            y: (bounds.height - d) / 2,
+            width: d,
+            height: d
+        ))
+        if circleView.frame != circleFrame { circleView.frame = circleFrame }
+        let iconFrame = roundedToPixels(NSRect(
+            x: (d - Self.checkIconSize) / 2,
+            y: (d - Self.checkIconSize) / 2,
+            width: Self.checkIconSize,
+            height: Self.checkIconSize
+        ))
+        if checkIcon.frame != iconFrame { checkIcon.frame = iconFrame }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        applyColors()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        applyColors()
+    }
+
+    func resetHover() {
+        if isHovered {
+            isHovered = false
+            applyColors()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        let appearance = effectiveAppearance
+        let accent = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
+        if isChecked {
+            circleView.layer?.backgroundColor = accent
+            circleView.layer?.borderColor = accent
+            checkIcon.contentTintColor = .white
+        } else {
+            switch surfaceStyle {
+            case .surface:
+                circleView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
+                circleView.layer?.borderColor = isHovered
+                    ? accent
+                    : RedesignTheme.resolveCGColor(RedesignTheme.borderStrong, for: appearance)
+            case .onDocumentSheet:
+                circleView.layer?.backgroundColor = Self.sheetFill
+                circleView.layer?.borderColor = isHovered ? accent : Self.sheetBorder
+            }
+        }
+        circleView.alphaValue = isEnabled ? 1.0 : 0.45
+    }
+}
+
+// MARK: - Circular Preview Eye Button (X3)
+
+/// Lightweight manual-layout eye icon button for opening a document in its standalone PDF window (X3).
+/// Supports a floating opaque disc on Grid cards and a ghost icon button in List rows.
+final class CircularEyeButton: NSButton {
+    enum Style {
+        /// 26 pt opaque surface circle on top-left of Grid card thumbnails (no blur per card).
+        case cardOverlay
+        /// 28 pt transparent circle on the right edge of List rows.
+        case listRow
+    }
+
+    private let style: Style
+    private let discDiameter: CGFloat
+    private let iconSize: CGFloat
+    private let discView = NSView()
+    private let iconView = NSImageView()
+    private var isHovered = false
+    private var isParentHovered = false
+    private var tracking: NSTrackingArea?
+    private var lastShadowSize: NSSize = .zero
+
+    init(style: Style) {
+        self.style = style
+        self.discDiameter = (style == .cardOverlay) ? 26 : 28
+        self.iconSize = (style == .cardOverlay) ? 13.5 : 14
+        super.init(frame: NSRect(x: 0, y: 0, width: discDiameter, height: discDiameter))
+        isBordered = false
+        title = ""
+        wantsLayer = true
+        focusRingType = .none
+
+        discView.wantsLayer = true
+        discView.layer?.cornerRadius = discDiameter / 2
+        if style == .cardOverlay {
+            discView.layer?.borderWidth = 1
+            discView.shadow = NSShadow()
+            discView.layer?.masksToBounds = false
+        }
+        addSubview(discView)
+
+        iconView.image = VectorIcons.icon(.eye, size: iconSize, template: true)
+        discView.addSubview(iconView)
+
+        toolTip = "In eigenem Fenster öffnen"
+        setAccessibilityLabel("PDF in eigenem Fenster öffnen")
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func setParentHovered(_ hovered: Bool) {
+        guard hovered != isParentHovered else { return }
+        isParentHovered = hovered
+        applyColors()
+    }
+
+    func resetHover() {
+        if isHovered || isParentHovered {
+            isHovered = false
+            isParentHovered = false
+            applyColors()
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
+
+    override func layout() {
+        super.layout()
+        let d = discDiameter
+        let discFrame = roundedToPixels(NSRect(
+            x: (bounds.width - d) / 2,
+            y: (bounds.height - d) / 2,
+            width: d,
+            height: d
+        ))
+        if discView.frame != discFrame { discView.frame = discFrame }
+        let iconFrame = roundedToPixels(NSRect(
+            x: (d - iconSize) / 2,
+            y: (d - iconSize) / 2,
+            width: iconSize,
+            height: iconSize
+        ))
+        if iconView.frame != iconFrame { iconView.frame = iconFrame }
+
+        if style == .cardOverlay, discView.bounds.size != lastShadowSize {
+            lastShadowSize = discView.bounds.size
+            let r = discView.bounds.width / 2
+            discView.layer?.shadowPath = CGPath(roundedRect: discView.bounds, cornerWidth: r, cornerHeight: r, transform: nil)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        applyColors()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        applyColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        let appearance = effectiveAppearance
+        switch style {
+        case .cardOverlay:
+            let bg = isHovered ? RedesignTheme.bgSurface : RedesignTheme.bgGlassStrongSolid
+            let border = isHovered ? RedesignTheme.accent.faded(0.45) : RedesignTheme.borderMedium
+            discView.layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)
+            discView.layer?.borderColor = RedesignTheme.resolveCGColor(border, for: appearance)
+            RedesignTheme.Shadow.pill.apply(to: discView.layer, appearance: appearance)
+            iconView.contentTintColor = isHovered ? RedesignTheme.accentText : RedesignTheme.textPrimary
+        case .listRow:
+            discView.layer?.backgroundColor = isHovered
+                ? RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
+                : NSColor.clear.cgColor
+            discView.layer?.borderWidth = isHovered ? 1 : 0
+            discView.layer?.borderColor = isHovered
+                ? RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
+                : nil
+            if isHovered {
+                iconView.contentTintColor = RedesignTheme.accentText
+                alphaValue = 1.0
+            } else if isParentHovered {
+                iconView.contentTintColor = RedesignTheme.textSecondary
+                alphaValue = 1.0
+            } else {
+                iconView.contentTintColor = RedesignTheme.textTertiary
+                alphaValue = 0.50
+            }
+        }
+    }
+}

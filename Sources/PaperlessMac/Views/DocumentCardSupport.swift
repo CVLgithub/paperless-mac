@@ -17,6 +17,7 @@ struct DocumentCardModel: Equatable {
     let pages: String?
     let tags: [TagDot]
     let badge: StudiumAssignmentBadge?
+    let versionBadge: DocumentVersionBadge?
     let isSelectionMode: Bool
     let isChecked: Bool
     let thumbnailKey: String
@@ -33,6 +34,7 @@ struct DocumentCardModel: Equatable {
             TagDot(name: $0.name, color: $0.color)
         }
         badge = state.studiumBadge(for: document.id)
+        versionBadge = state.versionBadge(for: document)
         isSelectionMode = state.isSelectionMode
         isChecked = state.selectedDocumentIDs.contains(document.id)
         thumbnailKey = ThumbnailCache.shared.key(for: document, maxPixelSize: thumbnailSize)
@@ -177,6 +179,46 @@ final class CardShadowView: NSView {
         shadowStyle.apply(to: layer, appearance: appearance)
     }
 
+    /// Switches elevation style with an optional pure-layer animation (leaving `shadowPath` untouched).
+    func setShadowStyle(_ newStyle: RedesignTheme.ShadowSpec, animated: Bool) {
+        guard newStyle != shadowStyle else { return }
+        let oldStyle = shadowStyle
+        shadowStyle = newStyle
+        guard animated, !Motion.isReduced, window != nil, let layer = layer else {
+            applyShadow(for: effectiveAppearance)
+            return
+        }
+        let appearance = effectiveAppearance
+        let sign: CGFloat = layer.isGeometryFlipped ? 1 : -1
+        let timing = CAMediaTimingFunction(name: .easeOut)
+
+        let opAnim = CABasicAnimation(keyPath: "shadowOpacity")
+        opAnim.fromValue = oldStyle.opacity(for: appearance)
+        opAnim.toValue = newStyle.opacity(for: appearance)
+        opAnim.duration = Motion.duration
+        opAnim.timingFunction = timing
+        layer.add(opAnim, forKey: "hover.shadowOpacity")
+
+        let radAnim = CABasicAnimation(keyPath: "shadowRadius")
+        radAnim.fromValue = oldStyle.radius
+        radAnim.toValue = newStyle.radius
+        radAnim.duration = Motion.duration
+        radAnim.timingFunction = timing
+        layer.add(radAnim, forKey: "hover.shadowRadius")
+
+        let offAnim = CABasicAnimation(keyPath: "shadowOffset")
+        offAnim.fromValue = NSValue(size: NSSize(width: 0, height: sign * oldStyle.offsetY))
+        offAnim.toValue = NSValue(size: NSSize(width: 0, height: sign * newStyle.offsetY))
+        offAnim.duration = Motion.duration
+        offAnim.timingFunction = timing
+        layer.add(offAnim, forKey: "hover.shadowOffset")
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyShadow(for: appearance)
+        CATransaction.commit()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyShadow(for: effectiveAppearance)
@@ -193,6 +235,149 @@ final class CardShadowView: NSView {
         lastShadowSize = bounds.size
         let radius = min(cornerRadius, bounds.width / 2, bounds.height / 2)
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+}
+
+/// Compact blue version badge (`v2`, with unread dot while unread) for cards and list rows (R7).
+/// Manual layout with cached text widths so scrolling stays smooth on Catalina.
+final class VersionBadgeView: NSView {
+    static let badgeHeight: CGFloat = 19
+    private static let textFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+    private static let iconSize: CGFloat = 10
+    private static let dotSize: CGFloat = 5
+    private static let horizontalPadding: CGFloat = 6
+    private static let elementGap: CGFloat = 3.5
+    private static let sizingLabel: NSTextField = {
+        let lbl = NSTextField(labelWithString: "v2")
+        lbl.font = textFont
+        return lbl
+    }()
+    private static let textHeight: CGFloat = sizingLabel.intrinsicContentSize.height
+    private static var textWidthCache: [String: CGFloat] = [:]
+
+    private static func cachedTextWidth(_ text: String) -> CGFloat {
+        if let known = textWidthCache[text] { return known }
+        sizingLabel.stringValue = text
+        let w = ceil(sizingLabel.intrinsicContentSize.width)
+        if textWidthCache.count > 128 { textWidthCache.removeAll() }
+        textWidthCache[text] = w
+        return w
+    }
+
+    private let unreadDot = NSView()
+    private let iconView = NSImageView()
+    private let textLabel = NSTextField(labelWithString: "")
+
+    private var shown: DocumentVersionBadge?
+    private var cachedTextW: CGFloat = 0
+    private(set) var measuredWidth: CGFloat = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = Self.badgeHeight / 2
+        layer?.borderWidth = 1
+        isHidden = true
+
+        unreadDot.wantsLayer = true
+        unreadDot.layer?.cornerRadius = Self.dotSize / 2
+        unreadDot.isHidden = true
+        addSubview(unreadDot)
+
+        iconView.image = VectorIcons.icon(.layers, size: Self.iconSize, template: true)
+        addSubview(iconView)
+
+        textLabel.font = Self.textFont
+        textLabel.lineBreakMode = .byTruncatingTail
+        addSubview(textLabel)
+
+        applyAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: measuredWidth, height: Self.badgeHeight)
+    }
+
+    func configure(_ badge: DocumentVersionBadge?) {
+        guard badge != shown else { return }
+        shown = badge
+        guard let badge = badge else {
+            isHidden = true
+            measuredWidth = 0
+            toolTip = nil
+            return
+        }
+
+        isHidden = false
+        let text = badge.shortText
+        textLabel.stringValue = text
+        cachedTextW = Self.cachedTextWidth(text)
+        unreadDot.isHidden = !badge.hasUnread
+        var w = Self.horizontalPadding * 2 + Self.iconSize + Self.elementGap + cachedTextW
+        if badge.hasUnread {
+            w += Self.dotSize + Self.elementGap
+        }
+        measuredWidth = ceil(w)
+        toolTip = badge.tooltip
+        setAccessibilityLabel(badge.tooltip)
+        applyAppearance()
+        needsLayout = true
+        invalidateIntrinsicContentSize()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        var x = Self.horizontalPadding
+        if shown?.hasUnread == true {
+            unreadDot.frame = roundedToPixels(NSRect(
+                x: x,
+                y: (h - Self.dotSize) / 2,
+                width: Self.dotSize,
+                height: Self.dotSize
+            ))
+            x += Self.dotSize + Self.elementGap
+        }
+        iconView.frame = roundedToPixels(NSRect(
+            x: x,
+            y: (h - Self.iconSize) / 2,
+            width: Self.iconSize,
+            height: Self.iconSize
+        ))
+        x += Self.iconSize + Self.elementGap
+        textLabel.place(NSRect(
+            x: x,
+            y: (h - Self.textHeight) / 2,
+            width: cachedTextW,
+            height: Self.textHeight
+        ))
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        let appearance = effectiveAppearance
+        let isUnread = shown?.hasUnread == true
+        let borderAlpha: CGFloat = isUnread ? 0.34 : 0.22
+        let bg = RedesignTheme.accentSoft
+        let border = RedesignTheme.accent.faded(borderAlpha)
+        let fg = RedesignTheme.studiumBadgeText
+
+        layer?.backgroundColor = RedesignTheme.resolveOpaque(bg, over: RedesignTheme.bgSurface, for: appearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(border, for: appearance)
+        textLabel.textColor = fg
+        iconView.contentTintColor = fg
+        unreadDot.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentText, for: appearance)
     }
 }
 
