@@ -211,7 +211,12 @@ final class AppState {
     private(set) var activeUploads: [UploadQueueItem] = []
 
     // Version Inbox
-    private(set) var versionInboxItems: [VersionInboxItem] = []
+    private(set) var versionInboxItems: [VersionInboxItem] = [] {
+        didSet {
+            versionInboxByDocID = Dictionary(uniqueKeysWithValues: versionInboxItems.map { ($0.documentId, $0) })
+        }
+    }
+    private var versionInboxByDocID: [Int: VersionInboxItem] = [:]
     private(set) var isLoadingVersionInbox: Bool = false
     private(set) var versionInboxError: String?
 
@@ -505,6 +510,27 @@ final class AppState {
 
     var unreadVersionInboxCount: Int {
         versionInboxItems.filter { $0.unread }.count
+    }
+
+    /// O(1) version badge summary for document cards and list rows (R7).
+    func versionBadge(for document: PaperlessDocument) -> DocumentVersionBadge? {
+        let docVersions = document.versions
+        let inboxItem = versionInboxByDocID[document.id]
+        let count = max(docVersions?.count ?? 0, inboxItem?.versionCount ?? 0)
+        guard count > 1 else { return nil }
+        let latestLabel: String?
+        if let inboxLabel = inboxItem?.latestVersionLabel {
+            latestLabel = inboxLabel
+        } else if let versions = docVersions, !versions.isEmpty {
+            latestLabel = versions.max { ($0.added ?? "") < ($1.added ?? "") }?.versionLabel
+        } else {
+            latestLabel = nil
+        }
+        return DocumentVersionBadge(
+            count: count,
+            hasUnread: inboxItem?.unread ?? false,
+            latestLabel: latestLabel
+        )
     }
 
     var activeUploadCount: Int {
