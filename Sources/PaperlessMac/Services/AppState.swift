@@ -8,14 +8,26 @@ enum DisplayMode: String {
 
 enum SortField: String, CaseIterable {
     case created
-    case added
     case title
+    case documentType = "document_type__name"
+    case added
+
+    /// The three quick-sort buttons shown in the filter bar (`Datum · Name · Typ`, F2).
+    static let barCases: [SortField] = [.created, .title, .documentType]
 
     var title: String {
         switch self {
         case .created: return "Datum"
+        case .title: return "Name"
+        case .documentType: return "Typ"
         case .added: return "Hinzugefügt"
-        case .title: return "Titel"
+        }
+    }
+
+    var defaultDescending: Bool {
+        switch self {
+        case .created, .added: return true
+        case .title, .documentType: return false
         }
     }
 }
@@ -295,6 +307,26 @@ final class AppState {
 
     // Detail View
     private(set) var openDocument: PaperlessDocument?
+
+    // Navigation History (T1)
+    private struct NavigationSnapshot: Equatable {
+        let destination: SidebarDestination
+        let openDocumentID: Int?
+        let searchText: String
+        let sortField: SortField
+        let sortReverse: Bool
+        let selectedTagIDs: Set<Int>
+        let correspondentFilter: QuickFilter
+        let documentTypeFilter: QuickFilter
+        let advancedFilter: AdvancedFilterState
+        let moreLikeDocumentID: Int?
+    }
+
+    private var navigationHistory = NavigationHistory<NavigationSnapshot>()
+    private var isRestoringHistory = false
+
+    var canGoBack: Bool { navigationHistory.canGoBack }
+    var canGoForward: Bool { navigationHistory.canGoForward }
 
     private var activeListTask: URLSessionDataTask?
     /// Incremented per list load; late responses of superseded loads are dropped.
@@ -614,6 +646,7 @@ final class AppState {
         resetFiltersInternal()
         destination = .allDocuments
         errorMessage = nil
+        resetNavigationHistory()
         ThumbnailCache.shared.clearMemoryCache()
         isLoading = true
         notifyChange()
@@ -640,6 +673,7 @@ final class AppState {
         resetFiltersInternal()
         destination = .allDocuments
         errorMessage = nil
+        resetNavigationHistory()
         reloadDocuments()
         refreshVersionInbox()
         refreshStudiumSummary(dataChanged: true)
@@ -658,6 +692,7 @@ final class AppState {
         isSelectionMode = false
         selectedDocumentIDs.removeAll()
         errorMessage = nil
+        navigationHistory.reset()
         DragFileManager.shared.setCacheNamespace("")
         DragFileManager.shared.clearCache()
         ThumbnailCache.shared.clearAll()
@@ -946,6 +981,7 @@ final class AppState {
             showRememberedDocuments()
             reloadDocuments()
         }
+        recordNavigationHistory()
     }
 
     /// Documents of the page left behind must not stand under the new title.
@@ -960,10 +996,12 @@ final class AppState {
         searchDebounceItem?.cancel()
         searchText = text
         if immediate {
+            recordNavigationHistory()
             reloadDocuments()
             return
         }
         let item = DispatchWorkItem { [weak self] in
+            self?.recordNavigationHistory()
             self?.reloadDocuments()
         }
         searchDebounceItem = item
@@ -975,29 +1013,34 @@ final class AppState {
             sortReverse.toggle()
         } else {
             sortField = field
-            sortReverse = (field != .title)
+            sortReverse = field.defaultDescending
         }
+        recordNavigationHistory()
         reloadDocuments()
     }
 
     func clearDocumentTypeFilters() {
         documentTypeFilter.clear()
+        recordNavigationHistory()
         reloadDocuments()
     }
 
     /// `exclude` leaves the type out right away; a plain click follows the rules of `QuickFilter`.
     func toggleDocumentType(_ id: Int, exclude: Bool = false) {
         if exclude { documentTypeFilter.toggleExclusion(of: id) } else { documentTypeFilter.click(id) }
+        recordNavigationHistory()
         reloadDocuments()
     }
 
     func clearCorrespondentFilters() {
         correspondentFilter.clear()
+        recordNavigationHistory()
         reloadDocuments()
     }
 
     func toggleCorrespondent(_ id: Int, exclude: Bool = false) {
         if exclude { correspondentFilter.toggleExclusion(of: id) } else { correspondentFilter.click(id) }
+        recordNavigationHistory()
         reloadDocuments()
     }
 
@@ -1007,11 +1050,13 @@ final class AppState {
         } else {
             selectedTagIDs.insert(id)
         }
+        recordNavigationHistory()
         reloadDocuments()
     }
 
     func updateAdvancedFilter(_ filter: AdvancedFilterState) {
         advancedFilter = filter
+        recordNavigationHistory()
         reloadDocuments()
     }
 
@@ -1028,16 +1073,19 @@ final class AppState {
         selectedDocumentIDs.removeAll()
         resetFiltersInternal()
         moreLikeDocumentID = documentId
+        recordNavigationHistory()
         reloadDocuments()
     }
 
     func clearMoreLikeFilter() {
         moreLikeDocumentID = nil
+        recordNavigationHistory()
         reloadDocuments()
     }
 
     func resetFilters() {
         resetFiltersInternal()
+        recordNavigationHistory()
         reloadDocuments()
     }
 
@@ -1131,6 +1179,7 @@ final class AppState {
         if openDocument?.id == document.id { return }
         guard mayLeaveDocument() else { return }
         openDocument = document
+        recordNavigationHistory()
         notifyChange(.openDocument)
     }
 
@@ -1151,19 +1200,138 @@ final class AppState {
     func closeDocumentDetail() {
         guard openDocument != nil, mayLeaveDocument() else { return }
         openDocument = nil
+        recordNavigationHistory()
         notifyChange(.openDocument)
     }
 
     func openPreviousDocument() {
         guard let idx = currentDocumentIndex, idx > 0, mayLeaveDocument() else { return }
         openDocument = documents[idx - 1]
+        recordNavigationHistory()
         notifyChange(.openDocument)
     }
 
     func openNextDocument() {
         guard let idx = currentDocumentIndex, idx + 1 < documents.count, mayLeaveDocument() else { return }
         openDocument = documents[idx + 1]
+        recordNavigationHistory()
         notifyChange(.openDocument)
+    }
+
+    // MARK: - History Navigation (T1)
+
+    func goBack() {
+        guard navigationHistory.canGoBack, mayLeaveDocument() else { return }
+        guard let target = navigationHistory.goBack() else { return }
+        applyHistorySnapshot(target)
+    }
+
+    func goForward() {
+        guard navigationHistory.canGoForward, mayLeaveDocument() else { return }
+        guard let target = navigationHistory.goForward() else { return }
+        applyHistorySnapshot(target)
+    }
+
+    private func currentNavigationSnapshot() -> NavigationSnapshot {
+        NavigationSnapshot(
+            destination: destination,
+            openDocumentID: openDocument?.id,
+            searchText: searchText,
+            sortField: sortField,
+            sortReverse: sortReverse,
+            selectedTagIDs: selectedTagIDs,
+            correspondentFilter: correspondentFilter,
+            documentTypeFilter: documentTypeFilter,
+            advancedFilter: advancedFilter,
+            moreLikeDocumentID: moreLikeDocumentID
+        )
+    }
+
+    private func recordNavigationHistory() {
+        guard !isRestoringHistory else { return }
+        navigationHistory.push(currentNavigationSnapshot())
+    }
+
+    private func resetNavigationHistory() {
+        navigationHistory.reset(to: currentNavigationSnapshot())
+    }
+
+    private func applyHistorySnapshot(_ snap: NavigationSnapshot) {
+        isRestoringHistory = true
+        defer { isRestoringHistory = false }
+
+        let listChanged = destination != snap.destination
+            || searchText != snap.searchText
+            || sortField != snap.sortField
+            || sortReverse != snap.sortReverse
+            || selectedTagIDs != snap.selectedTagIDs
+            || correspondentFilter != snap.correspondentFilter
+            || documentTypeFilter != snap.documentTypeFilter
+            || advancedFilter != snap.advancedFilter
+            || moreLikeDocumentID != snap.moreLikeDocumentID
+
+        searchDebounceItem?.cancel()
+        destination = snap.destination
+        searchText = snap.searchText
+        sortField = snap.sortField
+        sortReverse = snap.sortReverse
+        selectedTagIDs = snap.selectedTagIDs
+        correspondentFilter = snap.correspondentFilter
+        documentTypeFilter = snap.documentTypeFilter
+        advancedFilter = snap.advancedFilter
+        moreLikeDocumentID = snap.moreLikeDocumentID
+        isSelectionMode = false
+        selectedDocumentIDs.removeAll()
+        errorMessage = nil
+
+        if let docID = snap.openDocumentID {
+            if openDocument?.id != docID {
+                if let existing = documents.first(where: { $0.id == docID }) {
+                    openDocument = existing
+                } else if isDemoMode, let existing = demoStore.dataset.documents.first(where: { $0.id == docID }) {
+                    openDocument = existing
+                } else {
+                    openDocument = nil
+                    fetchFullDocument(id: docID) { [weak self] result in
+                        guard let self = self else { return }
+                        if case .success(let doc) = result, self.navigationHistory.current?.openDocumentID == docID {
+                            self.openDocument = doc
+                            self.notifyChange(.openDocument)
+                        }
+                    }
+                }
+            }
+        } else {
+            openDocument = nil
+        }
+
+        if listChanged {
+            switch destination {
+            case .dashboard:
+                showRememberedDocuments()
+                reloadDocuments()
+                refreshTasks()
+            case .tasks:
+                refreshTasks()
+            case .trash:
+                refreshTrash()
+            case .manage, .settings:
+                break
+            case .studiumCalendar, .studiumEvents, .studiumProblems, .studiumSettings:
+                refreshStudiumSummary()
+            default:
+                showRememberedDocuments()
+                reloadDocuments()
+            }
+        }
+        notifyChange()
+    }
+
+    /// For demo screenshots only: shows fictional upload progress in the top bar (T7).
+    func setDemoUploads(_ items: [UploadQueueItem]) {
+        guard isDemoMode else { return }
+        activeUploads = items
+        notifyChange(.uploads)
     }
 
     func refreshAll() {

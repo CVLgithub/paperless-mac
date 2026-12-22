@@ -762,12 +762,23 @@ public struct DemoDataset {
         ) -> [PaperlessDocument] {
             let keys = documents.map(key)
             return documents.indices
-                .sorted { reverse ? !isAscending(keys[$0], keys[$1]) : isAscending(keys[$0], keys[$1]) }
+                .sorted { reverse ? isAscending(keys[$1], keys[$0]) : isAscending(keys[$0], keys[$1]) }
                 .map { documents[$0] }
         }
         switch sortField {
         case "title":
             return order({ $0.displayTitle }, { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
+        case "document_type__name":
+            let typeNames = Dictionary(uniqueKeysWithValues: dataset.documentTypes.map { ($0.id, $0.name) })
+            return order({ doc -> (Int, String) in
+                if let id = doc.documentType, let name = typeNames[id], !name.isEmpty {
+                    return (0, name)
+                }
+                return (1, "")
+            }, { a, b in
+                if a.0 != b.0 { return a.0 < b.0 }
+                return a.1.localizedCaseInsensitiveCompare(b.1) == .orderedAscending
+            })
         case "added":
             return order({ DateFormatting.parsePaperlessDate($0.added) ?? .distantPast }, { $0 < $1 })
         case "archive_serial_number":

@@ -152,6 +152,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // 4. Gehe zu
         let goItem = NSMenuItem()
         let goMenu = NSMenu(title: "Gehe zu")
+        goMenu.addItem(withTitle: "Zurück", action: #selector(goBack), keyEquivalent: "[")
+        goMenu.addItem(withTitle: "Vorwärts", action: #selector(goForward), keyEquivalent: "]")
+        goMenu.addItem(.separator())
         let dashItem = NSMenuItem(title: "Startseite", action: #selector(goDashboard), keyEquivalent: "H")
         dashItem.keyEquivalentModifierMask = [.command, .shift]
         goMenu.addItem(dashItem)
@@ -253,6 +256,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return hasData
         case #selector(resetFilters):
             return !hasOpenDocument && state.destination.isDocumentListDestination && state.hasActiveFilters
+        case #selector(goBack):
+            return state.canGoBack && !isBlocked
+        case #selector(goForward):
+            return state.canGoForward && !isBlocked
         case #selector(setGridMode), #selector(setListMode):
             return !hasOpenDocument && state.destination.isDocumentListDestination
         case #selector(openLogin), #selector(openDemoMode), #selector(focusSearch),
@@ -292,6 +299,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func toggleGlassEffects() { state.isGlassEnabled.toggle() }
     @objc private func resetFilters() { state.resetFilters() }
 
+    @objc private func goBack() { state.goBack() }
+    @objc private func goForward() { state.goForward() }
     @objc private func goDashboard() { state.selectDestination(.dashboard) }
     @objc private func goInbox() { state.selectDestination(.inbox) }
     @objc private func goAllDocuments() { state.selectDestination(.allDocuments) }
