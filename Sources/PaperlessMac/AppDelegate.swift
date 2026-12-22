@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let state = AppState()
     private var mainWindowController: MainWindowController?
     private var benchmarkRunner: BenchmarkRunner?
+    private var workflowBenchmark: WorkflowBenchmark?
     private var glassMenuItem: NSMenuItem?
     private var gridMenuItem: NSMenuItem?
     private var listMenuItem: NSMenuItem?
@@ -17,6 +18,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if let resultPath = argumentValue(after: "--benchmark") {
             benchmarkRunner = BenchmarkRunner(outputURL: URL(fileURLWithPath: resultPath))
             benchmarkRunner?.start()
+            return
+        }
+        // The same for the PDF editor and the study pages: `PaperlessMac --benchmark-editor /path/to/result.json`
+        if let resultPath = argumentValue(after: "--benchmark-editor") {
+            workflowBenchmark = WorkflowBenchmark(outputURL: URL(fileURLWithPath: resultPath))
+            workflowBenchmark?.start()
             return
         }
 

@@ -1,0 +1,56 @@
+name: Editor Benchmark
+
+# Measures the PDF editor and the study pages, which the UI benchmark leaves out. `BASE` is the
+# commit with this measurement and the code from before the changes; both versions run on the same
+# runner in turns.
+on:
+  push:
+    branches:
+      - 'bench/**'
+
+env:
+  BASE: ''
+
+concurrency:
+  group: editor-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: head
+          fetch-depth: 0
+      - name: Build release binaries
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          if [[ -n "$BASE" ]]; then git -C head worktree add ../base "$BASE"; fi
+          for dir in base head; do
+            [[ -d "$dir" ]] || continue
+            (cd "$dir" && swift build -c release --product PaperlessMac)
+          done
+      - name: Measure (invented data only)
+        run: |
+          mkdir -p results/base results/head
+          for round in 1 2 3; do
+            for dir in base head; do
+              [[ -d "$dir" ]] || continue
+              "$dir/.build/release/PaperlessMac" --benchmark-editor "$PWD/results/$dir/round-$round.json" \
+                | tee "results/$dir/log-$round.txt"
+            done
+          done
+          if [[ -d base ]]; then
+            python3 head/scripts/benchmark_report.py results/base results/head | tee results/report.md
+          else
+            python3 head/scripts/benchmark_report.py results/head | tee results/report.md
+          fi
+          cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: editor-benchmark-results
+          path: results
+          retention-days: 30
