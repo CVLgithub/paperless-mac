@@ -27,13 +27,13 @@ final class BulkActionBarView: NSView {
     private let tagsButton = BulkActionButton(style: .ghost, icon: .tag, title: "Tags")
     private let correspondentButton = BulkActionButton(style: .ghost, icon: .building, title: "Korrespondent")
     private let documentTypeButton = BulkActionButton(style: .ghost, icon: .document, title: "Dokumenttyp")
-    private let storagePathButton = BulkActionButton(style: .ghost, icon: .folder, title: "Speicherpfad")
     private let mergeButton = BulkActionButton(style: .primary, icon: .merge, title: "Zusammenführen")
-    private let moreButton = BulkActionButton(style: .iconCircle, icon: .more, title: nil)
     private let trashButton = BulkActionButton(style: .danger, icon: .trash, title: "Papierkorb")
+    private let moreButton = BulkActionButton(style: .iconCircle, icon: .more, title: nil)
     private let closeButton = BulkActionButton(style: .iconCircle, icon: .close, title: nil)
 
     private var isBusy: Bool = false
+    private var lastShadowSize: NSSize = .zero
 
     init(state: AppState, hostWindowProvider: @escaping () -> NSWindow?) {
         self.state = state
@@ -51,8 +51,8 @@ final class BulkActionBarView: NSView {
 
     /// Narrow windows show the taxonomy actions as icons (their tooltips keep the names).
     func updateCompactMode(availableWidth: CGFloat) {
-        let compact = availableWidth < 960
-        for button in [tagsButton, correspondentButton, documentTypeButton, storagePathButton] {
+        let compact = availableWidth < 920
+        for button in [tagsButton, correspondentButton, documentTypeButton] {
             button.showsIconOnly = compact
         }
     }
@@ -69,7 +69,7 @@ final class BulkActionBarView: NSView {
 
         let hasSelection = count > 0 && !isBusy
         for button in [
-            tagsButton, correspondentButton, documentTypeButton, storagePathButton, moreButton, trashButton
+            tagsButton, correspondentButton, documentTypeButton, moreButton, trashButton
         ] {
             setEnabled(button, hasSelection)
         }
@@ -86,6 +86,7 @@ final class BulkActionBarView: NSView {
 
     private func setup() {
         wantsLayer = true
+        shadow = NSShadow()
         layer?.masksToBounds = false
 
         glassSurface.isGlassEnabled = state.isGlassEnabled
@@ -94,8 +95,8 @@ final class BulkActionBarView: NSView {
 
         contentStack.orientation = .horizontal
         contentStack.alignment = .centerY
-        contentStack.spacing = 5
-        contentStack.edgeInsets = NSEdgeInsets(top: 7, left: 14, bottom: 7, right: 10)
+        contentStack.spacing = 6
+        contentStack.edgeInsets = NSEdgeInsets(top: 6, left: 16, bottom: 6, right: 10)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         glassSurface.addSubview(contentStack)
 
@@ -120,6 +121,7 @@ final class BulkActionBarView: NSView {
         )
         selectAllButton.target = self
         selectAllButton.action = #selector(selectAllClicked)
+        selectAllButton.setAccessibilityLabel("Alle auswählen")
         summaryStack.addArrangedSubview(selectAllButton)
 
         contentStack.addArrangedSubview(summaryStack)
@@ -129,7 +131,7 @@ final class BulkActionBarView: NSView {
         configureDivider(leftDivider)
         contentStack.addArrangedSubview(leftDivider)
 
-        // Action buttons
+        // Action buttons (L8: Speicherpfad moved to `…` menu; `…` sits behind Papierkorb)
         tagsButton.toolTip = "Tags hinzufügen oder entfernen"
         tagsButton.target = self
         tagsButton.action = #selector(tagsClicked(_:))
@@ -145,36 +147,34 @@ final class BulkActionBarView: NSView {
         documentTypeButton.action = #selector(documentTypeClicked(_:))
         contentStack.addArrangedSubview(documentTypeButton)
 
-        storagePathButton.toolTip = "Speicherpfad zuweisen"
-        storagePathButton.target = self
-        storagePathButton.action = #selector(storagePathClicked(_:))
-        contentStack.addArrangedSubview(storagePathButton)
-
         mergeButton.toolTip = "Ausgewählte Dokumente zusammenführen"
         mergeButton.target = self
         mergeButton.action = #selector(mergeClicked)
         contentStack.addArrangedSubview(mergeButton)
-
-        moreButton.toolTip = "Weitere Aktionen (Drehen, OCR, Versionen)"
-        moreButton.target = self
-        moreButton.action = #selector(moreClicked(_:))
-        contentStack.addArrangedSubview(moreButton)
 
         trashButton.toolTip = "In den Papierkorb verschieben"
         trashButton.target = self
         trashButton.action = #selector(trashClicked)
         contentStack.addArrangedSubview(trashButton)
 
+        moreButton.toolTip = "Weitere Aktionen (Speicherpfad, Drehen, OCR, Versionen)"
+        moreButton.setAccessibilityLabel("Weitere Aktionen")
+        moreButton.target = self
+        moreButton.action = #selector(moreClicked(_:))
+        contentStack.addArrangedSubview(moreButton)
+
         // Right divider
         configureDivider(rightDivider)
         contentStack.addArrangedSubview(rightDivider)
 
         closeButton.toolTip = "Auswahl aufheben"
+        closeButton.setAccessibilityLabel("Auswahl aufheben")
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
         contentStack.addArrangedSubview(closeButton)
 
         NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 52),
             glassSurface.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassSurface.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassSurface.topAnchor.constraint(equalTo: topAnchor),
@@ -187,6 +187,14 @@ final class BulkActionBarView: NSView {
         ])
 
         applyColors()
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.size != lastShadowSize else { return }
+        lastShadowSize = bounds.size
+        let r = min(20, bounds.width / 2, bounds.height / 2)
+        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil)
     }
 
     private func configureDivider(_ divider: NSView) {
@@ -208,6 +216,7 @@ final class BulkActionBarView: NSView {
         let dividerColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         leftDivider.layer?.backgroundColor = dividerColor
         rightDivider.layer?.backgroundColor = dividerColor
+        RedesignTheme.Shadow.floating.apply(to: layer, appearance: appearance)
     }
 
     // MARK: - Actions
@@ -333,7 +342,7 @@ final class BulkActionBarView: NSView {
         popupMenu(menu, relativeTo: sender)
     }
 
-    @objc private func storagePathClicked(_ sender: NSButton) {
+    private func buildStoragePathSubmenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -360,7 +369,7 @@ final class BulkActionBarView: NSView {
             }
         }
 
-        popupMenu(menu, relativeTo: sender)
+        return menu
     }
 
     @objc private func mergeClicked() {
@@ -433,6 +442,14 @@ final class BulkActionBarView: NSView {
         let menu = NSMenu()
         menu.autoenablesItems = false
         let count = state.selectedDocumentIDs.count
+
+        // L8: Storage Path moved into the overflow menu.
+        let storageRoot = NSMenuItem(title: "Speicherpfad", action: nil, keyEquivalent: "")
+        storageRoot.image = VectorIcons.icon(.folder, size: 13, template: true)
+        storageRoot.submenu = buildStoragePathSubmenu()
+        menu.addItem(storageRoot)
+
+        menu.addItem(NSMenuItem.separator())
 
         let rotateIcon = VectorIcons.icon(.rotateRight, size: 13, template: true)
         menu.addItem(makeActionMenuItem(title: "Um 90° im Uhrzeigersinn drehen", image: rotateIcon) { [weak self] in
