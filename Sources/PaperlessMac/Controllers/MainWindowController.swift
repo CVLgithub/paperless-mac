@@ -278,6 +278,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         shownPage = page
         if let view = pageViews[page] {
             view.isHidden = false
+            if page == .documents, listWorkspace.bounds.width > 100,
+               abs(listWorkspace.bounds.width - filterBarWidth) > 0.5 {
+                updateFilterBarMetrics()
+            }
             return
         }
         let view = makeView(for: page)
@@ -1049,16 +1053,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 snap("15b-correspondents-expanded-light.png")
                 self.filterBar.setCorrespondentsExpanded(false)
                 self.state.resetFilters()
-                // T7 + T6: Active upload ring pill + glass disabled (solid topBar fallback) while scrolled.
+                // T7 + T6: Active upload ring pill + glass disabled (solid topBar fallback).
                 self.window?.setContentSize(NSSize(width: 1320, height: 840))
                 self.state.isGlassEnabled = false
                 self.state.setDemoUploads([
                     UploadQueueItem(id: UUID(), fileName: "Beispielrechnung.pdf", progress: 0.64, status: .uploading, taskId: nil)
                 ])
-                self.window?.layoutIfNeeded()
-                self.gridVC.scrollToOffset(240)
             },
             {
+                self.window?.layoutIfNeeded()
+                self.gridVC.scrollToOffset(240)
                 snap("16-upload-ring-and-no-glass-light.png")
                 self.state.setDemoUploads([])
                 self.state.isGlassEnabled = true
@@ -1376,10 +1380,9 @@ private final class ListWorkspaceView: NSView {
 
     override func layout() {
         super.layout()
-        if bounds.width > 100, abs(bounds.width - lastWidth) > 0.5 {
-            lastWidth = bounds.width
-            onWidthChanged?(bounds.width)
-        }
+        guard !isHidden, bounds.width > 100, abs(bounds.width - lastWidth) > 0.5 else { return }
+        lastWidth = bounds.width
+        onWidthChanged?(bounds.width)
     }
 }
 

@@ -491,6 +491,34 @@ private final class DocumentListRowCellView: NSTableCellView {
     /// Room the title leaves for a badge even where there is none.
     private static let emptyBadgeWidth = StudiumBadgeView().fittingSize.width
     private static let white = NSColor.white.cgColor
+    private static let typeFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+    private static let checkboxSize: NSSize = NSButton(checkboxWithTitle: "", target: nil, action: nil).intrinsicContentSize
+    private static let titleHeight: CGFloat = measureLineHeight(font: RedesignTheme.fontRowTitle)
+    private static let correspondentHeight: CGFloat = measureLineHeight(font: RedesignTheme.fontMeta)
+    private static let dateHeight: CGFloat = measureLineHeight(font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular))
+    private static let pagesHeight: CGFloat = measureLineHeight(font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular))
+    private static let typeHeight: CGFloat = measureLineHeight(font: typeFont)
+    private static let typeSizingLabel: NSTextField = {
+        let lbl = NSTextField(labelWithString: "")
+        lbl.font = typeFont
+        return lbl
+    }()
+    private static var typeWidthCache: [String: CGFloat] = [:]
+
+    private static func measureLineHeight(font: NSFont) -> CGFloat {
+        let lbl = NSTextField(labelWithString: "Ag")
+        lbl.font = font
+        return lbl.intrinsicContentSize.height
+    }
+
+    private static func cachedTypeTextWidth(_ text: String) -> CGFloat {
+        if let known = typeWidthCache[text] { return known }
+        typeSizingLabel.stringValue = text
+        let w = typeSizingLabel.intrinsicContentSize.width
+        if typeWidthCache.count > 500 { typeWidthCache.removeAll() }
+        typeWidthCache[text] = w
+        return w
+    }
 
     private let cardView = NSView()
     private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
@@ -593,34 +621,33 @@ private final class DocumentListRowCellView: NSTableCellView {
 
         func centered(_ height: CGFloat) -> CGFloat { (card.height - height) / 2 }
 
-        let checkboxSize = checkbox.intrinsicContentSize
         checkbox.place(NSRect(
-            x: 12, y: centered(checkboxSize.height), width: checkboxSize.width, height: checkboxSize.height
+            x: 12, y: centered(Self.checkboxSize.height), width: Self.checkboxSize.width, height: Self.checkboxSize.height
         ))
         let thumbX: CGFloat = shown?.isSelectionMode == true ? 36 : 12
         thumbWrap.frame = NSRect(x: thumbX, y: centered(44), width: 34, height: 44)
         thumbView.frame = thumbWrap.bounds
 
         // From the right edge towards the title.
-        let dateHeight = dateLabel.intrinsicContentSize.height
         var right = card.width - 14
-        dateLabel.place(NSRect(x: right - 82, y: centered(dateHeight), width: 82, height: dateHeight))
+        dateLabel.place(NSRect(x: right - 82, y: centered(Self.dateHeight), width: 82, height: Self.dateHeight))
         right -= 82 + 10
-        let pagesHeight = pagesLabel.intrinsicContentSize.height
-        pagesLabel.place(NSRect(x: right - 42, y: centered(pagesHeight), width: 42, height: pagesHeight))
+        pagesLabel.place(NSRect(x: right - 42, y: centered(Self.pagesHeight), width: 42, height: Self.pagesHeight))
         right -= 42 + 12
 
-        let typeSize = typeLabel.intrinsicContentSize
-        let typeWidth = min(112, typeSize.width + 18)
-        let typeX = right - typeWidth
-        typeBadge.frame = roundedToPixels(NSRect(x: typeX, y: centered(21), width: typeWidth, height: 21))
-        typeLabel.place(NSRect(
-            x: typeX + 9 - typeBadge.frame.minX,
-            y: roundedToPixel(centered(typeSize.height)) - typeBadge.frame.minY,
-            width: typeWidth - 18,
-            height: typeSize.height
-        ))
-        right -= typeWidth + 10
+        if !typeBadge.isHidden, let typeName = shown?.typeName {
+            let textWidth = Self.cachedTypeTextWidth(typeName)
+            let typeWidth = min(112, textWidth + 18)
+            let typeX = right - typeWidth
+            typeBadge.frame = roundedToPixels(NSRect(x: typeX, y: centered(21), width: typeWidth, height: 21))
+            typeLabel.place(NSRect(
+                x: typeX + 9 - typeBadge.frame.minX,
+                y: roundedToPixel(centered(Self.typeHeight)) - typeBadge.frame.minY,
+                width: typeWidth - 18,
+                height: Self.typeHeight
+            ))
+            right -= typeWidth + 10
+        }
 
         let pills = tagPills.filter { !$0.isHidden }
         for pill in pills.reversed() {
@@ -642,13 +669,11 @@ private final class DocumentListRowCellView: NSTableCellView {
         right -= 10
 
         let textX = thumbX + 34 + 12
-        let titleSize = titleLabel.intrinsicContentSize
-        let titleY = card.height - 12 - titleSize.height
+        let titleY = card.height - 12 - Self.titleHeight
         let limit = max(0, right - textX)
-        titleLabel.place(NSRect(x: textX, y: titleY, width: min(titleSize.width, limit), height: titleSize.height))
-        let nameSize = correspondentLabel.intrinsicContentSize
+        titleLabel.place(NSRect(x: textX, y: titleY, width: limit, height: Self.titleHeight))
         correspondentLabel.place(NSRect(
-            x: textX, y: titleY - 2 - nameSize.height, width: min(nameSize.width, limit), height: nameSize.height
+            x: textX, y: titleY - 2 - Self.correspondentHeight, width: limit, height: Self.correspondentHeight
         ))
     }
 
@@ -758,9 +783,28 @@ private final class DocumentListRowCellView: NSTableCellView {
 
 /// Tag name with its coloured dot. Kept and filled anew instead of being rebuilt for each row.
 private final class TagPillView: NSView {
+    private static let labelFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+    private static let sizingLabel: NSTextField = {
+        let lbl = NSTextField(labelWithString: "Ag")
+        lbl.font = labelFont
+        return lbl
+    }()
+    private static let labelHeight: CGFloat = sizingLabel.intrinsicContentSize.height
+    private static var textWidths: [String: CGFloat] = [:]
+
+    private static func textWidth(for text: String) -> CGFloat {
+        if let known = textWidths[text] { return known }
+        sizingLabel.stringValue = text
+        let w = sizingLabel.intrinsicContentSize.width
+        if textWidths.count > 1000 { textWidths.removeAll() }
+        textWidths[text] = w
+        return w
+    }
+
     private let dot = NSView()
     private let label = NSTextField(labelWithString: "")
     private var shown: DocumentCardModel.TagDot?
+    private var textWidthValue: CGFloat = 0
     private(set) var width: CGFloat = 0
 
     override init(frame frameRect: NSRect) {
@@ -770,7 +814,7 @@ private final class TagPillView: NSView {
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3.25
         addSubview(dot)
-        label.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        label.font = Self.labelFont
         label.textColor = RedesignTheme.textPrimary
         addSubview(label)
         applyColors()
@@ -782,7 +826,8 @@ private final class TagPillView: NSView {
         guard tag != shown else { return }
         shown = tag
         label.stringValue = tag.name
-        width = 18.5 + label.intrinsicContentSize.width + 8
+        textWidthValue = Self.textWidth(for: tag.name)
+        width = 18.5 + textWidthValue + 8
         applyColors()
     }
 
@@ -792,7 +837,7 @@ private final class TagPillView: NSView {
         frame = rounded(NSRect(x: x, y: centerY - 10.5, width: width, height: 21))
         dot.frame = rounded(NSRect(x: x + 7, y: centerY - 3.25, width: 6.5, height: 6.5))
             .offsetBy(dx: -frame.minX, dy: -frame.minY)
-        let size = label.intrinsicContentSize
+        let size = NSSize(width: textWidthValue, height: Self.labelHeight)
         let text = rounded(NSRect(x: x + 18.5, y: centerY - size.height / 2, width: size.width, height: size.height))
         label.place(NSRect(origin: text.offsetBy(dx: -frame.minX, dy: -frame.minY).origin, size: size))
     }

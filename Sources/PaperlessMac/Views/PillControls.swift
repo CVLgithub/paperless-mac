@@ -43,7 +43,6 @@ final class PillIconButton: NSButton {
         super.init(frame: .zero)
         isBordered = false
         wantsLayer = true
-        shadow = NSShadow()
         layer?.masksToBounds = false
         imageHugsTitle = true
         layer?.cornerRadius = height / 2
@@ -83,7 +82,7 @@ final class PillIconButton: NSButton {
     }
 
     private func updateShadowPathIfNeeded() {
-        guard bounds.size != lastShadowSize else { return }
+        guard shadow != nil, bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(buttonHeight / 2, bounds.width / 2, bounds.height / 2)
@@ -119,6 +118,7 @@ final class PillIconButton: NSButton {
 
         switch effectiveStyle {
         case .primary:
+            if shadow != nil { shadow = nil }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.accentHover : RedesignTheme.accent,
                 for: appearance
@@ -130,6 +130,7 @@ final class PillIconButton: NSButton {
             titleWeight = .semibold
 
         case .accentSoft:
+            if shadow != nil { shadow = nil }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
                 for: appearance
@@ -141,6 +142,7 @@ final class PillIconButton: NSButton {
             titleWeight = .semibold
 
         case .neutral:
+            if shadow != nil { shadow = nil }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill,
                 for: appearance
@@ -152,6 +154,10 @@ final class PillIconButton: NSButton {
             titleWeight = .medium
 
         case .surface:
+            if shadow == nil {
+                shadow = NSShadow()
+                lastShadowSize = .zero
+            }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.bgSurfaceHover : RedesignTheme.bgSurface,
                 for: appearance
@@ -159,6 +165,7 @@ final class PillIconButton: NSButton {
             layer?.borderWidth = 1
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
             RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
+            updateShadowPathIfNeeded()
             foreground = isHovered ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
             titleWeight = .medium
         }
@@ -203,7 +210,6 @@ final class PillTextButton: NSButton {
         self.title = title
         isBordered = false
         wantsLayer = true
-        shadow = NSShadow()
         layer?.masksToBounds = false
         layer?.cornerRadius = height / 2
         font = NSFont.systemFont(ofSize: 12.5, weight: style == .primary ? .semibold : .medium)
@@ -231,7 +237,11 @@ final class PillTextButton: NSButton {
 
     override func layout() {
         super.layout()
-        guard bounds.size != lastShadowSize else { return }
+        updateShadowPathIfNeeded()
+    }
+
+    private func updateShadowPathIfNeeded() {
+        guard shadow != nil, bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(buttonHeight / 2, bounds.width / 2, bounds.height / 2)
@@ -266,6 +276,7 @@ final class PillTextButton: NSButton {
 
         switch style {
         case .primary:
+            if shadow != nil { shadow = nil }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.accentHover : RedesignTheme.accent,
                 for: appearance
@@ -277,6 +288,7 @@ final class PillTextButton: NSButton {
             weight = .semibold
 
         case .accentSoft:
+            if shadow != nil { shadow = nil }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
                 for: appearance
@@ -288,6 +300,7 @@ final class PillTextButton: NSButton {
             weight = .semibold
 
         case .neutral:
+            if shadow != nil { shadow = nil }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill,
                 for: appearance
@@ -299,6 +312,10 @@ final class PillTextButton: NSButton {
             weight = .medium
 
         case .surface:
+            if shadow == nil {
+                shadow = NSShadow()
+                lastShadowSize = .zero
+            }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.bgSurfaceHover : RedesignTheme.bgSurface,
                 for: appearance
@@ -306,6 +323,7 @@ final class PillTextButton: NSButton {
             layer?.borderWidth = 1
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
             RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
+            updateShadowPathIfNeeded()
             foreground = RedesignTheme.textPrimary
             weight = .medium
         }
@@ -663,12 +681,22 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
             for: appearance
         )
         if isFocused {
+            if shadow != nil { shadow = nil }
             layer?.shadowOpacity = 0
             focusRingLayer.strokeColor = RedesignTheme.resolveCGColor(RedesignTheme.accentRing, for: appearance)
             focusRingLayer.isHidden = false
         } else {
             focusRingLayer.isHidden = true
+            if shadow == nil {
+                shadow = NSShadow()
+                lastLayoutSize = .zero
+            }
             RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
+            if bounds.width > 0, bounds.height > 0, bounds.size != lastLayoutSize {
+                lastLayoutSize = bounds.size
+                let radius = min(pillHeight / 2, bounds.width / 2, bounds.height / 2)
+                layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            }
         }
         shortcutChip.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
         shortcutChip.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
@@ -867,7 +895,6 @@ private final class PillSegmentItemButton: NSButton {
         super.init(frame: .zero)
         isBordered = false
         wantsLayer = true
-        shadow = NSShadow()
         layer?.masksToBounds = false
         layer?.cornerRadius = height / 2
         imagePosition = .imageTrailing
@@ -959,7 +986,7 @@ private final class PillSegmentItemButton: NSButton {
                 height: textSize.height
             )
         }
-        guard bounds.size != lastShadowSize else { return }
+        guard shadow != nil, bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(itemHeight / 2, bounds.width / 2, bounds.height / 2)
@@ -992,8 +1019,17 @@ private final class PillSegmentItemButton: NSButton {
         let appearance = effectiveAppearance
         contentTintColor = RedesignTheme.accentText
         if config.isSelected {
+            if shadow == nil {
+                shadow = NSShadow()
+                lastShadowSize = .zero
+            }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSegmentedActive, for: appearance)
             RedesignTheme.Shadow.segment.apply(to: layer, appearance: appearance)
+            if bounds.width > 0, bounds.height > 0, bounds.size != lastShadowSize {
+                lastShadowSize = bounds.size
+                let radius = min(itemHeight / 2, bounds.width / 2, bounds.height / 2)
+                layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            }
             attributedTitle = NSAttributedString(
                 string: config.icon != nil ? config.title + " " : config.title,
                 attributes: [
@@ -1002,6 +1038,7 @@ private final class PillSegmentItemButton: NSButton {
                 ]
             )
         } else {
+            if shadow != nil { shadow = nil }
             layer?.backgroundColor = NSColor.clear.cgColor
             layer?.shadowOpacity = 0
             attributedTitle = NSAttributedString(
@@ -1146,6 +1183,7 @@ final class BadgeIconButton: NSButton {
     private func applyColors() {
         let appearance = effectiveAppearance
         if isActiveState {
+            if shadow != nil { shadow = nil }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
                 for: appearance
@@ -1154,12 +1192,21 @@ final class BadgeIconButton: NSButton {
             layer?.shadowOpacity = 0
             contentTintColor = RedesignTheme.accentText
         } else {
+            if shadow == nil {
+                shadow = NSShadow()
+                lastShadowSize = .zero
+            }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.bgPill : RedesignTheme.bgSurface,
                 for: appearance
             )
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
             RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
+            if bounds.width > 0, bounds.height > 0, bounds.size != lastShadowSize {
+                lastShadowSize = bounds.size
+                let radius = min(buttonSize / 2, bounds.width / 2, bounds.height / 2)
+                layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            }
             contentTintColor = (isHovered || badgeCount > 0) ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
         }
 

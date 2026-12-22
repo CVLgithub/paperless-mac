@@ -478,6 +478,39 @@ final class DocumentCardItem: NSCollectionViewItem {
     private static let uncheckedFill = NSColor(white: 0.1, alpha: 0.45).cgColor
     private static let uncheckedBorder = NSColor.white.withAlphaComponent(0.9).cgColor
     private static let white = NSColor.white.cgColor
+    private static let dateFont = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+    private static let microSizingLabel: NSTextField = {
+        let lbl = NSTextField(labelWithString: "Ag")
+        lbl.font = RedesignTheme.fontMicro
+        return lbl
+    }()
+    private static let dateSizingLabel: NSTextField = {
+        let lbl = NSTextField(labelWithString: "22.12.2026")
+        lbl.font = dateFont
+        return lbl
+    }()
+    private static let microTextHeight: CGFloat = microSizingLabel.intrinsicContentSize.height
+    private static let dateTextHeight: CGFloat = dateSizingLabel.intrinsicContentSize.height
+    private static var microWidths: [String: CGFloat] = [:]
+    private static var dateWidths: [String: CGFloat] = [:]
+
+    private static func cachedMicroWidth(_ text: String) -> CGFloat {
+        if let known = microWidths[text] { return known }
+        microSizingLabel.stringValue = text
+        let w = microSizingLabel.intrinsicContentSize.width
+        if microWidths.count > 500 { microWidths.removeAll() }
+        microWidths[text] = w
+        return w
+    }
+
+    private static func cachedDateWidth(_ text: String) -> CGFloat {
+        if let known = dateWidths[text] { return known }
+        dateSizingLabel.stringValue = text
+        let w = dateSizingLabel.intrinsicContentSize.width
+        if dateWidths.count > 1000 { dateWidths.removeAll() }
+        dateWidths[text] = w
+        return w
+    }
 
     private let sheetShadowWrapper = CardShadowView(cornerRadius: RedesignTheme.radiusMD)
     private let sheetView = NSView()
@@ -507,6 +540,7 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var onOpen: (() -> Void)?
     private var onExport: (() -> Void)?
     private var onToggleSelect: (() -> Void)?
+    private var cachedTitleMeasure: (title: String, maxWidth: CGFloat, size: NSSize)?
     private var isBulkChecked: Bool { shown?.isChecked == true }
     fileprivate var shownDocumentID: Int? { shown?.documentID }
 
@@ -563,7 +597,7 @@ final class DocumentCardItem: NSCollectionViewItem {
         titleLabel.cell?.truncatesLastVisibleLine = true
         root.addSubview(titleLabel)
 
-        dateLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        dateLabel.font = Self.dateFont
         dateLabel.textColor = RedesignTheme.textSecondary
         root.addSubview(dateLabel)
 
@@ -592,35 +626,44 @@ final class DocumentCardItem: NSCollectionViewItem {
         }
 
         var typeLimit = bounds.width - 16
-        if !pageBadge.isHidden {
-            let size = pageBadgeLabel.intrinsicContentSize
-            let width = size.width + 14
+        if !pageBadge.isHidden, let pages = shown?.pages {
+            let textW = Self.cachedMicroWidth(pages)
+            let width = textW + 14
             pageBadge.frame = NSRect(x: bounds.width - 8 - width, y: 8, width: width, height: 19)
-            pageBadgeLabel.place(NSRect(x: 7, y: (19 - size.height) / 2, width: size.width, height: size.height))
+            pageBadgeLabel.place(NSRect(x: 7, y: (19 - Self.microTextHeight) / 2, width: textW, height: Self.microTextHeight))
             typeLimit -= width + 6
         }
-        if !typeBadge.isHidden {
-            let size = typeBadgeLabel.intrinsicContentSize
-            let width = max(14, min(size.width + 14, typeLimit))
+        if !typeBadge.isHidden, let typeName = shown?.typeName {
+            let textW = Self.cachedMicroWidth(typeName)
+            let width = max(14, min(textW + 14, typeLimit))
             typeBadge.frame = NSRect(x: 8, y: 8, width: width, height: 19)
-            typeBadgeLabel.place(NSRect(x: 7, y: (19 - size.height) / 2, width: width - 14, height: size.height))
+            typeBadgeLabel.place(NSRect(x: 7, y: (19 - Self.microTextHeight) / 2, width: width - 14, height: Self.microTextHeight))
         }
 
         // Only as wide as its text: with the same line breaks, a new card width needs no redrawing.
         let titleWidth = max(0, bounds.width - 4)
-        if titleLabel.preferredMaxLayoutWidth != titleWidth { titleLabel.preferredMaxLayoutWidth = titleWidth }
-        let titleSize = titleLabel.intrinsicContentSize
+        let titleText = shown?.title ?? ""
+        let titleSize: NSSize
+        if let cached = cachedTitleMeasure, cached.title == titleText, abs(cached.maxWidth - titleWidth) < 0.5 {
+            titleSize = cached.size
+        } else {
+            if titleLabel.preferredMaxLayoutWidth != titleWidth { titleLabel.preferredMaxLayoutWidth = titleWidth }
+            let measured = titleLabel.intrinsicContentSize
+            cachedTitleMeasure = (titleText, titleWidth, measured)
+            titleSize = measured
+        }
         let titleY = sheetFrame.minY - 8 - titleSize.height
         titleLabel.place(NSRect(x: 2, y: titleY, width: min(titleSize.width, titleWidth), height: titleSize.height))
 
-        let dateSize = dateLabel.intrinsicContentSize
-        let dateY = titleY - 3 - dateSize.height
-        dateLabel.place(NSRect(x: 2, y: dateY, width: dateSize.width, height: dateSize.height))
+        let dateText = shown?.date ?? ""
+        let dateWidth = Self.cachedDateWidth(dateText)
+        let dateY = titleY - 3 - Self.dateTextHeight
+        dateLabel.place(NSRect(x: 2, y: dateY, width: dateWidth, height: Self.dateTextHeight))
 
-        var x = 2 + dateSize.width + 7
+        var x = 2 + dateWidth + 7
         for dot in tagDots where !dot.isHidden {
             dot.frame = view.roundedToPixels(
-                NSRect(x: x, y: dateY + (dateSize.height - 6.5) / 2, width: 6.5, height: 6.5)
+                NSRect(x: x, y: dateY + (Self.dateTextHeight - 6.5) / 2, width: 6.5, height: 6.5)
             )
             x += 6.5 + 4
         }
