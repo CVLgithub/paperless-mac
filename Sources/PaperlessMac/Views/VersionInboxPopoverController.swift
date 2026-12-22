@@ -159,7 +159,7 @@ final class VersionInboxPopoverController: NSViewController {
         headerView.addSubview(unreadPill)
 
         unreadPillLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        unreadPillLabel.textColor = RedesignTheme.accent
+        unreadPillLabel.textColor = RedesignTheme.accentText
         unreadPillLabel.translatesAutoresizingMaskIntoConstraints = false
         unreadPill.addSubview(unreadPillLabel)
 
@@ -170,7 +170,7 @@ final class VersionInboxPopoverController: NSViewController {
         markAllButton.imagePosition = .imageLeading
         markAllButton.title = " Alle gelesen"
         markAllButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        markAllButton.contentTintColor = RedesignTheme.accent
+        markAllButton.contentTintColor = RedesignTheme.accentText
         markAllButton.toolTip = "Alle als gelesen markieren"
         markAllButton.target = self
         markAllButton.action = #selector(markAllClicked)
@@ -404,13 +404,13 @@ private final class VersionInboxRowView: NSView {
         versionPill.translatesAutoresizingMaskIntoConstraints = false
 
         versionIcon.image = VectorIcons.icon(.layers, size: 10, template: true)
-        versionIcon.contentTintColor = item.unread ? RedesignTheme.accent : RedesignTheme.textSecondary
+        versionIcon.contentTintColor = item.unread ? RedesignTheme.accentText : RedesignTheme.textSecondary
         versionIcon.translatesAutoresizingMaskIntoConstraints = false
         versionPill.addSubview(versionIcon)
 
         versionLabel.stringValue = "v\(item.versionCount)"
         versionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        versionLabel.textColor = item.unread ? RedesignTheme.accent : RedesignTheme.textSecondary
+        versionLabel.textColor = item.unread ? RedesignTheme.accentText : RedesignTheme.textSecondary
         versionLabel.translatesAutoresizingMaskIntoConstraints = false
         versionPill.addSubview(versionLabel)
 

@@ -916,7 +916,7 @@ private final class CalendarWeekDayHeaderCell: NSView {
 
         weekdayLabel.stringValue = weekday
         weekdayLabel.font = RedesignTheme.fontMicro
-        weekdayLabel.textColor = isToday ? RedesignTheme.accent : RedesignTheme.textSecondary
+        weekdayLabel.textColor = isToday ? RedesignTheme.accentText : RedesignTheme.textSecondary
         weekdayLabel.translatesAutoresizingMaskIntoConstraints = false
 
         dayPill.wantsLayer = true

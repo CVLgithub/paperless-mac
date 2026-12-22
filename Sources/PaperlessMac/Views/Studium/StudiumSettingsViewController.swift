@@ -1762,7 +1762,7 @@ private final class SettingsClosureButton: NSButton {
         case .accentSoft:
             bg = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
             border = RedesignTheme.accent.faded(0.28)
-            fg = RedesignTheme.accent
+            fg = RedesignTheme.accentText
         case .danger:
             bg = isHovered ? RedesignTheme.danger.faded(0.20) : RedesignTheme.dangerSoft
             border = RedesignTheme.dangerBorder

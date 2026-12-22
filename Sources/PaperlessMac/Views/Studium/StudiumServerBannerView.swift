@@ -269,7 +269,7 @@ final class StudiumChipView: NSView {
         case .accent:
             bg = RedesignTheme.accentSoft
             border = RedesignTheme.accent.faded(0.26)
-            fg = RedesignTheme.accent
+            fg = RedesignTheme.accentText
         case .success:
             bg = RedesignTheme.successSoft
             border = RedesignTheme.successBorder
@@ -423,7 +423,7 @@ final class StudiumActionPillButton: NSButton {
         case .accentSoft:
             bg = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
             border = RedesignTheme.accent.faded(0.28)
-            fg = RedesignTheme.accent
+            fg = RedesignTheme.accentText
             weight = .semibold
         case .warning:
             bg = isHovered ? RedesignTheme.warning.faded(0.22) : RedesignTheme.warningSoft

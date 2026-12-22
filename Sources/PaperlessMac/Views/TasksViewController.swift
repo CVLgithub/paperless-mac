@@ -703,7 +703,8 @@ private final class TaskRowCellView: NSTableCellView {
         messageLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
         messageLabel.textColor = RedesignTheme.textSecondary
         messageLabel.maximumNumberOfLines = 2
-        messageLabel.lineBreakMode = .byTruncatingTail
+        // Any truncating mode would keep the text on one line; the cell shortens the second one.
+        messageLabel.lineBreakMode = .byWordWrapping
         messageLabel.cell?.truncatesLastVisibleLine = true
         messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -857,7 +858,7 @@ private final class TaskRowCellView: NSTableCellView {
         case .started:
             bg = RedesignTheme.accentSoft
             border = RedesignTheme.accent.faded(0.30)
-            fg = RedesignTheme.accent
+            fg = RedesignTheme.accentText
         case .success:
             bg = RedesignTheme.successSoft
             border = RedesignTheme.successBorder

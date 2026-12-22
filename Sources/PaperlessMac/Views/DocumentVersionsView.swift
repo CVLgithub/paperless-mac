@@ -602,7 +602,7 @@ private final class VersionRowView: NSView {
         titleRow.addArrangedSubview(titleLabel)
 
         if isLatest {
-            configureBadge(currentBadge, label: currentBadgeLabel, textColor: RedesignTheme.accent)
+            configureBadge(currentBadge, label: currentBadgeLabel, textColor: RedesignTheme.accentText)
             titleRow.addArrangedSubview(currentBadge)
         }
 

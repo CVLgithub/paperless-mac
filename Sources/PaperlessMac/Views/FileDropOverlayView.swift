@@ -264,7 +264,7 @@ final class FileDropOverlayView: NSView {
         countBadgeView.translatesAutoresizingMaskIntoConstraints = false
 
         countBadgeLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        countBadgeLabel.textColor = RedesignTheme.accent
+        countBadgeLabel.textColor = RedesignTheme.accentText
         countBadgeLabel.alignment = .center
         countBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         countBadgeView.addSubview(countBadgeLabel)

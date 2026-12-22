@@ -620,7 +620,7 @@ final class StudiumEventPanelView: NSView {
             string: doc.title,
             attributes: [
                 .font: RedesignTheme.fontCardTitle,
-                .foregroundColor: RedesignTheme.accent
+                .foregroundColor: RedesignTheme.accentText
             ]
         )
         docBtn.lineBreakMode = .byTruncatingTail
@@ -727,7 +727,7 @@ final class StudiumEventPanelView: NSView {
             string: doc.title,
             attributes: [
                 .font: RedesignTheme.fontCardTitle,
-                .foregroundColor: RedesignTheme.accent
+                .foregroundColor: RedesignTheme.accentText
             ]
         )
         docBtn.lineBreakMode = .byTruncatingTail

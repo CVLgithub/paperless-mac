@@ -606,7 +606,7 @@ final class DocumentDetailViewController: NSViewController,
         passwordOverlayCard.addSubview(stack)
 
         passwordLockIcon.image = VectorIcons.icon(.lock, size: 28, template: true)
-        passwordLockIcon.contentTintColor = RedesignTheme.accent
+        passwordLockIcon.contentTintColor = RedesignTheme.accentText
         stack.addArrangedSubview(passwordLockIcon)
 
         passwordTitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .bold)
@@ -1898,12 +1898,12 @@ final class DocumentDetailViewController: NSViewController,
 
         let sparkIcon = NSImageView()
         sparkIcon.image = VectorIcons.icon(.sparkle, size: 12, template: true)
-        sparkIcon.contentTintColor = RedesignTheme.accent
+        sparkIcon.contentTintColor = RedesignTheme.accentText
         header.addArrangedSubview(sparkIcon)
 
         let title = NSTextField(labelWithString: "Vorschläge (Klick übernimmt)")
         title.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        title.textColor = RedesignTheme.accent
+        title.textColor = RedesignTheme.accentText
         header.addArrangedSubview(title)
         suggestionsStack.addArrangedSubview(header)
 
@@ -2359,7 +2359,7 @@ final class DocumentDetailViewController: NSViewController,
             let fullURL = state.publicShareURL(for: link.slug)
             let urlField = NSTextField(labelWithString: fullURL)
             urlField.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
-            urlField.textColor = RedesignTheme.accent
+            urlField.textColor = RedesignTheme.accentText
             urlField.lineBreakMode = .byTruncatingMiddle
 
             let expText: String
@@ -2548,7 +2548,7 @@ final class DocumentDetailViewController: NSViewController,
         let text = isSavingDocument ? "Änderungen werden gespeichert …" : (dirty ? "Ungespeicherte Änderungen" : "")
         guard dirtyIndicatorLabel.stringValue != text else { return }
         dirtyIndicatorLabel.stringValue = text
-        dirtyIndicatorLabel.textColor = isSavingDocument ? RedesignTheme.accent : RedesignTheme.warning
+        dirtyIndicatorLabel.textColor = isSavingDocument ? RedesignTheme.accentText : RedesignTheme.warning
     }
 
     private func setEnabled(_ button: NSButton, _ isEnabled: Bool) {
@@ -3452,7 +3452,7 @@ final class DraggableFileChipView: NSView, NSDraggingSource {
         layer?.borderWidth = 1
 
         iconView.image = VectorIcons.icon(.dragFile, size: 18, template: true)
-        iconView.contentTintColor = RedesignTheme.accent
+        iconView.contentTintColor = RedesignTheme.accentText
         iconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(iconView)
 

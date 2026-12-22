@@ -510,7 +510,8 @@ final class DocumentCardItem: NSCollectionViewItem {
         titleLabel.font = RedesignTheme.fontCardTitle
         titleLabel.textColor = RedesignTheme.textPrimary
         titleLabel.maximumNumberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
+        // Any truncating mode would keep the text on one line; the cell shortens the second one.
+        titleLabel.lineBreakMode = .byWordWrapping
         titleLabel.cell?.truncatesLastVisibleLine = true
         root.addSubview(titleLabel)
 

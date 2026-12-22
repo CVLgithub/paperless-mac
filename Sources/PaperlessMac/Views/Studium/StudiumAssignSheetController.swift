@@ -680,7 +680,7 @@ private final class AssignUnassignedOptionView: NSView {
         addSubview(titleLabel)
 
         checkView.image = VectorIcons.icon(.check, size: 13, template: true)
-        checkView.contentTintColor = RedesignTheme.accent
+        checkView.contentTintColor = RedesignTheme.accentText
         checkView.isHidden = true
         checkView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(checkView)

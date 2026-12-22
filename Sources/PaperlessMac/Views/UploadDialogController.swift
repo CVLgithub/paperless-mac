@@ -658,7 +658,7 @@ private final class UploadFileRowView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
 
         iconView.image = VectorIcons.icon(.document, size: 15, template: true)
-        iconView.contentTintColor = RedesignTheme.accent
+        iconView.contentTintColor = RedesignTheme.accentText
         iconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(iconView)
 

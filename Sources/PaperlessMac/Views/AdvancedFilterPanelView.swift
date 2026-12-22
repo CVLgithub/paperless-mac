@@ -222,12 +222,12 @@ final class AdvancedFilterPanelView: NSView, NSTextFieldDelegate {
         moreLikeBanner.translatesAutoresizingMaskIntoConstraints = false
 
         moreLikeIcon.image = VectorIcons.icon(.sparkle, size: 14, template: true)
-        moreLikeIcon.contentTintColor = RedesignTheme.accent
+        moreLikeIcon.contentTintColor = RedesignTheme.accentText
         moreLikeIcon.translatesAutoresizingMaskIntoConstraints = false
         moreLikeBanner.addSubview(moreLikeIcon)
 
         moreLikeLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        moreLikeLabel.textColor = RedesignTheme.accent
+        moreLikeLabel.textColor = RedesignTheme.accentText
         moreLikeLabel.lineBreakMode = .byTruncatingTail
         moreLikeLabel.translatesAutoresizingMaskIntoConstraints = false
         moreLikeBanner.addSubview(moreLikeLabel)
@@ -1145,8 +1145,8 @@ private final class RemovableFilterChip: NSView {
         } else {
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.24), for: appearance)
-            textLabel.textColor = RedesignTheme.accent
-            removeButton.contentTintColor = RedesignTheme.accent
+            textLabel.textColor = RedesignTheme.accentText
+            removeButton.contentTintColor = RedesignTheme.accentText
         }
         if let color = dotColor {
             dotView.layer?.backgroundColor = RedesignTheme.resolveCGColor(color, for: appearance)

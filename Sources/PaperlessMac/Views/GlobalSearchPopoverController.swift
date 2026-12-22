@@ -751,7 +751,7 @@ private final class SuggestionChipButton: NSButton {
             string: term,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
-                .foregroundColor: RedesignTheme.accent
+                .foregroundColor: RedesignTheme.accentText
             ]
         )
     }

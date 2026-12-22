@@ -918,7 +918,7 @@ private final class ProblemsLinkButton: NSButton {
             string: title,
             attributes: [
                 .font: RedesignTheme.fontRowTitle,
-                .foregroundColor: RedesignTheme.accent
+                .foregroundColor: RedesignTheme.accentText
             ]
         )
         lineBreakMode = .byTruncatingTail
@@ -990,7 +990,7 @@ private final class ProblemsClosureButton: NSButton {
         case .accentSoft:
             bg = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
             border = RedesignTheme.accent.faded(0.28)
-            fg = RedesignTheme.accent
+            fg = RedesignTheme.accentText
             weight = .semibold
         case .warning:
             bg = isHovered ? RedesignTheme.warning.faded(0.22) : RedesignTheme.warningSoft

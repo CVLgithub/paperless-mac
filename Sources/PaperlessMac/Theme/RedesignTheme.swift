@@ -63,6 +63,11 @@ enum RedesignTheme {
     static let textTertiary = dynamic(light: hex(0x8E8E95), dark: hex(0x75757D))
 
     static let accent = dynamic(light: hex(0x0671E3), dark: hex(0x1076EB))
+    /// Text and icons in the accent colour. In the dark `accent` itself is too dim for them;
+    /// it stays the colour of surfaces, borders and insertion points.
+    static let accentText = dynamic(light: hex(0x0671E3), dark: hex(0x4AA3FF))
+    /// Text of the badges for study events, as in the web interface.
+    static let studiumBadgeText = dynamic(light: hex(0x0671E3), dark: hex(0x70ADF3))
     static let accentHover = dynamic(light: hex(0x0560C4), dark: hex(0x2D8AF5))
     static let accentSoft = dynamic(light: hex(0x0671E3, alpha: 0.14), dark: hex(0x1076EB, alpha: 0.24))
     static let accentSoftHover = dynamic(light: hex(0x0671E3, alpha: 0.20), dark: hex(0x1076EB, alpha: 0.34))

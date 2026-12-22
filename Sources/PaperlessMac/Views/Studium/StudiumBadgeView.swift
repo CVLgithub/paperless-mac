@@ -123,7 +123,7 @@ final class StudiumBadgeView: NSView {
         ])
         stack.addArrangedSubview(iconView)
 
-        textLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        textLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
         textLabel.lineBreakMode = .byTruncatingTail
         textLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(textLabel)
@@ -165,7 +165,7 @@ final class StudiumBadgeView: NSView {
         case .normal:
             bg = RedesignTheme.accentSoft
             border = RedesignTheme.accent.faded(0.24)
-            fg = RedesignTheme.accent
+            fg = RedesignTheme.studiumBadgeText
         case .warning:
             bg = RedesignTheme.warningSoft
             border = RedesignTheme.warningBorder

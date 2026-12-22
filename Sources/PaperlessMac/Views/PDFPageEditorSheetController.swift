@@ -598,7 +598,7 @@ private final class PDFPageThumbnailItem: NSCollectionViewItem {
         cardView.addSubview(pageLabel)
 
         rotationBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-        rotationBadge.textColor = RedesignTheme.accent
+        rotationBadge.textColor = RedesignTheme.accentText
         rotationBadge.alignment = .right
         rotationBadge.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(rotationBadge)

@@ -115,7 +115,7 @@ final class BulkActionBarView: NSView {
             string: "Alle auswählen",
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
-                .foregroundColor: RedesignTheme.accent
+                .foregroundColor: RedesignTheme.accentText
             ]
         )
         selectAllButton.target = self

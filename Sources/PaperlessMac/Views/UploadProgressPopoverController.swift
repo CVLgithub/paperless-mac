@@ -317,7 +317,7 @@ final class UploadProgressPopoverController: NSViewController {
             string: "Abgeschlossene ausblenden",
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: RedesignTheme.accent
+                .foregroundColor: RedesignTheme.accentText
             ]
         )
     }
@@ -368,7 +368,8 @@ private final class PopoverUploadRowView: NSView {
 
         statusLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         statusLabel.maximumNumberOfLines = 2
-        statusLabel.lineBreakMode = .byTruncatingTail
+        // Any truncating mode would keep the text on one line; the cell shortens the second one.
+        statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.cell?.truncatesLastVisibleLine = true
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(statusLabel)
@@ -407,10 +408,10 @@ private final class PopoverUploadRowView: NSView {
         case .uploading:
             let pct = Int((min(1, max(0, item.progress)) * 100).rounded())
             statusLabel.stringValue = "Hochladen · \(pct) %"
-            statusLabel.textColor = RedesignTheme.accent
+            statusLabel.textColor = RedesignTheme.accentText
         case .processing:
             statusLabel.stringValue = "Verarbeitung …"
-            statusLabel.textColor = RedesignTheme.accent
+            statusLabel.textColor = RedesignTheme.accentText
         case .succeeded:
             statusLabel.stringValue = "Fertig"
             statusLabel.textColor = RedesignTheme.success
@@ -549,7 +550,7 @@ private final class PopoverTaskRowView: NSView {
         case .started:
             bg = RedesignTheme.accentSoft
             border = RedesignTheme.accent.faded(0.30)
-            fg = RedesignTheme.accent
+            fg = RedesignTheme.accentText
         case .pending:
             bg = RedesignTheme.bgSurfaceSubtle
             border = RedesignTheme.borderSubtle
