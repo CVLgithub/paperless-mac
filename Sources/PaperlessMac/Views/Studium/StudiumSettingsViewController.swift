@@ -25,7 +25,7 @@ final class StudiumSettingsViewController: NSViewController {
     // Layout
     private let rootStack = NSStackView()
     private let serverBanner = StudiumServerBannerView()
-    private let titleLabel = NSTextField(labelWithString: "Studium · Einstellungen")
+    private let titleLabel = NSTextField(labelWithString: "Studium-Einstellungen")
     private let subtitleLabel = NSTextField(labelWithString: "Kalender-Synchronisation, Veranstaltungsreihen und vorlesungsfreie Zeiten")
     private let spinner = NSProgressIndicator()
     private let refreshButton = PillIconButton(icon: .refresh, title: nil)
@@ -188,7 +188,7 @@ final class StudiumSettingsViewController: NSViewController {
         rootStack.addArrangedSubview(headerRow)
         headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        titleLabel.setPageTitle("Studium · Einstellungen")
+        titleLabel.setPageTitle("Studium-Einstellungen")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(titleLabel)
 
@@ -752,7 +752,7 @@ final class StudiumSettingsViewController: NSViewController {
         ) { [weak self] payload in
             self?.confirmAndSaveSeries(existing: existing, payload: payload)
         }
-        editor.presentSheet(from: view.window)
+        editor.present(from: view.window)
     }
 
     private func confirmAndSaveSeries(existing: StudiumSeries?, payload: StudiumSeriesPayload) {
@@ -860,7 +860,7 @@ final class StudiumSettingsViewController: NSViewController {
         let editor = StudiumLectureFreeEditorSheetController(existing: existing) { [weak self] payload in
             self?.confirmAndSavePeriod(existing: existing, payload: payload)
         }
-        editor.presentSheet(from: view.window)
+        editor.present(from: view.window)
     }
 
     private func confirmAndSavePeriod(existing: StudiumLectureFreePeriod?, payload: StudiumLectureFreePeriodPayload) {
@@ -978,24 +978,9 @@ final class StudiumSettingsViewController: NSViewController {
         isDestructive: Bool,
         onConfirm: @escaping () -> Void
     ) {
-        let alert = NSAlert()
-        alert.alertStyle = isDestructive ? .critical : .warning
-        alert.messageText = title
-        alert.informativeText = summary.summaryText
-        alert.addButton(withTitle: confirmTitle)
-        alert.addButton(withTitle: "Abbrechen")
-
-        if let win = view.window {
-            alert.beginSheetModal(for: win) { response in
-                if response == .alertFirstButtonReturn {
-                    onConfirm()
-                }
-            }
-        } else {
-            if alert.runModal() == .alertFirstButtonReturn {
-                onConfirm()
-            }
-        }
+        ConfirmDialog.ask(ConfirmDialog.Question(
+            title: title, message: summary.summaryText, confirmTitle: confirmTitle, isDestructive: isDestructive
+        ), in: view.window) { if $0 == .confirm { onConfirm() } }
     }
 
     private func presentDeleteConfirmation(
@@ -1003,28 +988,9 @@ final class StudiumSettingsViewController: NSViewController {
         summary: StudiumPreviewSummary?,
         onConfirm: @escaping () -> Void
     ) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        if let summary = summary {
-            alert.informativeText = summary.summaryText
-        } else {
-            alert.informativeText = "Dieser Vorgang kann nicht rückgängig gemacht werden."
-        }
-        alert.addButton(withTitle: "Löschen")
-        alert.addButton(withTitle: "Abbrechen")
-
-        if let win = view.window {
-            alert.beginSheetModal(for: win) { response in
-                if response == .alertFirstButtonReturn {
-                    onConfirm()
-                }
-            }
-        } else {
-            if alert.runModal() == .alertFirstButtonReturn {
-                onConfirm()
-            }
-        }
+        ConfirmDialog.askToDelete(
+            title, message: summary?.summaryText ?? "Das lässt sich nicht rückgängig machen.", in: view.window, onConfirm: onConfirm
+        )
     }
 
     private func updateBanner() {
@@ -1061,9 +1027,7 @@ final class StudiumSettingsViewController: NSViewController {
 
 // MARK: - Private Series Editor Sheet
 
-private final class StudiumSeriesEditorSheetController: NSWindowController {
-    private static var activeSheets: [ObjectIdentifier: StudiumSeriesEditorSheetController] = [:]
-
+private final class StudiumSeriesEditorSheetController: DialogController {
     private let state: AppState
     private let existing: StudiumSeries?
     private let onSubmit: (StudiumSeriesPayload) -> Void
@@ -1072,24 +1036,28 @@ private final class StudiumSeriesEditorSheetController: NSWindowController {
     private var selectedDocTypes: Set<Int>
     private var selectedTags: Set<Int>
 
-    private let modulePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let nameField = NSTextField()
-    private let shortNameField = NSTextField()
-    private let codeField = NSTextField()
-    private let titleCodesField = NSTextField()
+    private static let width: CGFloat = 580
+    private let form = DialogForm(width: StudiumSeriesEditorSheetController.width - 2 * DialogMetrics.wide, height: 430)
+
+    private let moduleButton = ChoiceButton(style: .pill, placeholder: "Modul wählen", allowsEmpty: false, accessibilityLabel: "Modul")
+    private let nameField = TextValueView(placeholder: "z. B. Vorlesung", accessibilityLabel: "Name", style: .pill)
+    private let shortNameField = TextValueView(placeholder: "z. B. VL", accessibilityLabel: "Kurzname", style: .pill)
+    private let codeField = TextValueView(placeholder: "z. B. VL", accessibilityLabel: "Code", style: .pill)
+    private let titleCodesField = TextValueView(placeholder: "z. B. VL, V", accessibilityLabel: "Titel-Kürzel", style: .pill)
     private let colorWell = NSColorWell()
-    private let useModuleColorCheckbox = NSButton(checkboxWithTitle: "Modulfarbe verwenden", target: nil, action: nil)
-    private let startNumberSegment = NSSegmentedControl(labels: ["00", "01"], trackingMode: .selectOne, target: nil, action: nil)
+    private let useModuleColorCheckbox = RoundCheckbox(title: "Modulfarbe verwenden")
+    private let startNumberControl = PillSegmentedControl<Int>(accessibilityLabel: "Erste Nummer")
     private let numberPreviewLabel = NSTextField(labelWithString: "")
-    private let assignByPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let requiresDocCheckbox = NSButton(checkboxWithTitle: "Dokument erforderlich (sonst Lücke)", target: nil, action: nil)
-    private let defaultAttendancePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let noteImpliesPresentCheckbox = NSButton(checkboxWithTitle: "Mitschrift zählt automatisch als anwesend", target: nil, action: nil)
-    private let rulesStack = NSStackView()
-    private let newRuleSummaryField = NSTextField()
-    private let newRuleWeekdayPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let newRuleTimeField = NSTextField()
-    private let errorLabel = NSTextField(wrappingLabelWithString: "")
+    private let assignByButton = ChoiceButton(style: .pill, placeholder: "", allowsEmpty: false, accessibilityLabel: "Zuordnung")
+    private let requiresDocCheckbox = RoundCheckbox(title: "Dokument erforderlich (sonst Lücke)")
+    private let defaultAttendanceButton = ChoiceButton(
+        style: .pill, placeholder: "Offen (kein Standard)", accessibilityLabel: "Standard-Anwesenheit"
+    )
+    private let noteImpliesPresentCheckbox = RoundCheckbox(title: "Mitschrift zählt automatisch als anwesend")
+    private let rulesBox = DialogListBox(height: 92, spacing: 4, emptyText: "Keine Regeln hinterlegt")
+    private let newRuleSummaryField = TextValueView(placeholder: "Titel im Kalender", accessibilityLabel: "Titel im Kalender", style: .pill)
+    private let newRuleWeekdayButton = ChoiceButton(style: .pill, placeholder: "Jeder Tag", accessibilityLabel: "Wochentag")
+    private let newRuleTimeField = TextValueView(placeholder: "HH:MM", accessibilityLabel: "Uhrzeit", style: .pill)
 
     init(
         state: AppState,
@@ -1100,439 +1068,231 @@ private final class StudiumSeriesEditorSheetController: NSWindowController {
         self.state = state
         self.existing = existing
         self.onSubmit = onSubmit
-
-        if let existing = existing {
-            self.rules = existing.rules
-            self.selectedDocTypes = Set(existing.noteDocumentTypes)
-            self.selectedTags = Set(existing.noteTags)
-        } else if let unmapped = prefillUnmapped {
-            self.rules = [StudiumSeriesRule(summary: unmapped.summary, weekday: unmapped.weekday, startTime: unmapped.startTime)]
-            self.selectedDocTypes = []
-            self.selectedTags = []
+        if let unmapped = prefillUnmapped, existing == nil {
+            rules = [StudiumSeriesRule(summary: unmapped.summary, weekday: unmapped.weekday, startTime: unmapped.startTime)]
         } else {
-            self.rules = []
-            self.selectedDocTypes = []
-            self.selectedTags = []
+            rules = existing?.rules ?? []
         }
-
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
+        selectedDocTypes = Set(existing?.noteDocumentTypes ?? [])
+        selectedTags = Set(existing?.noteTags ?? [])
+        super.init(
+            title: existing == nil ? "Neue Serie anlegen" : "Serie bearbeiten",
+            message: "Eine Serie fasst alle Termine einer Veranstaltung zusammen und nummeriert sie.",
+            confirmTitle: existing == nil ? "Anlegen" : "Speichern", width: StudiumSeriesEditorSheetController.width
         )
-        panel.title = existing == nil ? "Neue Serie anlegen" : "Serie bearbeiten"
-        panel.minSize = NSSize(width: 500, height: 500)
-        panel.isFloatingPanel = false
-        panel.hidesOnDeactivate = false
-
-        super.init(window: panel)
-        setupUI(prefillUnmapped: prefillUnmapped)
+        setupContents()
+        showInitialValues(prefillUnmapped: prefillUnmapped)
+        window?.initialFirstResponder = nameField.field
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func presentSheet(from hostWindow: NSWindow?) {
-        guard let sheetWindow = window else { return }
-        let key = ObjectIdentifier(self)
-        Self.activeSheets[key] = self
-        if let host = hostWindow {
-            host.beginSheet(sheetWindow) { _ in
-                Self.activeSheets.removeValue(forKey: key)
-            }
-        } else {
-            sheetWindow.center()
-            NSApp.runModal(for: sheetWindow)
-            Self.activeSheets.removeValue(forKey: key)
-        }
-    }
+    // MARK: - Setup
 
-    private func closeSheet() {
-        guard let sheetWindow = window else { return }
-        if let parent = sheetWindow.sheetParent {
-            parent.endSheet(sheetWindow)
-        } else {
-            NSApp.stopModal()
-            sheetWindow.close()
-        }
-    }
+    private func setupContents() {
+        dialog.add(form)
+        form.add(DialogView.columns([DialogView.labeled("Modul", moduleButton), DialogView.labeled("Name", nameField)]))
+        form.add(DialogView.columns([
+            DialogView.labeled("Kurzname", shortNameField), DialogView.labeled("Code", codeField),
+            DialogView.labeled("Titel-Kürzel (optional)", titleCodesField)
+        ]))
 
-    private func setupUI(prefillUnmapped: StudiumUnmappedEvent?) {
-        guard let contentView = window?.contentView else { return }
-        contentView.wantsLayer = true
-
-        let scroll = OverlayScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .noBorder
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(scroll)
-
-        let doc = StudiumFlippedView()
-        doc.translatesAutoresizingMaskIntoConstraints = false
-        scroll.documentView = doc
-
-        let form = NSStackView()
-        form.orientation = .vertical
-        form.alignment = .leading
-        form.spacing = 10
-        form.translatesAutoresizingMaskIntoConstraints = false
-        doc.addSubview(form)
-
-        // Module
-        for mod in state.studiumModules {
-            let item = NSMenuItem(title: mod.name, action: nil, keyEquivalent: "")
-            item.tag = mod.id
-            modulePopup.menu?.addItem(item)
-        }
-        if let ex = existing, let idx = modulePopup.menu?.indexOfItem(withTag: ex.correspondent), idx >= 0 {
-            modulePopup.selectItem(at: idx)
-        }
-        form.addArrangedSubview(makeFormRow("Modul:", modulePopup))
-
-        nameField.placeholderString = "z. B. Vorlesung"
-        nameField.stringValue = existing?.name ?? prefillUnmapped?.summary ?? ""
-        form.addArrangedSubview(makeFormRow("Name:", nameField))
-
-        shortNameField.placeholderString = "z. B. VL"
-        shortNameField.stringValue = existing?.shortName ?? ""
-        form.addArrangedSubview(makeFormRow("Kurzname:", shortNameField))
-
-        codeField.placeholderString = "z. B. VL"
-        codeField.stringValue = existing?.code ?? ""
-        codeField.target = self
-        codeField.action = #selector(updateNumberPreview)
-        form.addArrangedSubview(makeFormRow("Code:", codeField))
-
-        titleCodesField.placeholderString = "Optional, z. B. VL, V (kommagetrennt)"
-        titleCodesField.stringValue = existing?.titleCodes.joined(separator: ", ") ?? ""
-        form.addArrangedSubview(makeFormRow("Titel-Kürzel:", titleCodesField))
-
-        // Color
-        let hasCustomColor = !(existing?.color.isEmpty ?? true)
-        useModuleColorCheckbox.state = hasCustomColor ? .off : .on
-        useModuleColorCheckbox.target = self
-        useModuleColorCheckbox.action = #selector(colorModeToggled)
-        colorWell.color = NSColor.fromHex(existing?.color) ?? RedesignTheme.accent
-        colorWell.isEnabled = hasCustomColor
-        let colorRow = NSStackView(views: [useModuleColorCheckbox, colorWell])
-        colorRow.orientation = .horizontal
-        colorRow.spacing = 10
-        colorWell.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        colorWell.heightAnchor.constraint(equalToConstant: 24).isActive = true
-        form.addArrangedSubview(makeFormRow("Farbe:", colorRow))
-
-        // Start number
-        startNumberSegment.selectedSegment = (existing?.startNumber == 0) ? 0 : 1
-        startNumberSegment.target = self
-        startNumberSegment.action = #selector(updateNumberPreview)
         numberPreviewLabel.font = RedesignTheme.fontMeta
         numberPreviewLabel.textColor = RedesignTheme.textSecondary
-        let startRow = NSStackView(views: [startNumberSegment, numberPreviewLabel])
-        startRow.orientation = .horizontal
-        startRow.spacing = 10
-        form.addArrangedSubview(makeFormRow("Erste Nummer:", startRow))
-        updateNumberPreview()
+        numberPreviewLabel.lineBreakMode = .byTruncatingTail
+        numberPreviewLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        colorWell.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        colorWell.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        form.add(DialogView.columns([
+            DialogView.labeled("Erste Nummer", Self.row([startNumberControl, numberPreviewLabel])),
+            DialogView.labeled("Farbe", Self.row([useModuleColorCheckbox, colorWell]))
+        ]), gap: DialogMetrics.wide)
 
-        // Assign by
-        for mode in StudiumAssignBy.allCases {
-            let item = NSMenuItem(title: mode.germanLabel, action: nil, keyEquivalent: "")
-            item.representedObject = mode.rawValue
-            assignByPopup.menu?.addItem(item)
+        form.add(DialogView.columns([
+            DialogView.labeled("Zuordnung", assignByButton), DialogView.labeled("Standard-Anwesenheit", defaultAttendanceButton)
+        ]))
+        form.add(requiresDocCheckbox, gap: 8)
+        form.add(noteImpliesPresentCheckbox, gap: DialogMetrics.wide)
+
+        setupRules()
+        setupNoteKinds()
+
+        codeField.onChange = { [weak self] _ in self?.updateNumberPreview() }
+        shortNameField.onChange = { [weak self] _ in self?.updateNumberPreview() }
+        startNumberControl.onSelect = { [weak self] number in
+            self?.showStartNumber(number)
+            self?.updateNumberPreview()
         }
-        if let ex = existing,
-           let idx = assignByPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == ex.assignBy.rawValue }) {
-            assignByPopup.selectItem(at: idx)
-        }
-        form.addArrangedSubview(makeFormRow("Zuordnung:", assignByPopup))
-
-        // Default attendance
-        let openItem = NSMenuItem(title: "Offen (kein Standard)", action: nil, keyEquivalent: "")
-        openItem.representedObject = nil
-        defaultAttendancePopup.menu?.addItem(openItem)
-        for def in StudiumDefaultAttendance.allCases {
-            let item = NSMenuItem(title: def.germanLabel, action: nil, keyEquivalent: "")
-            item.representedObject = def.rawValue
-            defaultAttendancePopup.menu?.addItem(item)
-        }
-        if let def = existing?.defaultAttendance,
-           let idx = defaultAttendancePopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == def.rawValue }) {
-            defaultAttendancePopup.selectItem(at: idx)
-        }
-        form.addArrangedSubview(makeFormRow("Standard-Anw.:", defaultAttendancePopup))
-
-        requiresDocCheckbox.state = (existing?.requiresDocument ?? true) ? .on : .off
-        form.addArrangedSubview(requiresDocCheckbox)
-
-        noteImpliesPresentCheckbox.state = (existing?.noteImpliesPresent ?? true) ? .on : .off
-        form.addArrangedSubview(noteImpliesPresentCheckbox)
-
-        // Document types checkboxes
-        if !state.documentTypes.isEmpty {
-            let dtHeading = NSTextField(labelWithString: "Mitschrift-Dokumenttypen")
-            dtHeading.font = RedesignTheme.fontCardTitle
-            dtHeading.textColor = RedesignTheme.textPrimary
-            form.addArrangedSubview(dtHeading)
-
-            let dtStack = NSStackView()
-            dtStack.orientation = .vertical
-            dtStack.alignment = .leading
-            dtStack.spacing = 4
-            for dt in state.documentTypes {
-                let cb = NSButton(checkboxWithTitle: dt.name, target: self, action: #selector(docTypeToggled(_:)))
-                cb.tag = dt.id
-                cb.state = selectedDocTypes.contains(dt.id) ? .on : .off
-                dtStack.addArrangedSubview(cb)
-            }
-            form.addArrangedSubview(dtStack)
-        }
-
-        // Optional tag checkboxes
-        if !state.tags.isEmpty {
-            let tagHeading = NSTextField(labelWithString: "Mitschrift-Tags (optional)")
-            tagHeading.font = RedesignTheme.fontCardTitle
-            tagHeading.textColor = RedesignTheme.textPrimary
-            form.addArrangedSubview(tagHeading)
-
-            let tagStack = NSStackView()
-            tagStack.orientation = .vertical
-            tagStack.alignment = .leading
-            tagStack.spacing = 4
-            for tag in state.tags where tag.isInboxTag != true {
-                let cb = NSButton(checkboxWithTitle: tag.name, target: self, action: #selector(tagToggled(_:)))
-                cb.tag = tag.id
-                cb.state = selectedTags.contains(tag.id) ? .on : .off
-                tagStack.addArrangedSubview(cb)
-            }
-            form.addArrangedSubview(tagStack)
-        }
-
-        // Rules section
-        let rulesHeading = NSTextField(labelWithString: "Kalender-Regeln")
-        rulesHeading.font = RedesignTheme.fontCardTitle
-        rulesHeading.textColor = RedesignTheme.textPrimary
-        form.addArrangedSubview(rulesHeading)
-
-        rulesStack.orientation = .vertical
-        rulesStack.alignment = .leading
-        rulesStack.spacing = 4
-        rulesStack.translatesAutoresizingMaskIntoConstraints = false
-        form.addArrangedSubview(rulesStack)
-        rulesStack.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
-        rebuildRulesList()
-
-        // Add rule row
-        newRuleSummaryField.placeholderString = "Kalendertitel (Summary)"
-        newRuleSummaryField.widthAnchor.constraint(equalToConstant: 200).isActive = true
-
-        let anyDay = NSMenuItem(title: "Jeder Tag", action: nil, keyEquivalent: "")
-        anyDay.tag = -1
-        newRuleWeekdayPopup.menu?.addItem(anyDay)
-        for (idx, wd) in StudiumLogic.weekdaysLong.enumerated() {
-            let item = NSMenuItem(title: wd, action: nil, keyEquivalent: "")
-            item.tag = idx
-            newRuleWeekdayPopup.menu?.addItem(item)
-        }
-
-        newRuleTimeField.placeholderString = "HH:MM"
-        newRuleTimeField.widthAnchor.constraint(equalToConstant: 70).isActive = true
-
-        let addRuleBtn = StudiumActionPillButton(title: "Regel +", style: .neutral)
-        addRuleBtn.target = self
-        addRuleBtn.action = #selector(addRuleClicked)
-
-        let addRuleRow = NSStackView(views: [newRuleSummaryField, newRuleWeekdayPopup, newRuleTimeField, addRuleBtn])
-        addRuleRow.orientation = .horizontal
-        addRuleRow.alignment = .centerY
-        addRuleRow.spacing = 6
-        form.addArrangedSubview(addRuleRow)
-
-        errorLabel.font = RedesignTheme.fontMeta
-        errorLabel.textColor = RedesignTheme.danger
-        errorLabel.isHidden = true
-        form.addArrangedSubview(errorLabel)
-
-        // Footer
-        let cancelBtn = StudiumActionPillButton(title: "Abbrechen", style: .neutral)
-        cancelBtn.pillHeight = 30
-        cancelBtn.keyEquivalent = "\u{1b}"
-        cancelBtn.target = self
-        cancelBtn.action = #selector(cancelClicked)
-        cancelBtn.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(cancelBtn)
-
-        let saveBtn = StudiumActionPillButton(title: existing == nil ? "Anlegen" : "Speichern", style: .primary)
-        saveBtn.pillHeight = 30
-        saveBtn.keyEquivalent = "\r"
-        saveBtn.target = self
-        saveBtn.action = #selector(saveClicked)
-        saveBtn.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(saveBtn)
-
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
-            scroll.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18),
-            scroll.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
-            scroll.bottomAnchor.constraint(equalTo: saveBtn.topAnchor, constant: -12),
-
-            doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
-            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-
-            form.topAnchor.constraint(equalTo: doc.topAnchor),
-            form.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
-            form.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
-            form.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -10),
-
-            saveBtn.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
-            saveBtn.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14),
-
-            cancelBtn.trailingAnchor.constraint(equalTo: saveBtn.leadingAnchor, constant: -8),
-            cancelBtn.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14)
-        ])
+        useModuleColorCheckbox.target = self
+        useModuleColorCheckbox.action = #selector(colorModeToggled)
     }
 
-    private func makeFormRow(_ label: String, _ control: NSView) -> NSStackView {
-        let lbl = NSTextField(labelWithString: label)
-        lbl.font = RedesignTheme.fontMetaMedium
-        lbl.textColor = RedesignTheme.textSecondary
-        lbl.alignment = .right
-        lbl.widthAnchor.constraint(equalToConstant: 105).isActive = true
+    private func setupRules() {
+        newRuleWeekdayButton.widthAnchor.constraint(equalToConstant: 124).isActive = true
+        newRuleTimeField.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        let addButton = PillIconButton(icon: .plus, title: "Regel")
+        addButton.toolTip = "Regel hinzufügen"
+        addButton.target = self
+        addButton.action = #selector(addRuleClicked)
+        let addRow = Self.row([newRuleSummaryField, newRuleWeekdayButton, newRuleTimeField, addButton])
+        form.add(DialogView.labeled("Kalender-Regeln", rulesBox), gap: 8)
+        form.add(addRow, gap: DialogMetrics.wide)
+        newRuleWeekdayButton.show(
+            StudiumLogic.weekdaysLong.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element) }, selectedID: nil
+        )
+    }
 
-        if control is NSTextField || control is NSPopUpButton {
-            control.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
-        }
+    /// Which documents count as notes of the series.
+    private func setupNoteKinds() {
+        let types = DialogListBox(height: 116, spacing: 4, emptyText: "Keine Dokumenttypen")
+        types.show(state.documentTypes.map { type in
+            ClosureCheckbox(title: type.name, isOn: selectedDocTypes.contains(type.id)) { [weak self] isOn in
+                if isOn { self?.selectedDocTypes.insert(type.id) } else { self?.selectedDocTypes.remove(type.id) }
+            }
+        })
+        let tags = DialogListBox(height: 116, spacing: 4, emptyText: "Keine Tags")
+        tags.show(state.tags.filter { $0.isInboxTag != true }.map { tag in
+            DialogTagRow(tag: tag, isOn: selectedTags.contains(tag.id)) { [weak self] isOn in
+                if isOn { self?.selectedTags.insert(tag.id) } else { self?.selectedTags.remove(tag.id) }
+            }
+        })
+        form.add(DialogView.columns([
+            DialogView.labeled("Mitschrift-Dokumenttypen", types), DialogView.labeled("Mitschrift-Tags (optional)", tags)
+        ]))
+    }
 
-        let row = NSStackView(views: [lbl, control])
+    private static func row(_ views: [NSView]) -> NSStackView {
+        let row = NSStackView(views: views)
         row.orientation = .horizontal
         row.alignment = .centerY
-        row.spacing = 10
+        row.spacing = 8
         return row
     }
 
-    private func rebuildRulesList() {
-        for view in rulesStack.arrangedSubviews {
-            rulesStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        if rules.isEmpty {
-            let empty = NSTextField(labelWithString: "Keine Regeln hinterlegt.")
-            empty.font = RedesignTheme.fontMeta
-            empty.textColor = RedesignTheme.textTertiary
-            rulesStack.addArrangedSubview(empty)
-            return
-        }
-        for (idx, rule) in rules.enumerated() {
-            let slot = StudiumLogic.describeRuleSlot(weekday: rule.weekday, startTime: rule.startTime)
-            let lbl = NSTextField(labelWithString: "• \(rule.summary) (\(slot))")
-            lbl.font = RedesignTheme.fontMeta
-            lbl.textColor = RedesignTheme.textPrimary
+    private func showInitialValues(prefillUnmapped: StudiumUnmappedEvent?) {
+        moduleButton.show(
+            state.studiumModules.map { ChoiceEntry(id: $0.id, title: $0.name) },
+            selectedID: existing?.correspondent ?? state.studiumModules.first?.id
+        )
+        nameField.show(existing?.name ?? prefillUnmapped?.summary ?? "")
+        shortNameField.show(existing?.shortName ?? "")
+        codeField.show(existing?.code ?? "")
+        titleCodesField.show(existing?.titleCodes.joined(separator: ", ") ?? "")
 
-            let removeBtn = SettingsClosureButton(title: "Entfernen", style: .danger) { [weak self] in
-                guard let self = self, idx < self.rules.count else { return }
-                self.rules.remove(at: idx)
-                self.rebuildRulesList()
-            }
+        let hasCustomColor = !(existing?.color.isEmpty ?? true)
+        useModuleColorCheckbox.isOn = !hasCustomColor
+        colorWell.color = NSColor.fromHex(existing?.color) ?? RedesignTheme.accent
+        colorWell.isEnabled = hasCustomColor
 
-            let row = NSStackView(views: [lbl, removeBtn])
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 8
-            rulesStack.addArrangedSubview(row)
-        }
+        showStartNumber(existing?.startNumber == 0 ? 0 : 1)
+        updateNumberPreview()
+
+        assignByButton.show(
+            StudiumAssignBy.allCases.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element.germanLabel) },
+            selectedID: existing.flatMap { StudiumAssignBy.allCases.firstIndex(of: $0.assignBy) } ?? 0
+        )
+        defaultAttendanceButton.show(
+            StudiumDefaultAttendance.allCases.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element.germanLabel) },
+            selectedID: existing?.defaultAttendance.flatMap { StudiumDefaultAttendance.allCases.firstIndex(of: $0) }
+        )
+        requiresDocCheckbox.isOn = existing?.requiresDocument ?? true
+        noteImpliesPresentCheckbox.isOn = existing?.noteImpliesPresent ?? true
+        showRules()
     }
+
+    private func showStartNumber(_ number: Int) {
+        startNumberControl.update(
+            segments: [
+                PillSegmentedControl<Int>.Segment(value: 0, title: "00"), PillSegmentedControl<Int>.Segment(value: 1, title: "01")
+            ],
+            selected: number
+        )
+        startNumber = number
+    }
+
+    private var startNumber = 1
+
+    private func showRules() {
+        rulesBox.show(rules.enumerated().map { index, rule in
+            let slot = StudiumLogic.describeRuleSlot(weekday: rule.weekday, startTime: rule.startTime)
+            let label = NSTextField(labelWithString: "\(rule.summary) (\(slot))")
+            label.font = RedesignTheme.fontMeta
+            label.textColor = RedesignTheme.textPrimary
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let remove = SettingsClosureButton(title: "Entfernen", style: .danger) { [weak self] in
+                guard let self = self, index < self.rules.count else { return }
+                self.rules.remove(at: index)
+                self.showRules()
+            }
+            remove.setAccessibilityLabel("Regel „\(rule.summary)“ entfernen")
+            return Self.row([label, remove])
+        })
+    }
+
+    // MARK: - Actions
 
     @objc private func colorModeToggled() {
-        colorWell.isEnabled = (useModuleColorCheckbox.state == .off)
+        colorWell.isEnabled = !useModuleColorCheckbox.isOn
     }
 
-    @objc private func updateNumberPreview() {
-        let startNum = (startNumberSegment.selectedSegment == 0) ? 0 : 1
-        let code = codeField.stringValue.isEmpty ? shortNameField.stringValue : codeField.stringValue
-        numberPreviewLabel.stringValue = StudiumLogic.numberPreview(code: code, startNumber: startNum)
-    }
-
-    @objc private func docTypeToggled(_ sender: NSButton) {
-        if sender.state == .on {
-            selectedDocTypes.insert(sender.tag)
-        } else {
-            selectedDocTypes.remove(sender.tag)
-        }
-    }
-
-    @objc private func tagToggled(_ sender: NSButton) {
-        if sender.state == .on {
-            selectedTags.insert(sender.tag)
-        } else {
-            selectedTags.remove(sender.tag)
-        }
+    private func updateNumberPreview() {
+        let code = codeField.text.isEmpty ? shortNameField.text : codeField.text
+        numberPreviewLabel.setText(StudiumLogic.numberPreview(code: code, startNumber: startNumber))
     }
 
     @objc private func addRuleClicked() {
-        let summary = newRuleSummaryField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !summary.isEmpty else { return }
-        let wdTag = newRuleWeekdayPopup.selectedTag()
-        let weekday: Int? = (wdTag >= 0) ? wdTag : nil
-        let rawTime = newRuleTimeField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let startTime: String? = rawTime.isEmpty ? nil : rawTime
-
-        rules.append(StudiumSeriesRule(summary: summary, weekday: weekday, startTime: startTime))
-        newRuleSummaryField.stringValue = ""
-        newRuleTimeField.stringValue = ""
-        newRuleWeekdayPopup.selectItem(at: 0)
-        rebuildRulesList()
+        let summary = newRuleSummaryField.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !summary.isEmpty else {
+            newRuleSummaryField.focus()
+            return
+        }
+        let time = newRuleTimeField.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        rules.append(StudiumSeriesRule(
+            summary: summary, weekday: newRuleWeekdayButton.selectedID, startTime: time.isEmpty ? nil : time
+        ))
+        newRuleSummaryField.show("")
+        newRuleTimeField.show("")
+        newRuleWeekdayButton.show(
+            StudiumLogic.weekdaysLong.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element) }, selectedID: nil
+        )
+        showRules()
     }
 
-    @objc private func cancelClicked() {
-        closeSheet()
-    }
-
-    @objc private func saveClicked() {
-        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    override func confirm() {
+        let name = nameField.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
-            errorLabel.stringValue = "Bitte gib einen Namen für die Serie ein."
-            errorLabel.isHidden = false
+            showError("Bitte gib einen Namen für die Serie ein.")
+            nameField.focus()
             return
         }
-        guard let selectedModuleItem = modulePopup.selectedItem else {
-            errorLabel.stringValue = "Bitte wähle ein Modul (Korrespondent) aus."
-            errorLabel.isHidden = false
+        guard let correspondent = moduleButton.selectedID else {
+            showError("Bitte wähle ein Modul (Korrespondent) aus.")
             return
         }
 
-        let correspondent = selectedModuleItem.tag
-        let shortName = shortNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let code = codeField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let titleCodes = StudiumLogic.parseTitleCodes(titleCodesField.stringValue)
-        let colorHex: String = (useModuleColorCheckbox.state == .on) ? "" : Self.hexString(from: colorWell.color)
-        let startNumber = (startNumberSegment.selectedSegment == 0) ? 0 : 1
-
-        let assignByRaw = assignByPopup.selectedItem?.representedObject as? String
-        let assignBy = assignByRaw.flatMap { StudiumAssignBy(rawValue: $0) } ?? .note
-
-        let defAttRaw = defaultAttendancePopup.selectedItem?.representedObject as? String
-        let defAtt = defAttRaw.flatMap { StudiumDefaultAttendance(rawValue: $0) }
-
+        let shortName = shortNameField.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = codeField.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let payload = StudiumSeriesPayload(
             correspondent: correspondent,
             shortName: shortName,
             code: code.isEmpty ? shortName : code,
-            titleCodes: titleCodes,
+            titleCodes: StudiumLogic.parseTitleCodes(titleCodesField.text),
             name: name,
             noteDocumentTypes: selectedDocTypes.sorted(),
             noteTags: selectedTags.sorted(),
-            color: colorHex,
+            color: useModuleColorCheckbox.isOn ? "" : Self.hexString(from: colorWell.color),
             order: existing?.order ?? 0,
             rules: rules,
-            requiresDocument: requiresDocCheckbox.state == .on,
+            requiresDocument: requiresDocCheckbox.isOn,
             startNumber: startNumber,
-            defaultAttendance: defAtt,
-            noteImpliesPresent: noteImpliesPresentCheckbox.state == .on,
-            assignBy: assignBy
+            defaultAttendance: defaultAttendanceButton.selectedID.map { StudiumDefaultAttendance.allCases[$0] },
+            noteImpliesPresent: noteImpliesPresentCheckbox.isOn,
+            assignBy: assignByButton.selectedID.map { StudiumAssignBy.allCases[$0] } ?? .note
         )
 
-        closeSheet()
+        closeDialog()
         onSubmit(payload)
     }
 
@@ -1547,169 +1307,80 @@ private final class StudiumSeriesEditorSheetController: NSWindowController {
 
 // MARK: - Private Lecture-Free Period Editor Sheet
 
-private final class StudiumLectureFreeEditorSheetController: NSWindowController {
-    private static var activeSheets: [ObjectIdentifier: StudiumLectureFreeEditorSheetController] = [:]
-
+private final class StudiumLectureFreeEditorSheetController: DialogController {
     private let onSubmit: (StudiumLectureFreePeriodPayload) -> Void
 
-    private let labelField = NSTextField()
-    private let startPicker = NSDatePicker()
-    private let endPicker = NSDatePicker()
-    private let errorLabel = NSTextField(wrappingLabelWithString: "")
+    private let labelField = TextValueView(placeholder: "z. B. Weihnachtsferien", accessibilityLabel: "Bezeichnung", style: .pill)
+    private let startField = DateValueView(isOptional: false, accessibilityLabel: "Erster Tag", style: .pill)
+    private let endField = DateValueView(isOptional: false, accessibilityLabel: "Letzter Tag", style: .pill)
 
-    init(
-        existing: StudiumLectureFreePeriod?,
-        onSubmit: @escaping (StudiumLectureFreePeriodPayload) -> Void
-    ) {
+    init(existing: StudiumLectureFreePeriod?, onSubmit: @escaping (StudiumLectureFreePeriodPayload) -> Void) {
         self.onSubmit = onSubmit
-
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 240),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
+        super.init(
+            title: existing == nil ? "Vorlesungsfreie Zeit hinzufügen" : "Vorlesungsfreie Zeit bearbeiten",
+            message: "In dieser Zeit werden keine Termine erwartet.",
+            confirmTitle: existing == nil ? "Hinzufügen" : "Speichern", width: 420
         )
-        panel.title = existing == nil ? "Vorlesungsfreie Zeit hinzufügen" : "Vorlesungsfreie Zeit bearbeiten"
-        panel.isFloatingPanel = false
-        panel.hidesOnDeactivate = false
-
-        super.init(window: panel)
-        setupUI(existing: existing)
+        dialog.add(DialogView.labeled("Bezeichnung", labelField))
+        dialog.add(DialogView.columns([
+            DialogView.labeled("Erster Tag", startField), DialogView.labeled("Letzter Tag", endField)
+        ]))
+        labelField.show(existing?.label ?? "")
+        let today = StudiumLogic.toDateKey(Date())
+        startField.show(iso: existing?.startDate ?? today)
+        endField.show(iso: existing?.endDate ?? today)
+        window?.initialFirstResponder = labelField.field
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func presentSheet(from hostWindow: NSWindow?) {
-        guard let sheetWindow = window else { return }
-        let key = ObjectIdentifier(self)
-        Self.activeSheets[key] = self
-        if let host = hostWindow {
-            host.beginSheet(sheetWindow) { _ in
-                Self.activeSheets.removeValue(forKey: key)
-            }
-        } else {
-            sheetWindow.center()
-            NSApp.runModal(for: sheetWindow)
-            Self.activeSheets.removeValue(forKey: key)
-        }
-    }
-
-    private func closeSheet() {
-        guard let sheetWindow = window else { return }
-        if let parent = sheetWindow.sheetParent {
-            parent.endSheet(sheetWindow)
-        } else {
-            NSApp.stopModal()
-            sheetWindow.close()
-        }
-    }
-
-    private func setupUI(existing: StudiumLectureFreePeriod?) {
-        guard let contentView = window?.contentView else { return }
-        contentView.wantsLayer = true
-
-        labelField.placeholderString = "z. B. Weihnachtsferien"
-        labelField.stringValue = existing?.label ?? ""
-
-        startPicker.datePickerStyle = .textFieldAndStepper
-        startPicker.datePickerElements = .yearMonthDay
-        startPicker.dateValue = StudiumLogic.parseDateKey(existing?.startDate) ?? Date()
-
-        endPicker.datePickerStyle = .textFieldAndStepper
-        endPicker.datePickerElements = .yearMonthDay
-        endPicker.dateValue = StudiumLogic.parseDateKey(existing?.endDate) ?? Date()
-
-        errorLabel.font = RedesignTheme.fontMeta
-        errorLabel.textColor = RedesignTheme.danger
-        errorLabel.isHidden = true
-
-        let form = NSStackView(views: [
-            makeRow("Bezeichnung:", labelField),
-            makeRow("Startdatum:", startPicker),
-            makeRow("Enddatum:", endPicker),
-            errorLabel
-        ])
-        form.orientation = .vertical
-        form.alignment = .leading
-        form.spacing = 12
-        form.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(form)
-
-        let cancelBtn = StudiumActionPillButton(title: "Abbrechen", style: .neutral)
-        cancelBtn.pillHeight = 30
-        cancelBtn.keyEquivalent = "\u{1b}"
-        cancelBtn.target = self
-        cancelBtn.action = #selector(cancelClicked)
-        cancelBtn.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(cancelBtn)
-
-        let saveBtn = StudiumActionPillButton(title: existing == nil ? "Hinzufügen" : "Speichern", style: .primary)
-        saveBtn.pillHeight = 30
-        saveBtn.keyEquivalent = "\r"
-        saveBtn.target = self
-        saveBtn.action = #selector(saveClicked)
-        saveBtn.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(saveBtn)
-
-        NSLayoutConstraint.activate([
-            form.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 20),
-            form.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
-            form.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
-
-            saveBtn.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
-            saveBtn.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
-
-            cancelBtn.trailingAnchor.constraint(equalTo: saveBtn.leadingAnchor, constant: -8),
-            cancelBtn.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16)
-        ])
-    }
-
-    private func makeRow(_ caption: String, _ control: NSView) -> NSStackView {
-        let lbl = NSTextField(labelWithString: caption)
-        lbl.font = RedesignTheme.fontMetaMedium
-        lbl.textColor = RedesignTheme.textSecondary
-        lbl.alignment = .right
-        lbl.widthAnchor.constraint(equalToConstant: 96).isActive = true
-
-        if control is NSTextField {
-            control.widthAnchor.constraint(greaterThanOrEqualToConstant: 240).isActive = true
-        }
-
-        let row = NSStackView(views: [lbl, control])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-        return row
-    }
-
-    @objc private func cancelClicked() {
-        closeSheet()
-    }
-
-    @objc private func saveClicked() {
-        let label = labelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    override func confirm() {
+        let label = labelField.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty else {
-            errorLabel.stringValue = "Bitte gib eine Bezeichnung ein."
-            errorLabel.isHidden = false
+            showError("Bitte gib eine Bezeichnung ein.")
+            labelField.focus()
             return
         }
-        let startKey = StudiumLogic.toDateKey(startPicker.dateValue)
-        let endKey = StudiumLogic.toDateKey(endPicker.dateValue)
-        guard startKey <= endKey else {
-            errorLabel.stringValue = "Das Enddatum darf nicht vor dem Startdatum liegen."
-            errorLabel.isHidden = false
+        for field in [startField, endField] where !GermanDateInput.isValid(iso: field.isoValue) {
+            showError("Bitte gib beide Tage als Datum ein, zum Beispiel 21.12.2026.")
+            field.focus()
+            return
+        }
+        guard startField.isoValue <= endField.isoValue else {
+            showError("Der letzte Tag darf nicht vor dem ersten liegen.")
+            endField.focus()
             return
         }
 
-        let payload = StudiumLectureFreePeriodPayload(startDate: startKey, endDate: endKey, label: label)
-        closeSheet()
+        let payload = StudiumLectureFreePeriodPayload(
+            startDate: startField.isoValue, endDate: endField.isoValue, label: label
+        )
+        closeDialog()
         onSubmit(payload)
     }
 }
 
+/// A check box that calls a closure.
+private final class ClosureCheckbox: RoundCheckbox {
+    private let onToggle: (Bool) -> Void
+
+    init(title: String, isOn: Bool, onToggle: @escaping (Bool) -> Void) {
+        self.onToggle = onToggle
+        super.init(title: title)
+        self.isOn = isOn
+        target = self
+        action = #selector(toggled)
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func toggled() { onToggle(isOn) }
+}
+
 // MARK: - Private Settings Button Helper
 
-private final class SettingsClosureButton: NSButton {
+private final class SettingsClosureButton: RingButton {
     private let style: StudiumActionPillButton.Style
     private let handler: () -> Void
     private var isHovered = false

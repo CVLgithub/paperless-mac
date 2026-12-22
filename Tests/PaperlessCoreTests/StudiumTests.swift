@@ -24,6 +24,62 @@ final class StudiumTests: XCTestCase {
         super.tearDown()
     }
 
+    // MARK: - Calendar title and offered events
+
+    func testCalendarTitleHasShorterFormsForNarrowWindows() throws {
+        func heading(_ day: String) throws -> StudiumCalendarHeading {
+            let date = try XCTUnwrap(StudiumLogic.parseDateKey(day))
+            return StudiumLogic.calendarHeading(view: .week, date: date, today: date)
+        }
+        let plain = try heading("2026-12-22")
+        XCTAssertEqual(plain.main, "Dezember 2026")
+        XCTAssertEqual(plain.shorter, [])
+        XCTAssertEqual([plain.week, plain.days, plain.relative], ["KW 52", "21.–27. Dez.", "diese Woche"])
+
+        let twoMonths = try heading("2026-12-01")
+        XCTAssertEqual(twoMonths.main, "November / Dezember 2026")
+        XCTAssertEqual(twoMonths.shorter, ["Nov. / Dez. 2026"])
+
+        let twoYears = try heading("2026-12-31")
+        XCTAssertEqual(twoYears.main, "Dezember 2026 / Januar 2027")
+        XCTAssertEqual(twoYears.shorter, ["Dez. 2026 / Jan. 2027", "Dez. / Jan. 2027"])
+    }
+
+    func testProblemsOfferEventsOfTheirModule() throws {
+        let store = StudiumDemoStore()
+        let problems = StudiumLogic.splitProblemItems(store.problems()).problems
+        let modules = Dictionary(uniqueKeysWithValues: store.demoModules.map { ($0.name, $0.id) })
+        let documents = problems.map { item in
+            StudiumCandidateDocument(
+                id: item.document.id, documentType: item.document.documentType, tags: [],
+                correspondent: item.document.correspondentName.flatMap { modules[$0] }
+            )
+        }
+        let period = try XCTUnwrap(StudiumLogic.suggestionPeriod(for: problems))
+        XCTAssertEqual(StudiumLogic.dayDistance(from: period.start, to: period.end), 15)
+
+        let offered = StudiumLogic.problemSuggestions(
+            items: problems, documents: documents, events: store.events(), series: store.allSeries()
+        )
+        // Two events of the module on that day; the third one belongs to another module.
+        XCTAssertEqual(offered[1010]?.map { $0.id }, [213, 215])
+        XCTAssertEqual(offered[1009], [])
+        XCTAssertNil(StudiumLogic.suggestionPeriod(for: []))
+    }
+
+    func testOfferedEventsSayWhatSpeaksAgainstThem() throws {
+        let store = StudiumDemoStore()
+        let exercise = try XCTUnwrap(store.event(id: 213)), cancelled = try XCTUnwrap(store.event(id: 212))
+        let documented = try XCTUnwrap(store.event(id: 201))
+        XCTAssertEqual(StudiumLogic.suggestionTitle(exercise, for: .ambiguous), "AuD · ÜB 05 · 14:00–15:30")
+        let day = StudiumLogic.eventDayLabel(exercise)
+        XCTAssertEqual(StudiumLogic.suggestionTitle(exercise, for: .noEvent), "AuD · ÜB 05 · \(day) · 14:00–15:30")
+        XCTAssertNil(StudiumLogic.suggestionNote(exercise, documentId: 1010))
+        XCTAssertEqual(StudiumLogic.suggestionNote(cancelled, documentId: 1010), "ausgefallen")
+        XCTAssertEqual(StudiumLogic.suggestionNote(documented, documentId: 1010), "hat schon Mitschrift")
+        XCTAssertNil(StudiumLogic.suggestionNote(documented, documentId: 1001))
+    }
+
     // MARK: - API Level Gate: apiStateFromMeta
 
     func testApiStateFromMetaAllCases() {

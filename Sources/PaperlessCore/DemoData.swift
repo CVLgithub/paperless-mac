@@ -739,8 +739,11 @@ public struct DemoDataset {
             let pathByID = Dictionary(uniqueKeysWithValues: storagePaths.map { ($0.id, $0.name.lowercased()) })
 
             let needle = Array(trimmed.utf8)
+            let kind = advancedFilter?.searchKind ?? .titleContent
             result = result.filter { doc in
+                if kind == .mimeType { return (doc.mimeType ?? "").lowercased().contains(trimmed) }
                 if doc.displayTitle.lowercased().containsBytes(needle) { return true }
+                if kind == .title { return false }
                 if (doc.content ?? "").lowercased().containsBytes(needle) { return true }
                 if let cid = doc.correspondent, (corrByID[cid] ?? "").contains(trimmed) { return true }
                 if let tid = doc.documentType, (typeByID[tid] ?? "").contains(trimmed) { return true }
@@ -1025,6 +1028,17 @@ public struct DemoDataset {
                 let fieldIds = Set((doc.customFields ?? []).map { $0.field })
                 return filter.customFieldIds.isSubset(of: fieldIds)
             }
+        }
+
+        if filter.searchKind == .duplicates {
+            let titles = Dictionary(grouping: documents) { $0.displayTitle }
+            result = result.filter { (titles[$0.displayTitle]?.count ?? 0) > 1 }
+        }
+        switch filter.owner {
+        case .everyone: break
+        case .mine(let user), .sharedByMe(let user): result = result.filter { $0.owner == user }
+        case .sharedWithMe(let user): result = result.filter { $0.owner != user }
+        case .unowned: result = result.filter { $0.owner == nil }
         }
 
         return result

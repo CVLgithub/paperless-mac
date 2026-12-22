@@ -21,6 +21,10 @@ final class DocumentGridViewController: NSViewController,
 
     private lazy var emptyState = DocumentEmptyStateView(onRetry: { [weak self] in self?.state.reloadDocuments() })
 
+    private let placeholders = LoadingPlaceholderView(margin: 20, lineSpacing: 14)
+    /// For the pictures of the demo, which has nothing to wait for.
+    private var isDemoLoading = false
+
     private var groups: [DocumentTimeGroup] = []
     private var shownListIdentity: Int?
     /// Single rows can only change once the collection view has laid out what it was given last.
@@ -85,6 +89,8 @@ final class DocumentGridViewController: NSViewController,
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(scrollView)
+        placeholders.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(placeholders)
 
         NotificationCenter.default.addObserver(
             self,
@@ -98,7 +104,12 @@ final class DocumentGridViewController: NSViewController,
             scrollView.topAnchor.constraint(equalTo: root.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            placeholders.topAnchor.constraint(equalTo: root.topAnchor),
+            placeholders.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            placeholders.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            placeholders.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
     }
 
@@ -124,6 +135,7 @@ final class DocumentGridViewController: NSViewController,
         let hadInset = scrollView.contentInsets.top > 0
         let oldOffset = hadInset ? (scrollView.contentView.bounds.origin.y + topContentInset) : 0
         topContentInset = clamped
+        placeholders.topInset = clamped + flowLayout.sectionInset.top
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(top: clamped, left: 0, bottom: 0, right: 0)
         scrollView.scrollerInsets = NSEdgeInsets(top: RedesignTheme.topbarHeight, left: 0, bottom: 0, right: 0)
@@ -148,6 +160,7 @@ final class DocumentGridViewController: NSViewController,
     /// Changes only what differs from what is shown.
     func refresh() {
         emptyState.update(state: state)
+        placeholders.setVisible(isDemoLoading || (state.isLoading && state.documents.isEmpty))
         let newGroups = state.groupedDocuments
         let isNewList = shownListIdentity != state.listIdentity
         var update = DocumentListUpdate.between(old: groups, new: newGroups)
@@ -234,6 +247,16 @@ final class DocumentGridViewController: NSViewController,
             header?.configure(title: group.label, count: group.documents.count)
         }
     }
+
+    /// Headless CI helper: shows the grid as it is while the first documents are loading.
+    func setDemoLoading(_ isLoading: Bool) {
+        isDemoLoading = isLoading
+        collectionView.isHidden = isLoading
+        refresh()
+    }
+
+    /// For the check in CI: number of grey cards and how often the light passes over them.
+    var placeholderState: (cards: Int, passes: Float?) { (placeholders.shownCardCount, placeholders.shimmerRepeats) }
 
     /// Headless CI helper to render hover state on a specific card without moving the OS cursor.
     func setDemoHover(documentID: Int?) {
@@ -551,6 +574,8 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var cachedTitleMeasure: (title: String, maxWidth: CGFloat, size: NSSize)?
     private var isHovered = false
     private var isSimulatedHover = false
+    private lazy var focusRing = FocusRing()
+    private var hasKeyboardFocus = false
     private var isBulkChecked: Bool { shown?.isChecked == true && !isOnDashboard }
     private var isSelecting: Bool { shown?.isSelectionMode == true && !isOnDashboard }
     var shownDocumentID: Int? { shown?.documentID }
@@ -568,7 +593,7 @@ final class DocumentCardItem: NSCollectionViewItem {
         }
         if isOnDashboard {
             root.onClick = { [weak self] in self?.onOpen?() }
-            root.onFocusChanged = { [weak self] in self?.isSelected = $0 }
+            root.onFocusChanged = { [weak self] in self?.showKeyboardFocus($0) }
         }
         root.onHoverChanged = { [weak self] hovered in
             guard let self = self, !self.isSimulatedHover else { return }
@@ -673,6 +698,7 @@ final class DocumentCardItem: NSCollectionViewItem {
         sheetView.frame = sheetShadowWrapper.bounds
         thumbImageView.frame = sheetView.bounds
         placeOverlayButtons(sheetSize: sheetView.bounds.size)
+        if hasKeyboardFocus { updateFocusRing() }
 
         var typeLimit = bounds.width - 16
         if !pageBadge.isHidden, let pages = shown?.pages {
@@ -992,12 +1018,30 @@ final class DocumentCardItem: NSCollectionViewItem {
         showTagDots(shown?.tags ?? [])
         applySheetColor()
         applySelectionColors()
+        if hasKeyboardFocus { updateFocusRing() }
     }
 
     private func applySheetColor() {
         sheetView.layer?.backgroundColor = thumbImageView.image != nil
             ? Self.white
             : RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: view.effectiveAppearance)
+    }
+
+    /// G5: the same ring as around every other control, here around the page.
+    private func showKeyboardFocus(_ hasFocus: Bool) {
+        hasKeyboardFocus = hasFocus && FocusRing.isKeyboardInUse
+        updateFocusRing()
+    }
+
+    private func updateFocusRing() {
+        if hasKeyboardFocus {
+            focusRing.show(
+                on: sheetShadowWrapper.layer, around: sheetShadowWrapper.bounds, cornerRadius: RedesignTheme.radiusMD,
+                appearance: view.effectiveAppearance
+            )
+        } else {
+            focusRing.hide()
+        }
     }
 
     private func applySelectionColors() {
@@ -1152,7 +1196,9 @@ private final class CardRootView: NSView {
         if isResized { needsLayout = true }
     }
 
-    override var acceptsFirstResponder: Bool { onClick != nil && NSApp.isFullKeyboardAccessEnabled }
+    override var acceptsFirstResponder: Bool {
+        onClick != nil && (NSApp.isFullKeyboardAccessEnabled || FocusRing.isAlwaysShown)
+    }
 
     override func becomeFirstResponder() -> Bool {
         onFocusChanged?(true)

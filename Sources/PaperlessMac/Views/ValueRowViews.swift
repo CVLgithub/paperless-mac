@@ -19,7 +19,6 @@ enum ValueStyle {
     static let outset: CGFloat = 6
     static let labelFont = NSFont.systemFont(ofSize: 12.5)
     static let valueFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-    static let ringWidth: CGFloat = 3
 
     private static let sizingLabel = NSTextField(labelWithString: "")
     private static var widths: [NSFont: [String: CGFloat]] = [:]
@@ -49,7 +48,7 @@ enum ValueStyle {
 
 /// Grey ground while the mouse is over a value, white one with a blue ring while it is edited.
 final class ValueBackdropView: NSView {
-    private let ring = CAShapeLayer()
+    private let ring = FocusRing()
     private let cornerRadius: CGFloat
     /// Pills are grey all the time.
     private let isAlwaysFilled: Bool
@@ -65,10 +64,6 @@ final class ValueBackdropView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
-        ring.fillColor = nil
-        ring.lineWidth = ValueStyle.ringWidth
-        ring.isHidden = true
-        layer?.addSublayer(ring)
         applyColors()
     }
 
@@ -87,14 +82,11 @@ final class ValueBackdropView: NSView {
     }
 
     private func placeRing() {
-        guard isFocused, bounds.width > 0, bounds.height > 0 else { return }
-        let outline = bounds.insetBy(dx: -ValueStyle.ringWidth / 2, dy: -ValueStyle.ringWidth / 2)
-        let radius = min(cornerRadius + ValueStyle.ringWidth / 2, outline.height / 2, outline.width / 2)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        ring.frame = bounds
-        ring.path = CGPath(roundedRect: outline, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        CATransaction.commit()
+        if isFocused {
+            ring.show(on: layer, around: bounds, cornerRadius: cornerRadius, appearance: effectiveAppearance)
+        } else {
+            ring.hide()
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -116,8 +108,6 @@ final class ValueBackdropView: NSView {
         }
         layer?.borderWidth = isFocused || isAlwaysFilled ? 1 : 0
         layer?.borderColor = color(isFocused ? RedesignTheme.accent : RedesignTheme.borderSubtle)
-        ring.isHidden = !isFocused
-        ring.strokeColor = color(RedesignTheme.accentRing)
         placeRing()
         CATransaction.commit()
     }
@@ -174,23 +164,33 @@ final class HoverTracker: NSObject {
 
 // MARK: - Text
 
-/// A value that is typed. It looks like plain text until the mouse or the keyboard gets there.
+/// A value that is typed. In a row it looks like plain text until the mouse or the keyboard gets
+/// there, in a form it is a pill.
 class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
     var onChange: ((String) -> Void)?
     /// The user is done with the field, by ↩, ⇥ or a click elsewhere.
     var onEndEditing: (() -> Void)?
     var onWidthChange: (() -> Void)?
 
+    enum Style { case inline, pill }
+
     let field = FocusReportingTextField()
-    fileprivate let backdrop = ValueBackdropView()
+    fileprivate let backdrop: ValueBackdropView
+    private let style: Style
     private var hover: HoverTracker?
     private var textBeforeEditing = ""
     private(set) var isEditing = false
+    fileprivate static let pillPadding: CGFloat = 12
+    fileprivate var edgePadding: CGFloat { style == .pill ? Self.pillPadding : 0 }
 
     /// Room on the right for an icon.
     var accessoryWidth: CGFloat { 0 }
 
-    init(placeholder: String, accessibilityLabel: String) {
+    init(placeholder: String, accessibilityLabel: String, style: Style = .inline) {
+        self.style = style
+        backdrop = style == .pill
+            ? ValueBackdropView(cornerRadius: ChoiceButton.pillHeight / 2, isAlwaysFilled: true)
+            : ValueBackdropView()
         super.init(frame: .zero)
         wantsLayer = true
         addSubview(backdrop)
@@ -200,14 +200,14 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
         field.focusRingType = .none
         field.font = ValueStyle.valueFont
         field.textColor = RedesignTheme.textPrimary
-        field.alignment = .right
+        field.alignment = style == .pill ? .left : .right
         field.usesSingleLineMode = true
         field.lineBreakMode = .byTruncatingTail
         field.cell?.isScrollable = true
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
             .font: ValueStyle.labelFont,
             .foregroundColor: RedesignTheme.textTertiary,
-            .paragraphStyle: Self.rightAligned
+            .paragraphStyle: style == .pill ? NSParagraphStyle.default : Self.rightAligned
         ])
         field.delegate = self
         field.setAccessibilityLabel(accessibilityLabel)
@@ -233,6 +233,20 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
 
     var text: String { field.stringValue }
 
+    func focus() { window?.makeFirstResponder(field) }
+
+    var isEnabled = true {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            field.isEnabled = isEnabled
+            alphaValue = isEnabled ? 1 : 0.45
+        }
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: style == .pill ? ChoiceButton.pillHeight : ValueStyle.rowHeight)
+    }
+
     /// Shows a value from outside. The same text again changes nothing, so typing goes on undisturbed.
     func show(_ text: String) {
         guard field.stringValue != text else { return }
@@ -257,10 +271,11 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        backdrop.frame = roundedToPixels(bounds.insetBy(dx: -ValueStyle.outset, dy: 0))
-        let height = ValueStyle.lineHeight(of: ValueStyle.valueFont)
+        backdrop.frame = roundedToPixels(style == .pill ? bounds : bounds.insetBy(dx: -ValueStyle.outset, dy: 0))
+        let height = ValueStyle.lineHeight(of: field.font ?? ValueStyle.valueFont)
         field.place(NSRect(
-            x: 0, y: (bounds.height - height) / 2, width: max(0, bounds.width - accessoryWidth), height: height
+            x: edgePadding, y: (bounds.height - height) / 2,
+            width: max(0, bounds.width - 2 * edgePadding - accessoryWidth), height: height
         ))
     }
 
@@ -293,6 +308,18 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        // In a dialog both keys mean the dialog, not the field.
+        if style == .pill, let panel = window as? DialogPanel {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                panel.makeFirstResponder(nil)
+                panel.confirm()
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                panel.cancelOperation(nil)
+                return true
+            }
+        }
         switch commandSelector {
         case #selector(NSResponder.insertNewline(_:)):
             window?.makeFirstResponder(nil)
@@ -322,9 +349,12 @@ final class DateValueView: TextValueView, NSPopoverDelegate {
     override var accessoryWidth: CGFloat { 20 }
 
     /// - Parameter isOptional: Whether the date may be removed.
-    init(isOptional: Bool, accessibilityLabel: String) {
+    init(isOptional: Bool, accessibilityLabel: String, style: Style = .inline) {
         self.isOptional = isOptional
-        super.init(placeholder: isOptional ? "Kein Datum" : "TT.MM.JJJJ", accessibilityLabel: accessibilityLabel)
+        super.init(
+            placeholder: isOptional && style == .inline ? "Kein Datum" : "TT.MM.JJJJ",
+            accessibilityLabel: accessibilityLabel, style: style
+        )
         calendarButton.isBordered = false
         calendarButton.image = VectorIcons.icon(.calendar, size: 13, template: true)
         calendarButton.imagePosition = .imageOnly
@@ -342,7 +372,7 @@ final class DateValueView: TextValueView, NSPopoverDelegate {
     private var currentYear: Int { Calendar.current.component(.year, from: Date()) }
 
     /// What is typed as a date for the server, or as it is while it is not a date yet.
-    private var isoValue: String {
+    var isoValue: String {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return GermanDateInput.isoDate(from: typed, currentYear: currentYear) ?? typed
     }
@@ -372,7 +402,7 @@ final class DateValueView: TextValueView, NSPopoverDelegate {
 
     override func layout() {
         super.layout()
-        calendarButton.frame = roundedToPixels(NSRect(x: bounds.width - 16, y: (bounds.height - 18) / 2, width: 18, height: 18))
+        calendarButton.frame = roundedToPixels(NSRect(x: bounds.width - 16 - (edgePadding > 0 ? edgePadding - 1 : 0), y: (bounds.height - 18) / 2, width: 18, height: 18))
     }
 
     @objc private func calendarClicked() {

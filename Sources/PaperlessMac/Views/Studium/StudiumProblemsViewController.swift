@@ -2,7 +2,7 @@ import AppKit
 import PaperlessCore
 
 /// Studium Problems & Hints management view with 4 tabs:
-/// Probleme, Hinweise, Ausgeblendet (Level 2), and Manuelle Zuordnungen (Level 2).
+/// Probleme, Hinweise, Ausgeblendet (Level 2), and Manuell (Level 2).
 final class StudiumProblemsViewController: NSViewController {
     private enum Tab: Int, CaseIterable {
         case problems = 0
@@ -15,7 +15,7 @@ final class StudiumProblemsViewController: NSViewController {
             case .problems: return "Probleme"
             case .hints: return "Hinweise"
             case .dismissed: return "Ausgeblendet"
-            case .manual: return "Manuelle Zuordnungen"
+            case .manual: return "Manuell"
             }
         }
 
@@ -33,6 +33,9 @@ final class StudiumProblemsViewController: NSViewController {
     private var pendingEvents: [StudiumEvent] = []
     private var dismissedItems: [StudiumProblemItem] = []
     private var manualItems: [StudiumManualAssignment] = []
+    /// Events to offer, by document. Nothing as long as they are loading.
+    private var suggestions: [Int: [StudiumEvent]]?
+    private var haveSuggestionsFailed = false
     private var busyDocumentIDs: Set<Int> = []
     private var busyEventIDs: Set<Int> = []
     private var loadGeneration: Int = 0
@@ -44,6 +47,8 @@ final class StudiumProblemsViewController: NSViewController {
         let pending: [StudiumEvent]
         let dismissed: [StudiumProblemItem]
         let manual: [StudiumManualAssignment]
+        let suggestions: [Int: [StudiumEvent]]?
+        let haveSuggestionsFailed: Bool
         let busyDocuments: Set<Int>
         let busyEvents: Set<Int>
     }
@@ -52,14 +57,19 @@ final class StudiumProblemsViewController: NSViewController {
     // UI
     private let rootStack = NSStackView()
     private let serverBanner = StudiumServerBannerView()
-    private let titleLabel = NSTextField(labelWithString: "Studium · Probleme")
-    private let subtitleLabel = NSTextField(labelWithString: "Offene Zuordnungen, Hinweise und manuelle Korrekturen")
-    private let spinner = NSProgressIndicator()
-    private let refreshButton = PillIconButton(icon: .refresh, title: nil)
-    private let settingsButton = PillIconButton(icon: .settings, title: "Einstellungen")
-
-    private let tabsRow = NSStackView()
-    private var tabButtons: [Tab: StudiumActionPillButton] = [:]
+    private let spinner = StudiumPageHeaderView.makeSpinner()
+    private lazy var header = StudiumPageHeaderView(
+        title: "Probleme",
+        subtitle: NSTextField(labelWithString: "Was du einmal entscheiden oder korrigieren solltest"),
+        controls: [
+            spinner,
+            StudiumPageHeaderView.makeButton(.refresh, toolTip: "Aktualisieren", target: self, action: #selector(refreshClicked)),
+            StudiumPageHeaderView.makeButton(
+                .settings, toolTip: "Studium-Einstellungen öffnen", target: self, action: #selector(settingsClicked)
+            )
+        ]
+    )
+    private let tabControl = PillSegmentedControl<Tab>(accessibilityLabel: "Anzeige")
 
     private let scrollView = OverlayScrollView()
     private let documentContainer = StudiumFlippedView()
@@ -170,7 +180,18 @@ final class StudiumProblemsViewController: NSViewController {
             if let events = loadedPending { self.pendingEvents = events }
             if let items = loadedDismissed { self.dismissedItems = items }
             if let items = loadedManual { self.manualItems = items }
-            self.updateTabButtons()
+            self.updateTabs()
+            self.rebuildList()
+            if loadedProblems != nil { self.loadSuggestions(generation: gen) }
+        }
+    }
+
+    /// The cards appear without them first; what was offered before stays until the new ones are there.
+    private func loadSuggestions(generation: Int) {
+        state.fetchStudiumSuggestions(for: problemItems) { [weak self] found in
+            guard let self = self, generation == self.loadGeneration else { return }
+            self.haveSuggestionsFailed = found == nil
+            if let found = found { self.suggestions = found }
             self.rebuildList()
         }
     }
@@ -184,9 +205,11 @@ final class StudiumProblemsViewController: NSViewController {
         pendingEvents = []
         dismissedItems = []
         manualItems = []
+        suggestions = nil
+        haveSuggestionsFailed = false
         busyDocumentIDs = []
         busyEventIDs = []
-        updateTabButtons()
+        updateTabs()
         rebuildList()
     }
 
@@ -203,80 +226,19 @@ final class StudiumProblemsViewController: NSViewController {
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
             rootStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            rootStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            rootStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
+            rootStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20)
         ])
 
         serverBanner.translatesAutoresizingMaskIntoConstraints = false
         rootStack.addArrangedSubview(serverBanner)
         serverBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        // Header
-        let headerRow = NSView()
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        rootStack.addArrangedSubview(headerRow)
-        headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        rootStack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        titleLabel.setPageTitle("Studium · Probleme")
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(titleLabel)
-
-        subtitleLabel.font = RedesignTheme.fontMeta
-        subtitleLabel.textColor = RedesignTheme.textSecondary
-        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(subtitleLabel)
-
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-
-        refreshButton.toolTip = "Aktualisieren"
-        refreshButton.target = self
-        refreshButton.action = #selector(refreshClicked)
-
-        settingsButton.toolTip = "Studium-Einstellungen öffnen"
-        settingsButton.target = self
-        settingsButton.action = #selector(settingsClicked)
-
-        let rightStack = NSStackView(views: [spinner, refreshButton, settingsButton])
-        rightStack.orientation = .horizontal
-        rightStack.alignment = .centerY
-        rightStack.spacing = 6
-        rightStack.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(rightStack)
-
-        NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-
-            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            subtitleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            subtitleLabel.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
-
-            rightStack.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            rightStack.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            refreshButton.widthAnchor.constraint(equalToConstant: 30),
-            refreshButton.heightAnchor.constraint(equalToConstant: 30),
-            settingsButton.heightAnchor.constraint(equalToConstant: 30)
-        ])
-
-        // Tabs row
-        tabsRow.orientation = .horizontal
-        tabsRow.alignment = .centerY
-        tabsRow.spacing = 6
-        tabsRow.translatesAutoresizingMaskIntoConstraints = false
-        rootStack.addArrangedSubview(tabsRow)
-
-        for tab in Tab.allCases {
-            let btn = StudiumActionPillButton(title: tab.title, style: tab == .problems ? .activePill : .neutral)
-            btn.tag = tab.rawValue
-            btn.pillHeight = 28
-            btn.horizontalPadding = 12
-            btn.target = self
-            btn.action = #selector(tabClicked(_:))
-            tabButtons[tab] = btn
-            tabsRow.addArrangedSubview(btn)
-        }
+        tabControl.onSelect = { [weak self] in self?.showTab($0) }
+        updateTabs()
+        rootStack.addArrangedSubview(tabControl)
 
         // Scrollable content area
         scrollView.drawsBackground = false
@@ -286,8 +248,7 @@ final class StudiumProblemsViewController: NSViewController {
         scrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
         scrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         scrollView.translatesAutoresizingMaskIntoConstraints = false
-        rootStack.addArrangedSubview(scrollView)
-        scrollView.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        root.addSubview(scrollView)
 
         documentContainer.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = documentContainer
@@ -299,50 +260,55 @@ final class StudiumProblemsViewController: NSViewController {
         documentContainer.addSubview(listStack)
 
         NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: rootStack.bottomAnchor, constant: 4),
+            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20 - Self.shadowRoom),
+            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: Self.shadowRoom - 20),
+            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8),
+
             documentContainer.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
             documentContainer.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
             documentContainer.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
             documentContainer.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
 
-            listStack.topAnchor.constraint(equalTo: documentContainer.topAnchor, constant: 4),
-            listStack.leadingAnchor.constraint(equalTo: documentContainer.leadingAnchor),
-            listStack.trailingAnchor.constraint(equalTo: documentContainer.trailingAnchor),
+            listStack.topAnchor.constraint(equalTo: documentContainer.topAnchor, constant: 8),
+            // Room for the shadows of the cards.
+            listStack.leadingAnchor.constraint(equalTo: documentContainer.leadingAnchor, constant: Self.shadowRoom),
+            listStack.trailingAnchor.constraint(equalTo: documentContainer.trailingAnchor, constant: -Self.shadowRoom),
             listStack.bottomAnchor.constraint(equalTo: documentContainer.bottomAnchor, constant: -16)
         ])
     }
 
     // MARK: - Rendering
 
-    private func updateTabButtons() {
+    private static let shadowRoom: CGFloat = 8
+
+    private func updateTabs() {
         let split = StudiumLogic.splitProblemItems(problemItems)
         let isLevel2 = state.studiumApiState.isLevel2
-
-        let problemCount = split.problems.count + pendingEvents.count
-        let hintCount = split.hints.count
-        let dismissedCount = dismissedItems.count
-        let manualCount = manualItems.count
-
         let counts: [Tab: Int] = [
-            .problems: problemCount,
-            .hints: hintCount,
-            .dismissed: dismissedCount,
-            .manual: manualCount
+            .problems: split.problems.count + pendingEvents.count,
+            .hints: split.hints.count,
+            .dismissed: dismissedItems.count,
+            .manual: manualItems.count
         ]
-
-        for tab in Tab.allCases {
-            guard let btn = tabButtons[tab] else { continue }
+        tabControl.update(segments: Tab.allCases.map { tab in
+            let isMissing = tab.requiresLevel2 && !isLevel2
             let count = counts[tab] ?? 0
-            if tab.requiresLevel2 && !isLevel2 {
-                btn.title = "\(tab.title) (API v2)"
-                btn.isEnabled = false
-                if btn.toolTip == nil { btn.toolTip = StudiumConstants.outdatedMessage }
-            } else {
-                btn.title = count > 0 ? "\(tab.title) (\(count))" : tab.title
-                btn.isEnabled = true
-                if btn.toolTip != nil { btn.toolTip = nil }
-            }
-            btn.pillStyle = (activeTab == tab) ? .activePill : .neutral
-        }
+            return .init(
+                value: tab, title: tab.title, count: isMissing ? nil : count,
+                isWarningCount: tab == .problems && count > 0,
+                toolTip: isMissing ? StudiumConstants.outdatedMessage : nil
+            )
+        }, selected: activeTab)
+    }
+
+    private func showTab(_ tab: Tab) {
+        guard tab != activeTab else { return }
+        activeTab = tab
+        updateTabs()
+        rebuildList()
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     /// Builds the cards only if they would look different.
@@ -354,6 +320,8 @@ final class StudiumProblemsViewController: NSViewController {
             pending: pendingEvents,
             dismissed: dismissedItems,
             manual: manualItems,
+            suggestions: suggestions,
+            haveSuggestionsFailed: haveSuggestionsFailed,
             busyDocuments: busyDocumentIDs,
             busyEvents: busyEventIDs
         )
@@ -376,173 +344,117 @@ final class StudiumProblemsViewController: NSViewController {
         switch activeTab {
         case .problems:
             if !pendingEvents.isEmpty {
-                addSectionHeader("Termine mit offener Nummer", count: pendingEvents.count)
-                for ev in pendingEvents {
-                    let card = makePendingEventCard(ev)
-                    listStack.addArrangedSubview(card)
-                    card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
-                }
+                addSectionHeader("Nachgetragene Termine", count: pendingEvents.count, isWarning: true, explanation: Self.pendingText)
+                pendingEvents.forEach { addCard(pendingEventCard($0)) }
             }
-
             let groups = StudiumLogic.groupProblemsByModule(split.problems)
             if groups.isEmpty && pendingEvents.isEmpty {
-                addEmptyStateCard(title: "Keine offenen Probleme", subtitle: "Alle Mitschriften sind eindeutig einem Termin zugeordnet.")
-                return
+                addEmptyStateCard(title: "Keine Probleme", subtitle: "Alle Mitschriften sind eindeutig einem Termin zugeordnet.")
             }
-            for group in groups {
-                addSectionHeader(group.title, count: group.items.count)
-                for item in group.items {
-                    let card = makeProblemItemCard(item, mode: .problem)
-                    listStack.addArrangedSubview(card)
-                    card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
-                }
-            }
+            show(groups) { problemCard($0, mode: .problem) }
 
         case .hints:
             let groups = StudiumLogic.groupProblemsByModule(split.hints)
             if groups.isEmpty {
-                addEmptyStateCard(title: "Keine aktiven Hinweise", subtitle: "Derzeit gibt es keine Datums-, Duplikat- oder Titel-Hinweise.")
-                return
+                addEmptyStateCard(title: "Keine Hinweise", subtitle: "Derzeit gibt es keine Datums-, Duplikat- oder Titel-Hinweise.")
+            } else {
+                addExplanation("Hinweise sind keine Fehler, die Zuordnung ist trotzdem gültig.")
             }
-            for group in groups {
-                addSectionHeader(group.title, count: group.items.count)
-                for item in group.items {
-                    let card = makeProblemItemCard(item, mode: .hint)
-                    listStack.addArrangedSubview(card)
-                    card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
-                }
-            }
+            show(groups) { problemCard($0, mode: .hint) }
 
         case .dismissed:
             let groups = StudiumLogic.groupProblemsByModule(dismissedItems)
             if groups.isEmpty {
                 addEmptyStateCard(title: "Keine ausgeblendeten Hinweise", subtitle: "Ausgeblendete Hinweise erscheinen hier und können jederzeit wieder eingeblendet werden.")
-                return
             }
-            for group in groups {
-                addSectionHeader(group.title, count: group.items.count)
-                for item in group.items {
-                    let card = makeProblemItemCard(item, mode: .dismissed)
-                    listStack.addArrangedSubview(card)
-                    card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
-                }
-            }
+            show(groups) { problemCard($0, mode: .dismissed) }
 
         case .manual:
             let groups = StudiumLogic.groupManualAssignmentsByModule(manualItems)
             if groups.isEmpty {
-                addEmptyStateCard(title: "Keine manuellen Zuordnungen", subtitle: "Dokumente, die manuell einem Termin oder „Ohne Termin“ zugeordnet wurden, erscheinen hier.")
-                return
+                addEmptyStateCard(title: "Keine manuellen Zuordnungen", subtitle: "Dokumente, die du selbst einem Termin oder „Ohne Termin“ zugeordnet hast, erscheinen hier.")
             }
-            for group in groups {
-                addSectionHeader(group.title, count: group.items.count)
-                for item in group.items {
-                    let card = makeManualAssignmentCard(item)
-                    listStack.addArrangedSubview(card)
-                    card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
-                }
-            }
+            show(groups) { manualAssignmentCard($0) }
         }
     }
 
-    private func addSectionHeader(_ title: String, count: Int) {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 6
+    private static let pendingText = "Diese vergangenen Termine stehen erst jetzt im Kalender, nach schon nummerierten Terminen "
+        + "ihrer Veranstaltung. Wähle einmal, welche Nummer sie bekommen."
 
-        let label = NSTextField(labelWithString: "")
-        label.setSectionTitle(title)
-
-        let countChip = StudiumChipView(text: "\(count)", tone: .neutral)
-        row.addArrangedSubview(label)
-        row.addArrangedSubview(countChip)
-        listStack.addArrangedSubview(row)
+    private func show<Item: Equatable>(_ groups: [StudiumProblemGroup<Item>], card: (Item) -> NSView) {
+        for group in groups {
+            addSectionHeader(group.title, count: group.items.count)
+            group.items.forEach { addCard(card($0)) }
+        }
     }
 
-    private func addEmptyStateCard(title: String, subtitle: String) {
-        let card = StudiumCardView(background: RedesignTheme.bgSurface, border: RedesignTheme.borderSubtle, cornerRadius: RedesignTheme.radiusMD)
-        card.translatesAutoresizingMaskIntoConstraints = false
-
-        let tLbl = NSTextField(labelWithString: "")
-        tLbl.setSectionTitle(title)
-
-        let sLbl = NSTextField(wrappingLabelWithString: subtitle)
-        sLbl.font = RedesignTheme.fontMeta
-        sLbl.textColor = RedesignTheme.textSecondary
-
-        let stack = NSStackView(views: [tLbl, sLbl])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18)
-        ])
-
+    private func addCard(_ card: NSView) {
         listStack.addArrangedSubview(card)
         card.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true
     }
 
-    private func makePendingEventCard(_ event: StudiumEvent) -> NSView {
-        let card = StudiumCardView(background: RedesignTheme.bgSurface, border: RedesignTheme.warningBorder, cornerRadius: RedesignTheme.radiusMD)
-        card.translatesAutoresizingMaskIntoConstraints = false
+    private func addSectionHeader(_ title: String, count: Int, isWarning: Bool = false, explanation: String? = nil) {
+        // More room above a new group than between its cards.
+        if let last = listStack.arrangedSubviews.last { listStack.setCustomSpacing(26, after: last) }
 
-        let dot = StudiumColorDotView(
-            color: RedesignTheme.studiumColor(hex: StudiumLogic.seriesColor(event.series), fallbackID: event.series?.correspondent ?? event.id),
-            diameter: 9
-        )
+        let label = NSTextField(labelWithString: "")
+        label.setSectionTitle(title)
+        let row = NSStackView(views: [label, StudiumChipView(text: "\(count)", tone: isWarning ? .warning : .neutral)])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        listStack.addArrangedSubview(row)
+        guard let explanation = explanation else { return listStack.setCustomSpacing(9, after: row) }
+        listStack.setCustomSpacing(4, after: row)
+        addExplanation(explanation)
+    }
 
-        let titleLbl = NSTextField(labelWithString: StudiumLogic.eventTitle(event))
-        titleLbl.font = RedesignTheme.fontRowTitle
-        titleLbl.textColor = RedesignTheme.textPrimary
+    private func addExplanation(_ text: String) {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = RedesignTheme.fontMeta
+        label.textColor = RedesignTheme.textSecondary
+        label.isSelectable = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        listStack.addArrangedSubview(label)
+        label.widthAnchor.constraint(lessThanOrEqualTo: listStack.widthAnchor).isActive = true
+        listStack.setCustomSpacing(9, after: label)
+    }
 
-        let topRow = NSStackView(views: [dot, titleLbl, StudiumChipView(text: "Nummer offen", tone: .warning, icon: .clock)])
-        topRow.orientation = .horizontal
-        topRow.alignment = .centerY
-        topRow.spacing = 6
+    private func addEmptyStateCard(title: String, subtitle: String) {
+        addCard(StudiumProblemCardView(.init(title: title, meta: subtitle)))
+    }
 
-        let dateStr = StudiumLogic.formatWeekdayDate(StudiumLogic.eventDate(event))
-        let timeStr = StudiumLogic.formatTimeRange(event)
-        let modStr = event.series?.correspondentName ?? StudiumConstants.noModuleLabel
-        let metaLbl = NSTextField(labelWithString: "\(dateStr), \(timeStr) · \(modStr)")
-        metaLbl.font = RedesignTheme.fontMeta
-        metaLbl.textColor = RedesignTheme.textSecondary
+    // MARK: - Cards
 
-        let isBusy = busyEventIDs.contains(event.id)
-        let insertBtn = ProblemsClosureButton(title: "Chronologisch einfügen", style: .primary) { [weak self] in
-            self?.resolvePendingEvent(event, action: .insert)
-        }
-        insertBtn.isEnabled = !isBusy
+    private func button(
+        _ title: String, _ style: RedesignTheme.ButtonStyle = .neutral, isEnabled: Bool = true, toolTip: String? = nil,
+        onClick: @escaping () -> Void
+    ) -> PillTextButton {
+        let button = PillTextButton(title: title, style: style)
+        button.onClick = onClick
+        button.isEnabled = isEnabled
+        button.toolTip = toolTip
+        return button
+    }
 
-        let appendBtn = ProblemsClosureButton(title: "Hinten anhängen", style: .neutral) { [weak self] in
-            self?.resolvePendingEvent(event, action: .append)
-        }
-        appendBtn.isEnabled = !isBusy
-
-        let btnRow = NSStackView(views: [insertBtn, appendBtn])
-        btnRow.orientation = .horizontal
-        btnRow.spacing = 6
-
-        let stack = NSStackView(views: [topRow, metaLbl, btnRow])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12)
-        ])
-        return card
+    private func pendingEventCard(_ event: StudiumEvent) -> StudiumProblemCardView {
+        let isFree = !busyEventIDs.contains(event.id)
+        let day = StudiumLogic.formatWeekdayDate(StudiumLogic.eventDate(event))
+        let module = event.series?.correspondentName ?? StudiumConstants.noModuleLabel
+        return StudiumProblemCardView(.init(
+            title: StudiumLogic.eventTitle(event),
+            meta: "\(day), \(StudiumLogic.formatTimeRange(event)) · \(module)",
+            actions: [
+                button(
+                    "Hinten anhängen", isEnabled: isFree,
+                    toolTip: "Bekommt die nächste freie Nummer; die übrigen Nummern bleiben"
+                ) { [weak self] in self?.resolvePendingEvent(event, action: .append) },
+                button(
+                    "Einsortieren", .primary, isEnabled: isFree,
+                    toolTip: "Bekommt seinen Platz nach Datum; spätere Termine rücken bis zur nächsten freien Nummer weiter"
+                ) { [weak self] in self?.resolvePendingEvent(event, action: .insert) }
+            ]
+        ))
     }
 
     private enum CardDisplayMode {
@@ -551,202 +463,99 @@ final class StudiumProblemsViewController: NSViewController {
         case dismissed
     }
 
-    private func makeProblemItemCard(_ item: StudiumProblemItem, mode: CardDisplayMode) -> NSView {
-        let border: NSColor = (mode == .problem) ? RedesignTheme.dangerBorder : RedesignTheme.borderSubtle
-        let card = StudiumCardView(background: RedesignTheme.bgSurface, border: border, cornerRadius: RedesignTheme.radiusMD)
-        card.translatesAutoresizingMaskIntoConstraints = false
+    private func problemCard(_ item: StudiumProblemItem, mode: CardDisplayMode) -> StudiumProblemCardView {
+        let id = item.document.id
+        let isFree = !busyDocumentIDs.contains(id)
+        let hints = mode == .dismissed ? item.dismissedHints ?? [] : item.activeHints
+        let offered = suggestions?[id] ?? []
+        let offersEvents = mode == .problem && StudiumLogic.offersEvents(item.problem)
 
-        let docBtn = ProblemsLinkButton(title: item.document.title) { [weak self] in
-            self?.onOpenDocumentID(item.document.id)
+        var content = StudiumProblemCardView.Content(
+            title: item.document.title,
+            onOpen: { [weak self] in self?.onOpenDocumentID(id) },
+            meta: metaText(for: item.document, event: item.event)
+        )
+        if let problem = item.problem, mode != .dismissed {
+            content.messages.append(.init(text: problem.explanation, isProblem: true))
         }
-
-        var metaParts = [DateFormatting.formatMediumGermanDate(item.document.created)]
-        if let mod = item.document.correspondentName, !mod.isEmpty {
-            metaParts.append(mod)
-        }
-        if let ev = item.event {
-            metaParts.append("Termin: \(StudiumLogic.eventLongLabel(ev))")
-        }
-        let metaLbl = NSTextField(wrappingLabelWithString: metaParts.joined(separator: " · "))
-        metaLbl.font = RedesignTheme.fontMeta
-        metaLbl.textColor = RedesignTheme.textSecondary
-
-        let stack = NSStackView(views: [docBtn, metaLbl])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        if let problem = item.problem {
-            let probRow = NSStackView(views: [
-                StudiumChipView(text: problem.germanLabel, tone: .danger, icon: .warning),
-                makeWrappingNote(problem.explanation, color: RedesignTheme.danger)
-            ])
-            probRow.orientation = .horizontal
-            probRow.alignment = .centerY
-            probRow.spacing = 8
-            stack.addArrangedSubview(probRow)
-        }
-
-        let isBusy = busyDocumentIDs.contains(item.document.id)
-        let isLevel2 = state.studiumApiState.isLevel2
-
-        if mode == .dismissed {
-            let dismissedList = item.dismissedHints ?? []
-            for hint in dismissedList {
-                let row = NSStackView()
-                row.orientation = .horizontal
-                row.alignment = .centerY
-                row.spacing = 8
-                row.addArrangedSubview(StudiumChipView(text: hint.shortLabel, tone: .neutral, tooltip: hint.explanation))
-                row.addArrangedSubview(makeWrappingNote(hint.explanation, color: RedesignTheme.textSecondary))
-                let restoreBtn = ProblemsClosureButton(title: "Wieder einblenden", style: .neutral) { [weak self] in
-                    self?.restoreHint(hint, for: item)
-                }
-                restoreBtn.isEnabled = !isBusy
-                row.addArrangedSubview(restoreBtn)
-                stack.addArrangedSubview(row)
+        content.messages += hints.map { .init(text: $0.explanation, isProblem: false) }
+        if offersEvents {
+            content.suggestions = offered.map { event in
+                let pill = PillTextButton(
+                    title: StudiumLogic.suggestionTitle(event, for: item.problem),
+                    note: StudiumLogic.suggestionNote(event, documentId: id), style: .neutral
+                )
+                pill.isEnabled = isFree
+                pill.toolTip = "Diesem Termin zuordnen"
+                pill.onClick = { [weak self] in self?.assign(item.document, to: event) }
+                return pill
             }
-        } else {
-            for hint in item.activeHints {
-                let row = NSStackView()
-                row.orientation = .horizontal
-                row.alignment = .centerY
-                row.spacing = 8
-                row.addArrangedSubview(StudiumChipView(text: hint.shortLabel, tone: .warning, icon: .warning, tooltip: hint.explanation))
-                row.addArrangedSubview(makeWrappingNote(hint.explanation, color: RedesignTheme.textPrimary))
-
-                if isLevel2 {
-                    let dismissBtn = ProblemsClosureButton(title: "Hinweis ausblenden", style: .neutral) { [weak self] in
-                        self?.dismissHint(hint, for: item)
-                    }
-                    dismissBtn.isEnabled = !isBusy
-                    row.addArrangedSubview(dismissBtn)
-                }
-                stack.addArrangedSubview(row)
+            if offered.isEmpty, suggestions != nil, !haveSuggestionsFailed {
+                content.note = item.problem == .ambiguous
+                    ? "Kein passender Termin an diesem Tag."
+                    : "Kein passender Termin \(StudiumLogic.dateCandidateWindowDays) Tage vor oder nach dem Datum."
             }
         }
 
-        // Actions row
-        let actionsRow = NSStackView()
-        actionsRow.orientation = .horizontal
-        actionsRow.alignment = .centerY
-        actionsRow.spacing = 6
-
-        let assignBtn = ProblemsClosureButton(title: "Termin wählen…", style: .accentSoft) { [weak self] in
-            self?.openAssignSheet(
-                document: item.document,
-                correspondentId: item.event?.series?.correspondent ?? self?.correspondentID(named: item.document.correspondentName),
-                currentEventId: item.event?.id
-            )
-        }
-        assignBtn.isEnabled = !isBusy
-        actionsRow.addArrangedSubview(assignBtn)
-
-        if item.activeHints.contains(.titleNumber) && item.event != nil {
-            let renameBtn = ProblemsClosureButton(title: "Titel anpassen", style: .warning) { [weak self] in
-                self?.renameDocument(id: item.document.id)
+        content.actions.append(button("Dokument öffnen") { [weak self] in self?.onOpenDocumentID(id) })
+        if !hints.isEmpty, state.studiumApiState.isLevel2 {
+            let title = mode == .dismissed ? "Wieder einblenden" : (hints.count == 1 ? "Hinweis ausblenden" : "Hinweise ausblenden")
+            let change = PillTextButton(title: title, style: .neutral)
+            change.isEnabled = isFree
+            change.onClick = { [weak self, weak change] in
+                self?.changeHints(hints, of: item, isDismissing: mode != .dismissed, from: change)
             }
-            renameBtn.isEnabled = !isBusy
-            actionsRow.addArrangedSubview(renameBtn)
+            content.actions.append(change)
         }
-
-        stack.addArrangedSubview(actionsRow)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12)
-        ])
-
-        return card
+        if mode != .dismissed, item.activeHints.contains(.titleNumber), item.event != nil {
+            content.actions.append(button(
+                "Titel anpassen", isEnabled: isFree, toolTip: "Nummer im Titel an den Termin anpassen"
+            ) { [weak self] in self?.renameDocument(id: id) })
+        }
+        if mode == .problem, item.problem != nil {
+            content.actions.append(button(
+                "Ohne Termin lassen", isEnabled: isFree, toolTip: "Das Dokument bleibt ohne Termin, das Problem verschwindet"
+            ) { [weak self] in self?.assign(item.document, to: nil) })
+        }
+        // Blue only if there is nothing else to click; while the events are loading that is not known.
+        let isLoadingEvents = offersEvents && suggestions == nil && !haveSuggestionsFailed
+        let isMainAction = mode != .dismissed && offered.isEmpty && !isLoadingEvents
+        content.actions.append(button("Termin wählen …", isMainAction ? .primary : .neutral, isEnabled: isFree) { [weak self] in
+            self?.chooseEvent(for: item.document, current: item.event)
+        })
+        return StudiumProblemCardView(content)
     }
 
-    private func makeManualAssignmentCard(_ item: StudiumManualAssignment) -> NSView {
-        let card = StudiumCardView(background: RedesignTheme.bgSurface, border: RedesignTheme.borderSubtle, cornerRadius: RedesignTheme.radiusMD)
-        card.translatesAutoresizingMaskIntoConstraints = false
-
-        let docBtn = ProblemsLinkButton(title: item.document.title) { [weak self] in
-            self?.onOpenDocumentID(item.document.id)
-        }
-
-        var metaParts = [DateFormatting.formatMediumGermanDate(item.document.created)]
-        if let mod = item.document.correspondentName, !mod.isEmpty {
-            metaParts.append(mod)
-        }
-        let metaLbl = NSTextField(labelWithString: metaParts.joined(separator: " · "))
-        metaLbl.font = RedesignTheme.fontMeta
-        metaLbl.textColor = RedesignTheme.textSecondary
-
-        let currentText: String
-        if let ev = item.event {
-            currentText = "Manuell zugeordnet: \(StudiumLogic.eventLongLabel(ev))"
-        } else {
-            currentText = "Manuell zugeordnet: Ohne Termin"
-        }
-        let currentLbl = NSTextField(wrappingLabelWithString: currentText)
-        currentLbl.font = RedesignTheme.fontCardTitle
-        currentLbl.textColor = RedesignTheme.textPrimary
-
-        let autoDesc = StudiumLogic.automaticText(for: item)
-        let autoRow = NSStackView()
-        autoRow.orientation = .horizontal
-        autoRow.alignment = .centerY
-        autoRow.spacing = 6
-
-        let autoLbl = NSTextField(wrappingLabelWithString: "Automatik würde ergeben: \(autoDesc)")
-        autoLbl.font = RedesignTheme.fontMeta
-        autoLbl.textColor = RedesignTheme.textSecondary
-        autoRow.addArrangedSubview(autoLbl)
-
-        if item.same {
-            autoRow.addArrangedSubview(StudiumChipView(text: "Identisch", tone: .success, icon: .check))
-        }
-
-        let isBusy = busyDocumentIDs.contains(item.document.id)
-        let assignBtn = ProblemsClosureButton(title: "Termin wählen…", style: .neutral) { [weak self] in
-            self?.openAssignSheet(
-                document: item.document,
-                correspondentId: item.event?.series?.correspondent ?? self?.correspondentID(named: item.document.correspondentName),
-                currentEventId: item.event?.id
-            )
-        }
-        assignBtn.isEnabled = !isBusy
-
-        let resetBtn = ProblemsClosureButton(title: "Zurück auf Automatisch", style: .accentSoft) { [weak self] in
-            self?.resetManualAssignment(documentId: item.document.id)
-        }
-        resetBtn.isEnabled = !isBusy
-
-        let actionsRow = NSStackView(views: [resetBtn, assignBtn])
-        actionsRow.orientation = .horizontal
-        actionsRow.spacing = 6
-
-        let stack = NSStackView(views: [docBtn, metaLbl, currentLbl, autoRow, actionsRow])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12)
-        ])
-
-        return card
+    private func manualAssignmentCard(_ item: StudiumManualAssignment) -> StudiumProblemCardView {
+        let id = item.document.id
+        let isFree = !busyDocumentIDs.contains(id)
+        let manual = item.event.map { StudiumLogic.eventLongLabel($0) } ?? "Ohne Termin"
+        var content = StudiumProblemCardView.Content(
+            title: item.document.title,
+            onOpen: { [weak self] in self?.onOpenDocumentID(id) },
+            meta: metaText(for: item.document, event: nil),
+            messages: [
+                .init(text: "Manuell: \(manual)", isProblem: false),
+                .init(text: "Automatisch: \(StudiumLogic.automaticText(for: item))", isProblem: false)
+            ]
+        )
+        if item.same { content.titleChip = StudiumChipView(text: "Identisch", tone: .success, icon: .check) }
+        content.actions = [
+            button("Dokument öffnen") { [weak self] in self?.onOpenDocumentID(id) },
+            button("Termin wählen …", isEnabled: isFree) { [weak self] in
+                self?.chooseEvent(for: item.document, current: item.event)
+            },
+            button("Zurück auf Automatisch", .primary, isEnabled: isFree) { [weak self] in
+                self?.resetManualAssignment(documentId: id)
+            }
+        ]
+        return StudiumProblemCardView(content)
     }
 
-    private func makeWrappingNote(_ text: String, color: NSColor) -> NSTextField {
-        let lbl = NSTextField(wrappingLabelWithString: text)
-        lbl.font = RedesignTheme.fontMeta
-        lbl.textColor = color
-        lbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return lbl
+    private func metaText(for document: StudiumDocumentSummary, event: StudiumEvent?) -> String {
+        var parts = [document.correspondentName ?? "", DateFormatting.formatMediumGermanDate(document.created)]
+        if let event = event { parts.append("Termin: \(StudiumLogic.eventLongLabel(event))") }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func correspondentID(named name: String?) -> Int? {
@@ -760,14 +569,7 @@ final class StudiumProblemsViewController: NSViewController {
 
     @objc private func studiumDidChange() {
         updateBanner()
-        updateTabButtons()
-    }
-
-    @objc private func tabClicked(_ sender: NSButton) {
-        guard let tab = Tab(rawValue: sender.tag) else { return }
-        activeTab = tab
-        updateTabButtons()
-        rebuildList()
+        updateTabs()
     }
 
     @objc private func refreshClicked() {
@@ -789,18 +591,72 @@ final class StudiumProblemsViewController: NSViewController {
         }
     }
 
-    private func openAssignSheet(document: StudiumDocumentSummary, correspondentId: Int?, currentEventId: Int?) {
+    private func chooseEvent(for document: StudiumDocumentSummary, current: StudiumEvent?) {
         let sheet = StudiumAssignSheetController(
             state: state,
             documentId: document.id,
             documentTitle: document.title,
             documentCreated: document.created,
-            correspondentId: correspondentId,
-            currentEventId: currentEventId
+            correspondentId: current?.series?.correspondent ?? correspondentID(named: document.correspondentName),
+            currentEventId: current?.id
         ) { [weak self] _ in
             self?.refresh()
         }
         sheet.presentSheet(from: view.window)
+    }
+
+    /// One click: to one of the offered events, or to none at all.
+    private func assign(_ document: StudiumDocumentSummary, to event: StudiumEvent?) {
+        busyDocumentIDs.insert(document.id)
+        rebuildList()
+        state.setStudiumDocumentAssignment(documentId: document.id, eventId: event?.id, renameTitle: false) { [weak self] result in
+            guard let self = self else { return }
+            self.busyDocumentIDs.remove(document.id)
+            switch result {
+            case .success:
+                self.state.showToast(
+                    event.map { "Zugeordnet: \(StudiumLogic.eventTitle($0))" } ?? "Das Dokument bleibt ohne Termin."
+                )
+                self.refresh()
+            case .failure(let err):
+                self.state.showToast(err.userMessage, isError: true)
+                self.rebuildList()
+            }
+        }
+    }
+
+    /// Several hints are listed to choose from.
+    private func changeHints(_ hints: [StudiumHint], of item: StudiumProblemItem, isDismissing: Bool, from anchor: NSView?) {
+        guard hints.count > 1, let anchor = anchor else {
+            guard let hint = hints.first else { return }
+            if isDismissing { dismissHint(hint, for: item) } else { restoreHint(hint, for: item) }
+            return
+        }
+        let menu = NSMenu()
+        for hint in hints {
+            let entry = HintMenuItem(title: hint.shortLabel) { [weak self] in
+                if isDismissing { self?.dismissHint(hint, for: item) } else { self?.restoreHint(hint, for: item) }
+            }
+            entry.toolTip = hint.explanation
+            menu.addItem(entry)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.isFlipped ? anchor.bounds.maxY + 4 : -4), in: anchor)
+    }
+
+    // MARK: - For the check in CI
+
+    /// What a tab shows: cards, offered events, and whether everything has its own room.
+    var demoState: (cards: Int, suggestions: Int, isTidy: Bool) {
+        view.layoutSubtreeIfNeeded()
+        let cards = listStack.arrangedSubviews.compactMap { $0 as? StudiumProblemCardView }
+        return (
+            cards.count, cards.reduce(0) { $0 + $1.suggestionCount },
+            cards.allSatisfy { $0.isTidy } && tabControl.areSegmentsTidy && header.isTitleComplete
+        )
+    }
+
+    func showTabForDemo(_ index: Int) {
+        if let tab = Tab(rawValue: index) { showTab(tab) }
     }
 
     private func renameDocument(id: Int) {
@@ -901,117 +757,16 @@ final class StudiumProblemsViewController: NSViewController {
     }
 }
 
-// MARK: - Private Button Helpers
+private final class HintMenuItem: NSMenuItem {
+    private let onPick: () -> Void
 
-private final class ProblemsLinkButton: NSButton {
-    private let handler: () -> Void
-
-    init(title: String, handler: @escaping () -> Void) {
-        self.handler = handler
-        super.init(frame: .zero)
-        isBordered = false
-        alignment = .left
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: RedesignTheme.fontRowTitle,
-                .foregroundColor: RedesignTheme.accentText
-            ]
-        )
-        lineBreakMode = .byTruncatingTail
+    init(title: String, onPick: @escaping () -> Void) {
+        self.onPick = onPick
+        super.init(title: title, action: #selector(picked), keyEquivalent: "")
         target = self
-        action = #selector(clicked)
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    required init(coder: NSCoder) { fatalError() }
 
-    @objc private func clicked() { handler() }
-}
-
-private final class ProblemsClosureButton: NSButton {
-    private let style: StudiumActionPillButton.Style
-    private let handler: () -> Void
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
-
-    init(title: String, style: StudiumActionPillButton.Style, handler: @escaping () -> Void) {
-        self.style = style
-        self.handler = handler
-        super.init(frame: .zero)
-        self.title = title
-        isBordered = false
-        wantsLayer = true
-        target = self
-        action = #selector(clicked)
-        applyAppearance()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var intrinsicContentSize: NSSize {
-        let base = super.intrinsicContentSize
-        return NSSize(width: base.width + 20, height: 26)
-    }
-
-    override var isEnabled: Bool {
-        didSet { alphaValue = isEnabled ? 1.0 : 0.48 }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyAppearance() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyAppearance() }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyAppearance() }
-
-    private func applyAppearance() {
-        let appearance = effectiveAppearance
-        layer?.cornerRadius = 13
-
-        let bg: NSColor
-        let border: NSColor
-        let fg: NSColor
-        let weight: NSFont.Weight
-
-        switch style {
-        case .primary:
-            bg = isHovered ? RedesignTheme.accentHover : RedesignTheme.accent
-            border = .clear
-            fg = .white
-            weight = .semibold
-        case .accentSoft:
-            bg = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
-            border = RedesignTheme.accent.faded(0.28)
-            fg = RedesignTheme.accentText
-            weight = .semibold
-        case .warning:
-            bg = isHovered ? RedesignTheme.warning.faded(0.22) : RedesignTheme.warningSoft
-            border = RedesignTheme.warningBorder
-            fg = RedesignTheme.warning
-            weight = .semibold
-        default:
-            bg = isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill
-            border = RedesignTheme.borderSubtle
-            fg = RedesignTheme.textPrimary
-            weight = .medium
-        }
-
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)
-        layer?.borderColor = RedesignTheme.resolveCGColor(border, for: appearance)
-        layer?.borderWidth = (style == .primary) ? 0 : 1
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: weight),
-                .foregroundColor: fg
-            ]
-        )
-    }
-
-    @objc private func clicked() { handler() }
+    @objc private func picked() { onPick() }
 }

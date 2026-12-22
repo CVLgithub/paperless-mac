@@ -1,8 +1,7 @@
 import AppKit
 import PaperlessCore
 
-/// Filterable list of Studium events with quick-filter pills, Module/Series/Status
-/// dropdowns, compact attendance-quota summary cards, `NSTableView`, and right-hand
+/// Filterable list of Studium events with quick-filter pills, lists for module, series and status, compact attendance-quota summary cards, `NSTableView`, and right-hand
 /// `StudiumEventPanelView`.
 final class StudiumEventsViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private static let rowCellID = NSUserInterfaceItemIdentifier("StudiumEventTableRow")
@@ -46,23 +45,30 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
     // UI
     private let rootStack = NSStackView()
     private let serverBanner = StudiumServerBannerView()
-    private let titleLabel = NSTextField(labelWithString: "Studium · Termine")
-    private let countLabel = NSTextField(labelWithString: "")
-    private let spinner = NSProgressIndicator()
-    private let sortButton = StudiumActionPillButton(title: "Neueste zuerst", style: .neutral, icon: .arrowDown)
-    private let refreshButton = PillIconButton(icon: .refresh, title: nil)
-    private let settingsButton = PillIconButton(icon: .settings, title: "Einstellungen")
+    private static let subtitle = "Alle Termine mit Status, Anwesenheit und Dokumenten"
+    private let subtitleLabel = NSTextField(labelWithString: StudiumEventsViewController.subtitle)
+    private let spinner = StudiumPageHeaderView.makeSpinner()
+    private let sortButton = PillIconButton(icon: .arrowDown, title: "Neueste zuerst", style: .surface)
+    private lazy var header = StudiumPageHeaderView(title: "Termine", subtitle: subtitleLabel, controls: [
+        spinner,
+        sortButton,
+        StudiumPageHeaderView.makeButton(.refresh, toolTip: "Aktualisieren", target: self, action: #selector(refreshClicked)),
+        StudiumPageHeaderView.makeButton(
+            .settings, toolTip: "Studium-Einstellungen öffnen", target: self, action: #selector(settingsClicked)
+        )
+    ])
 
     private let filterCard = StudiumCardView(
         background: RedesignTheme.bgSurface,
         border: RedesignTheme.borderSubtle,
-        cornerRadius: RedesignTheme.radiusMD
+        cornerRadius: RedesignTheme.radiusLG,
+        hasShadow: true
     )
-    private var quickPillButtons: [QuickPill: StudiumActionPillButton] = [:]
-    private let modulePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let seriesPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let statusPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let resetFiltersButton = StudiumActionPillButton(title: "Zurücksetzen", style: .neutral)
+    private var quickPillButtons: [QuickPill: PillTextButton] = [:]
+    private let moduleChoice = ChoiceButton(style: .pill, placeholder: "Alle", accessibilityLabel: "Modul")
+    private let seriesChoice = ChoiceButton(style: .pill, placeholder: "Alle", accessibilityLabel: "Veranstaltung")
+    private let statusChoice = ChoiceButton(style: .pill, placeholder: "Alle", accessibilityLabel: "Status")
+    private let resetFiltersButton = PillIconButton(icon: .close, title: "Zurücksetzen", height: 28, iconSize: 10)
 
     private let summaryScroll = OverlayScrollView()
     private let summaryStack = NSStackView()
@@ -73,6 +79,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         border: RedesignTheme.borderSubtle,
         cornerRadius: RedesignTheme.radiusLG
     )
+    private let tableShadow = CardShadowView(cornerRadius: RedesignTheme.radiusLG)
     private let scrollView = OverlayScrollView()
     private let tableView = FullWidthTableView()
     private let emptyLabel = NSTextField(labelWithString: "Keine Termine für die gewählten Filter.")
@@ -89,9 +96,6 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
             }
         )
     }()
-
-    private lazy var moduleMenu = PopUpMenuFiller(modulePopup, placeholder: "Alle Module")
-    private lazy var seriesMenu = PopUpMenuFiller(seriesPopup, placeholder: "Alle Serien")
 
     private var tableTrailingToPanel: NSLayoutConstraint?
     private var tableTrailingToEdge: NSLayoutConstraint?
@@ -177,7 +181,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
             }
             if let events = loadedEvents { self.allEvents = events }
             if let series = loadedSeries { self.allSeries = series }
-            self.populateFilterPopups()
+            self.updateFilterChoices()
             self.applyFiltersAndReload()
 
             if let selectedId = self.selectedEventID {
@@ -200,7 +204,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         selectedModuleID = nil
         selectedSeriesID = nil
         selectEvent(nil)
-        populateFilterPopups()
+        updateFilterChoices()
         applyFiltersAndReload()
     }
 
@@ -225,58 +229,11 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         rootStack.addArrangedSubview(serverBanner)
         serverBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        // Header
-        let headerRow = NSView()
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        rootStack.addArrangedSubview(headerRow)
-        headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
-
-        titleLabel.setPageTitle("Studium · Termine")
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(titleLabel)
-
-        countLabel.font = RedesignTheme.fontMeta
-        countLabel.textColor = RedesignTheme.textSecondary
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(countLabel)
-
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-
-        sortButton.pillHeight = 30
+        sortButton.toolTip = "Reihenfolge umkehren"
         sortButton.target = self
         sortButton.action = #selector(toggleSortClicked)
-
-        refreshButton.toolTip = "Aktualisieren"
-        refreshButton.target = self
-        refreshButton.action = #selector(refreshClicked)
-
-        settingsButton.toolTip = "Studium-Einstellungen öffnen"
-        settingsButton.target = self
-        settingsButton.action = #selector(settingsClicked)
-
-        let rightControls = NSStackView(views: [spinner, sortButton, refreshButton, settingsButton])
-        rightControls.orientation = .horizontal
-        rightControls.alignment = .centerY
-        rightControls.spacing = 6
-        rightControls.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(rightControls)
-
-        NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-
-            countLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            countLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            countLabel.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
-
-            rightControls.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            rightControls.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            refreshButton.widthAnchor.constraint(equalToConstant: 30),
-            refreshButton.heightAnchor.constraint(equalToConstant: 30),
-            settingsButton.heightAnchor.constraint(equalToConstant: 30)
-        ])
+        rootStack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Filter Card
         setupFilterCard()
@@ -324,8 +281,10 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         rootStack.addArrangedSubview(splitContainer)
         splitContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        tableCard.translatesAutoresizingMaskIntoConstraints = false
-        splitContainer.addSubview(tableCard)
+        for view in [tableShadow, tableCard] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            splitContainer.addSubview(view)
+        }
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("EventsMainCol"))
         col.resizingMask = .autoresizingMask
@@ -366,6 +325,11 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
             tableCard.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
             tableCard.bottomAnchor.constraint(equalTo: splitContainer.bottomAnchor),
 
+            tableShadow.topAnchor.constraint(equalTo: tableCard.topAnchor),
+            tableShadow.leadingAnchor.constraint(equalTo: tableCard.leadingAnchor),
+            tableShadow.trailingAnchor.constraint(equalTo: tableCard.trailingAnchor),
+            tableShadow.bottomAnchor.constraint(equalTo: tableCard.bottomAnchor),
+
             scrollView.topAnchor.constraint(equalTo: tableCard.topAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: tableCard.leadingAnchor, constant: 8),
             scrollView.trailingAnchor.constraint(equalTo: tableCard.trailingAnchor, constant: -8),
@@ -389,107 +353,96 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         pillsRow.orientation = .horizontal
         pillsRow.alignment = .centerY
         pillsRow.spacing = 6
-
         for pill in QuickPill.allCases {
-            let btn = StudiumActionPillButton(title: pill.title, style: pill == .all ? .activePill : .neutral)
-            btn.tag = pill.rawValue
-            btn.pillHeight = 26
-            btn.target = self
-            btn.action = #selector(quickPillClicked(_:))
-            quickPillButtons[pill] = btn
-            pillsRow.addArrangedSubview(btn)
+            let button = PillTextButton(title: pill.title, style: pill == .all ? .accentSoft : .neutral, height: 28)
+            button.onClick = { [weak self] in self?.pickQuickFilter(pill) }
+            quickPillButtons[pill] = button
+            pillsRow.addArrangedSubview(button)
         }
-
-        let dropdownsRow = NSStackView()
-        dropdownsRow.orientation = .horizontal
-        dropdownsRow.alignment = .centerY
-        dropdownsRow.spacing = 10
-
-        modulePopup.controlSize = .small
-        modulePopup.font = RedesignTheme.fontMeta
-        modulePopup.target = self
-        modulePopup.action = #selector(moduleFilterChanged)
-        modulePopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
-
-        seriesPopup.controlSize = .small
-        seriesPopup.font = RedesignTheme.fontMeta
-        seriesPopup.target = self
-        seriesPopup.action = #selector(seriesFilterChanged)
-        seriesPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 170).isActive = true
-
-        statusPopup.controlSize = .small
-        statusPopup.font = RedesignTheme.fontMeta
-        statusPopup.target = self
-        statusPopup.action = #selector(statusFilterChanged)
-        statusPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 145).isActive = true
-
-        resetFiltersButton.pillHeight = 24
         resetFiltersButton.isHidden = true
+        resetFiltersButton.toolTip = "Alle Filter aufheben"
         resetFiltersButton.target = self
         resetFiltersButton.action = #selector(resetFiltersClicked)
+        pillsRow.addArrangedSubview(resetFiltersButton)
 
-        dropdownsRow.addArrangedSubview(makeLabeledPopup("Modul:", modulePopup))
-        dropdownsRow.addArrangedSubview(makeLabeledPopup("Serie:", seriesPopup))
-        dropdownsRow.addArrangedSubview(makeLabeledPopup("Status:", statusPopup))
-        dropdownsRow.addArrangedSubview(resetFiltersButton)
-
-        let vStack = NSStackView(views: [pillsRow, dropdownsRow])
-        vStack.orientation = .vertical
-        vStack.alignment = .leading
-        vStack.spacing = 8
-        vStack.translatesAutoresizingMaskIntoConstraints = false
-        filterCard.addSubview(vStack)
-
-        NSLayoutConstraint.activate([
-            vStack.topAnchor.constraint(equalTo: filterCard.topAnchor, constant: 10),
-            vStack.leadingAnchor.constraint(equalTo: filterCard.leadingAnchor, constant: 12),
-            vStack.trailingAnchor.constraint(lessThanOrEqualTo: filterCard.trailingAnchor, constant: -12),
-            vStack.bottomAnchor.constraint(equalTo: filterCard.bottomAnchor, constant: -10)
-        ])
-
-        let allStatusItem = PopUpMenuFiller.item(title: "Alle Status", tag: -1)
-        statusPopup.menu?.addItem(allStatusItem)
-        for status in StudiumEventStatus.allCases {
-            let item = PopUpMenuFiller.item(title: status.germanLabel, tag: 0)
-            item.representedObject = status.rawValue
-            statusPopup.menu?.addItem(item)
+        moduleChoice.onSelect = { [weak self] in
+            self?.selectedModuleID = $0
+            self?.selectedSeriesID = nil
+            self?.updateFilterChoices()
+            self?.applyFiltersAndReload()
         }
-        moduleMenu.onMissedUpdate = { [weak self] in self?.populateFilterPopups() }
-        seriesMenu.onMissedUpdate = { [weak self] in self?.populateFilterPopups() }
-        populateFilterPopups()
+        seriesChoice.onSelect = { [weak self] in
+            self?.selectedSeriesID = $0
+            self?.applyFiltersAndReload()
+        }
+        statusChoice.onSelect = { [weak self] in self?.pickStatus($0.map { StudiumEventStatus.allCases[$0] }) }
+
+        let choicesRow = NSStackView(views: [
+            labeled("Modul", moduleChoice), labeled("Veranstaltung", seriesChoice), labeled("Status", statusChoice)
+        ])
+        choicesRow.orientation = .horizontal
+        choicesRow.alignment = .top
+        choicesRow.distribution = .fillEqually
+        choicesRow.spacing = DialogMetrics.narrow
+
+        let rows = NSStackView(views: [choicesRow, pillsRow])
+        rows.orientation = .vertical
+        rows.alignment = .leading
+        rows.spacing = DialogMetrics.narrow
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        filterCard.addSubview(rows)
+        // As wide as in the web interface, narrower if the window is.
+        let width = choicesRow.widthAnchor.constraint(equalToConstant: 804)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            rows.topAnchor.constraint(equalTo: filterCard.topAnchor, constant: DialogMetrics.narrow),
+            rows.leadingAnchor.constraint(equalTo: filterCard.leadingAnchor, constant: DialogMetrics.wide),
+            rows.trailingAnchor.constraint(lessThanOrEqualTo: filterCard.trailingAnchor, constant: -DialogMetrics.wide),
+            rows.bottomAnchor.constraint(equalTo: filterCard.bottomAnchor, constant: -DialogMetrics.narrow - 2),
+            width
+        ])
+        updateFilterChoices()
     }
 
-    private func makeLabeledPopup(_ caption: String, _ popup: NSPopUpButton) -> NSStackView {
-        let lbl = NSTextField(labelWithString: caption)
-        lbl.font = RedesignTheme.fontMetaMedium
-        lbl.textColor = RedesignTheme.textSecondary
-        let row = NSStackView(views: [lbl, popup])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 5
-        return row
+    private func labeled(_ caption: String, _ choice: ChoiceButton) -> NSView {
+        let label = NSTextField(labelWithString: caption)
+        label.font = DialogMetrics.labelFont
+        label.textColor = RedesignTheme.textSecondary
+        choice.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let field = NSStackView(views: [label, choice])
+        field.orientation = .vertical
+        field.alignment = .leading
+        field.spacing = 5
+        choice.widthAnchor.constraint(equalTo: field.widthAnchor).isActive = true
+        return field
     }
 
-    private func populateFilterPopups() {
+    private func updateFilterChoices() {
         let modules = state.studiumModules
         if let id = selectedModuleID, !modules.contains(where: { $0.id == id }) { selectedModuleID = nil }
-        moduleMenu.show(modules.map { .init(id: $0.id, title: $0.name) }, selectedID: selectedModuleID)
+        moduleChoice.show(
+            modules.map { ChoiceEntry(id: $0.id, title: $0.name, color: nil) }, selectedID: selectedModuleID
+        )
 
         // Scoped by the selected module if there is one
         let scopedSeries = allSeries.filter { selectedModuleID == nil || $0.correspondent == selectedModuleID }
         if let id = selectedSeriesID, !scopedSeries.contains(where: { $0.id == id }) { selectedSeriesID = nil }
-        let seriesEntries: [PopUpMenuFiller.Entry] = scopedSeries.map { series in
+        let seriesEntries = scopedSeries.map { series -> ChoiceEntry in
             let short = StudiumLogic.seriesDisplayShortName(shortName: series.shortName, code: series.code, name: series.name)
             let module = series.correspondentName ?? state.correspondentName(for: series.correspondent) ?? ""
-            let title = module.isEmpty ? "\(short) – \(series.name)" : "\(module) · \(short)"
-            return .init(id: series.id, title: title)
+            return ChoiceEntry(
+                id: series.id, title: module.isEmpty ? "\(short) – \(series.name)" : "\(module) · \(short)", color: nil
+            )
         }
-        seriesMenu.show(seriesEntries, selectedID: selectedSeriesID)
+        seriesChoice.show(seriesEntries, selectedID: selectedSeriesID)
+        updateStatusChoice()
+    }
 
-        let statusIndex = selectedStatusFilter.flatMap { status in
-            statusPopup.itemArray.firstIndex { ($0.representedObject as? String) == status.rawValue }
-        } ?? 0
-        if statusPopup.indexOfSelectedItem != statusIndex { statusPopup.selectItem(at: statusIndex) }
+    private func updateStatusChoice() {
+        statusChoice.show(
+            StudiumEventStatus.allCases.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element.germanLabel, color: nil) },
+            selectedID: selectedStatusFilter.flatMap { StudiumEventStatus.allCases.firstIndex(of: $0) }
+        )
     }
 
     // MARK: - Filtering & Summaries
@@ -540,13 +493,13 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
 
         // Update quick pill styles
         for (pill, btn) in quickPillButtons {
-            btn.pillStyle = (activeQuickPill == pill) ? .activePill : .neutral
+            btn.style = (activeQuickPill == pill) ? .accentSoft : .neutral
         }
 
         let isFiltered = (activeQuickPill != .all) || selectedModuleID != nil || selectedSeriesID != nil || selectedStatusFilter != nil
         resetFiltersButton.setIsHidden(!isFiltered)
 
-        countLabel.setText("\(filteredEvents.count) von \(allEvents.count) Terminen")
+        subtitleLabel.setText("\(Self.subtitle) · \(filteredEvents.count) von \(allEvents.count)")
         emptyLabel.setIsHidden(!filteredEvents.isEmpty)
 
         // Summaries based on module/series scope (so quota reflects the series, not just gaps)
@@ -584,7 +537,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         for summary in summaries {
             let card = EventsSeriesSummaryCardView(summary: summary) { [weak self] seriesId in
                 self?.selectedSeriesID = (self?.selectedSeriesID == seriesId) ? nil : seriesId
-                self?.populateFilterPopups()
+                self?.updateFilterChoices()
                 self?.applyFiltersAndReload()
             }
             summaryStack.addArrangedSubview(card)
@@ -597,40 +550,21 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         updateBanner()
     }
 
-    @objc private func quickPillClicked(_ sender: NSButton) {
-        guard let pill = QuickPill(rawValue: sender.tag) else { return }
+    private func pickQuickFilter(_ pill: QuickPill) {
         activeQuickPill = pill
         if pill != .all {
             selectedStatusFilter = nil
-            statusPopup.selectItem(at: 0)
+            updateStatusChoice()
         }
         applyFiltersAndReload()
     }
 
-    @objc private func moduleFilterChanged() {
-        let tag = modulePopup.selectedTag()
-        selectedModuleID = (tag == -1) ? nil : tag
-        selectedSeriesID = nil
-        populateFilterPopups()
-        applyFiltersAndReload()
-    }
-
-    @objc private func seriesFilterChanged() {
-        let tag = seriesPopup.selectedTag()
-        selectedSeriesID = (tag == -1) ? nil : tag
-        applyFiltersAndReload()
-    }
-
-    @objc private func statusFilterChanged() {
-        if let raw = statusPopup.selectedItem?.representedObject as? String,
-           let status = StudiumEventStatus(rawValue: raw) {
-            selectedStatusFilter = status
+    private func pickStatus(_ status: StudiumEventStatus?) {
+        selectedStatusFilter = status
+        if status != nil {
             activeQuickPill = nil
-        } else {
-            selectedStatusFilter = nil
-            if activeQuickPill == nil {
-                activeQuickPill = .all
-            }
+        } else if activeQuickPill == nil {
+            activeQuickPill = .all
         }
         applyFiltersAndReload()
     }
@@ -640,14 +574,14 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         selectedModuleID = nil
         selectedSeriesID = nil
         selectedStatusFilter = nil
-        populateFilterPopups()
+        updateFilterChoices()
         applyFiltersAndReload()
     }
 
     @objc private func toggleSortClicked() {
         sortOrder = (sortOrder == .desc) ? .asc : .desc
-        sortButton.title = (sortOrder == .desc) ? "Neueste zuerst" : "Älteste zuerst"
-        sortButton.image = VectorIcons.icon(sortOrder == .desc ? .arrowDown : .arrowUp, size: 12, template: true)
+        sortButton.setTitle((sortOrder == .desc) ? "Neueste zuerst" : "Älteste zuerst")
+        sortButton.image = VectorIcons.icon(sortOrder == .desc ? .arrowDown : .arrowUp, size: 14, template: true)
         applyFiltersAndReload()
     }
 
@@ -733,7 +667,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
 
 // MARK: - Private Subviews
 
-private final class EventsSeriesSummaryCardView: NSView {
+private final class EventsSeriesSummaryCardView: RingView {
     private let summary: StudiumSeriesSummary
     private let onSelect: (Int) -> Void
 
@@ -840,6 +774,7 @@ private final class EventsSeriesSummaryCardView: NSView {
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyAppearance() }
     override func mouseExited(with event: NSEvent) { isHovered = false; applyAppearance() }
     override func mouseDown(with event: NSEvent) { onSelect(summary.seriesId) }
+    override func clickedWithKeyboard() { onSelect(summary.seriesId) }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyAppearance() }
 
     private func applyAppearance() {

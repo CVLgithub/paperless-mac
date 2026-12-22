@@ -30,8 +30,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
     private let refreshButton = PillIconButton(icon: .refresh, title: "Aktualisieren")
     private let acknowledgeAllButton = PillIconButton(icon: .checkCircle, title: "Alle quittieren")
 
-    private let filterStack = NSStackView()
-    private var filterButtons: [FilterTab: TaskFilterPillButton] = [:]
+    private let filterControl = PillSegmentedControl<FilterTab>(accessibilityLabel: "Aufgaben filtern")
     private var selectedFilter: FilterTab = .all
 
     private let scrollView = OverlayScrollView()
@@ -102,22 +101,12 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
         controlsStack.addArrangedSubview(acknowledgeAllButton)
 
         // Filter Pills
-        filterStack.orientation = .horizontal
-        filterStack.alignment = .centerY
-        filterStack.spacing = 8
-        filterStack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(filterStack)
-
-        for tab in FilterTab.allCases {
-            let btn = TaskFilterPillButton(title: tab.title)
-            btn.onClick = { [weak self] in
-                self?.selectedFilter = tab
-                self?.refresh()
-            }
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            filterButtons[tab] = btn
-            filterStack.addArrangedSubview(btn)
+        filterControl.onSelect = { [weak self] tab in
+            self?.selectedFilter = tab
+            self?.refresh()
         }
+        filterControl.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(filterControl)
 
         // TableView (Catalina-compatible)
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("TasksMainColumn"))
@@ -160,12 +149,11 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
             refreshButton.heightAnchor.constraint(equalToConstant: 32),
             acknowledgeAllButton.heightAnchor.constraint(equalToConstant: 32),
 
-            filterStack.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 14),
-            filterStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
-            filterStack.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -24),
-            filterStack.heightAnchor.constraint(equalToConstant: 32),
+            filterControl.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 14),
+            filterControl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
+            filterControl.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -24),
 
-            scrollView.topAnchor.constraint(equalTo: filterStack.bottomAnchor, constant: 14),
+            scrollView.topAnchor.constraint(equalTo: filterControl.bottomAnchor, constant: 14),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
             scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
@@ -263,10 +251,18 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
         let canAcknowledge = hasUnacknowledged && !isAcknowledgingAll
         if acknowledgeAllButton.isEnabled != canAcknowledge { acknowledgeAllButton.isEnabled = canAcknowledge }
 
-        filterButtons[.all]?.configure(count: allCount, selected: selectedFilter == .all, emphasizeDanger: false)
-        filterButtons[.active]?.configure(count: counts.inProgress, selected: selectedFilter == .active, emphasizeDanger: false)
-        filterButtons[.attention]?.configure(count: counts.needsAttention, selected: selectedFilter == .attention, emphasizeDanger: counts.needsAttention > 0)
-        filterButtons[.completed]?.configure(count: counts.completed, selected: selectedFilter == .completed, emphasizeDanger: false)
+        let numbers: [FilterTab: Int] = [
+            .all: allCount, .active: counts.inProgress, .attention: counts.needsAttention, .completed: counts.completed
+        ]
+        filterControl.update(
+            segments: FilterTab.allCases.map { tab in
+                PillSegmentedControl<FilterTab>.Segment(
+                    value: tab, title: tab.title, count: numbers[tab] ?? 0,
+                    isWarningCount: tab == .attention && counts.needsAttention > 0
+                )
+            },
+            selected: selectedFilter
+        )
 
         showRows()
 
@@ -521,116 +517,6 @@ private final class TasksRootView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChanged?()
-    }
-}
-
-private final class TaskFilterPillButton: NSView {
-    var onClick: (() -> Void)?
-
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let countLabel = NSTextField(labelWithString: "0")
-
-    private var isSelected = false
-    private var emphasizeDanger = false
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
-
-    init(title: String) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 15
-        layer?.borderWidth = 1
-
-        titleLabel.stringValue = title
-        titleLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(titleLabel)
-
-        countLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(countLabel)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            countLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 6),
-            countLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
-            countLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-
-        applyColors()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(count: Int, selected: Bool, emphasizeDanger: Bool) {
-        countLabel.setText(String(count))
-        guard selected != isSelected || emphasizeDanger != self.emphasizeDanger else { return }
-        isSelected = selected
-        self.emphasizeDanger = emphasizeDanger
-        applyColors()
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        applyColors()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        applyColors()
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let loc = convert(event.locationInWindow, from: nil)
-        if bounds.contains(loc) {
-            onClick?()
-        }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    private func applyColors() {
-        let appearance = effectiveAppearance
-        if isSelected {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPillActive, for: appearance)
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPillActive, for: appearance)
-            titleLabel.textColor = RedesignTheme.textPillActive
-            countLabel.textColor = RedesignTheme.textPillActive.faded(0.85)
-        } else if emphasizeDanger {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.dangerBorder : RedesignTheme.dangerSoft,
-                for: appearance
-            )
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
-            titleLabel.textColor = RedesignTheme.danger
-            countLabel.textColor = RedesignTheme.danger
-        } else {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill,
-                for: appearance
-            )
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-            titleLabel.textColor = RedesignTheme.textPrimary
-            countLabel.textColor = RedesignTheme.textSecondary
-        }
     }
 }
 

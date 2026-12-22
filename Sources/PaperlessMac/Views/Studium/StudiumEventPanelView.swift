@@ -52,7 +52,7 @@ final class StudiumEventPanelView: NSView {
     private let pendingBanner = NSView()
     private let pendingTitleLabel = NSTextField(labelWithString: "Nummer noch offen")
     private let pendingDescLabel = NSTextField(wrappingLabelWithString: "Dieser Termin wurde nachträglich ergänzt. Entscheide, wie er nummeriert werden soll:")
-    private let insertIndexButton = StudiumActionPillButton(title: "Chronologisch einfügen", style: .primary)
+    private let insertIndexButton = StudiumActionPillButton(title: "Einsortieren", style: .primary)
     private let appendIndexButton = StudiumActionPillButton(title: "Hinten anhängen", style: .neutral)
 
     // Attendance section
@@ -66,7 +66,7 @@ final class StudiumEventPanelView: NSView {
 
     // Status switches section
     private let statusSection = StudiumCardView(background: RedesignTheme.bgSurface, border: RedesignTheme.borderSubtle, cornerRadius: RedesignTheme.radiusSM)
-    private let cancelledCheckbox = NSButton(checkboxWithTitle: "Ausgefallen", target: nil, action: nil)
+    private let cancelledCheckbox = RoundCheckbox(title: "Ausgefallen")
     private let cancelledHintLabel = NSTextField(wrappingLabelWithString: "Markierung für Kalender und Anwesenheit, die Nummer bleibt erhalten.")
     private let doneActionRow = NSStackView()
     private let doneHintLabel = NSTextField(wrappingLabelWithString: "")
@@ -352,7 +352,6 @@ final class StudiumEventPanelView: NSView {
 
         let heading = makeSectionHeading("Termin-Status")
 
-        cancelledCheckbox.font = RedesignTheme.fontCardTitle
         cancelledCheckbox.target = self
         cancelledCheckbox.action = #selector(cancelledToggled)
 
@@ -927,7 +926,7 @@ final class StudiumEventPanelView: NSView {
 
 // MARK: - Private Closure Button Helpers
 
-private final class PanelClosureButton: NSButton {
+private final class PanelClosureButton: RingButton {
     private let handler: () -> Void
 
     init(title: String, handler: @escaping () -> Void) {
@@ -947,7 +946,7 @@ private final class PanelClosureButton: NSButton {
     }
 }
 
-private final class PanelClosurePillButton: NSButton {
+private final class PanelClosurePillButton: RingButton {
     private let style: StudiumActionPillButton.Style
     private let handler: () -> Void
     private var isHovered = false

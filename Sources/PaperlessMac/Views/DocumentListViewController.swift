@@ -892,99 +892,17 @@ private final class DocumentListRowCellView: NSTableCellView {
         guard key != lastBorderKey else { return }
         lastBorderKey = key
 
-        let topCorners: CACornerMask = cardView.isFlipped
-            ? [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-            : [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        let bottomCorners: CACornerMask = cardView.isFlipped
-            ? [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-            : [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-
-        let mask: CACornerMask
-        switch position {
-        case .single: mask = topCorners.union(bottomCorners)
-        case .first: mask = topCorners
-        case .middle: mask = []
-        case .last: mask = bottomCorners
-        }
-
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        cardView.layer?.maskedCorners = mask
+        cardView.layer?.maskedCorners = GroupRowShape.corners(position, isFlipped: cardView.isFlipped)
         borderLayer.frame = cardView.bounds
-        borderLayer.path = Self.makeBorderPath(
+        borderLayer.path = GroupRowShape.borderPath(
             bounds: cardView.bounds,
             position: position,
             closed: closed,
             radius: RedesignTheme.radiusMD
         )
         CATransaction.commit()
-    }
-
-    /// Builds a crisp 1 pt border path per group position without doubled seams between rows (L1).
-    private static func makeBorderPath(
-        bounds: CGRect,
-        position: RowGroupPosition,
-        closed: Bool,
-        radius: CGFloat
-    ) -> CGPath {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let r = min(radius - 0.5, rect.width / 2, rect.height / 2)
-        let minX = rect.minX, maxX = rect.maxX
-        let minY = rect.minY, maxY = rect.maxY
-        let path = CGMutablePath()
-
-        if closed {
-            let roundTop = (position == .single || position == .first)
-            let roundBottom = (position == .single || position == .last)
-            let topR = roundTop ? r : 0
-            let botR = roundBottom ? r : 0
-
-            path.move(to: CGPoint(x: minX, y: minY + botR))
-            if topR > 0 {
-                path.addArc(tangent1End: CGPoint(x: minX, y: maxY), tangent2End: CGPoint(x: maxX, y: maxY), radius: topR)
-                path.addArc(tangent1End: CGPoint(x: maxX, y: maxY), tangent2End: CGPoint(x: maxX, y: minY), radius: topR)
-            } else {
-                path.addLine(to: CGPoint(x: minX, y: maxY))
-                path.addLine(to: CGPoint(x: maxX, y: maxY))
-            }
-            if botR > 0 {
-                path.addArc(tangent1End: CGPoint(x: maxX, y: minY), tangent2End: CGPoint(x: minX, y: minY), radius: botR)
-                path.addArc(tangent1End: CGPoint(x: minX, y: minY), tangent2End: CGPoint(x: minX, y: maxY), radius: botR)
-            } else {
-                path.addLine(to: CGPoint(x: maxX, y: minY))
-                path.addLine(to: CGPoint(x: minX, y: minY))
-            }
-            path.closeSubpath()
-            return path
-        }
-
-        switch position {
-        case .single:
-            return path
-        case .first:
-            // Left + rounded top + right edge, plus 1 pt bottom divider separating from next row.
-            path.move(to: CGPoint(x: minX, y: bounds.minY))
-            path.addArc(tangent1End: CGPoint(x: minX, y: maxY), tangent2End: CGPoint(x: maxX, y: maxY), radius: r)
-            path.addArc(tangent1End: CGPoint(x: maxX, y: maxY), tangent2End: CGPoint(x: maxX, y: bounds.minY), radius: r)
-            path.addLine(to: CGPoint(x: maxX, y: bounds.minY))
-            path.move(to: CGPoint(x: minX, y: minY))
-            path.addLine(to: CGPoint(x: maxX, y: minY))
-        case .middle:
-            // Left + right edges, plus 1 pt bottom divider.
-            path.move(to: CGPoint(x: minX, y: bounds.minY))
-            path.addLine(to: CGPoint(x: minX, y: bounds.maxY))
-            path.move(to: CGPoint(x: maxX, y: bounds.minY))
-            path.addLine(to: CGPoint(x: maxX, y: bounds.maxY))
-            path.move(to: CGPoint(x: minX, y: minY))
-            path.addLine(to: CGPoint(x: maxX, y: minY))
-        case .last:
-            // Left + rounded bottom + right edge (row above already draws the 1 pt divider).
-            path.move(to: CGPoint(x: minX, y: bounds.maxY))
-            path.addArc(tangent1End: CGPoint(x: minX, y: minY), tangent2End: CGPoint(x: maxX, y: minY), radius: r)
-            path.addArc(tangent1End: CGPoint(x: maxX, y: minY), tangent2End: CGPoint(x: maxX, y: bounds.maxY), radius: r)
-            path.addLine(to: CGPoint(x: maxX, y: bounds.maxY))
-        }
-        return path
     }
 
     @objc private func checkboxClicked() {

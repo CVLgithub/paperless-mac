@@ -98,6 +98,9 @@ public struct AdvancedFilterState: Equatable {
     public var asnLt: Int?
     public var asnIsNull: Bool?
     public var customFieldIds: Set<Int>
+    /// What the text of the search is compared with. Alone it filters nothing, except for duplicates.
+    public var searchKind: DocumentSearchKind
+    public var owner: OwnerFilter
 
     public init(
         createdFrom: String? = nil,
@@ -113,7 +116,9 @@ public struct AdvancedFilterState: Equatable {
         asnGt: Int? = nil,
         asnLt: Int? = nil,
         asnIsNull: Bool? = nil,
-        customFieldIds: Set<Int> = []
+        customFieldIds: Set<Int> = [],
+        searchKind: DocumentSearchKind = .titleContent,
+        owner: OwnerFilter = .everyone
     ) {
         self.createdFrom = createdFrom
         self.createdTo = createdTo
@@ -129,6 +134,8 @@ public struct AdvancedFilterState: Equatable {
         self.asnLt = asnLt
         self.asnIsNull = asnIsNull
         self.customFieldIds = customFieldIds
+        self.searchKind = searchKind
+        self.owner = owner
     }
 
     public var isEmpty: Bool {
@@ -147,6 +154,8 @@ public struct AdvancedFilterState: Equatable {
             && asnLt == nil
             && asnIsNull == nil
             && customFieldIds.isEmpty
+            && searchKind != .duplicates
+            && owner == .everyone
     }
 
     public func toFilterRules() -> [FilterRule] {
@@ -198,6 +207,11 @@ public struct AdvancedFilterState: Equatable {
         for id in customFieldIds.sorted() {
             rules.append(FilterRule(ruleType: FilterRuleID.hasCustomFieldsAll, value: String(id)))
         }
+
+        if searchKind == .duplicates {
+            rules.append(FilterRule(ruleType: FilterRuleID.hasDuplicates, value: "true"))
+        }
+        if let rule = owner.rule { rules.append(rule) }
 
         return rules
     }

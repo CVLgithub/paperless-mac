@@ -3,7 +3,7 @@ import PaperlessCore
 
 /// Unified Redesign management view for all `ManageSection` areas:
 /// Tags, Correspondents, Document Types, Storage Paths, Custom Fields, Saved Views, and Share Links.
-final class ManagementViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+final class ManagementViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private static let rowCellID = NSUserInterfaceItemIdentifier("ManagementRowCell")
 
     private enum ManageRow: Equatable {
@@ -27,7 +27,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private let sectionStack = NSStackView()
     private var sectionPills: [(section: ManageSection, pill: ManagementSectionPill)] = []
 
-    private let searchField = NSSearchField()
+    private let searchField = PillSearchField(placeholder: "Durchsuchen")
     private let shareLinkHintLabel = NSTextField(labelWithString: "Freigabelinks werden direkt am jeweiligen Dokument erstellt.")
     private let createButton = PillTextButton(title: "Neu erstellen", primary: true)
     private let reloadShareLinksButton = PillIconButton(icon: .refresh, title: "Aktualisieren")
@@ -41,6 +41,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
 
     private var rows: [ManageRow] = []
     private var filterQuery: String = ""
+    private var shownPlaceholder = ""
     private var lastSection: ManageSection?
 
     // Share Links state
@@ -48,9 +49,6 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private var isLoadingShareLinks: Bool = false
     private var shareLinksLoadedForKey: String?
     private var shareLinksError: String?
-
-    // Retain active modal sheet controllers until dismissed
-    private var activeSheetController: NSWindowController?
 
     init(state: AppState, onOpenDocumentID: @escaping (Int) -> Void) {
         self.state = state
@@ -110,7 +108,10 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         reloadShareLinksButton.setIsHidden(!isShareLinks)
 
         let placeholder = "\(section.title) durchsuchen …"
-        if searchField.placeholderString != placeholder { searchField.placeholderString = placeholder }
+        if shownPlaceholder != placeholder {
+            shownPlaceholder = placeholder
+            searchField.setPlaceholder(placeholder)
+        }
 
         showContent(of: section)
     }
@@ -180,12 +181,8 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         toolbarStack.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(toolbarStack)
 
-        searchField.font = NSFont.systemFont(ofSize: 13)
-        searchField.sendsSearchStringImmediately = true
-        searchField.sendsWholeSearchString = false
-        searchField.delegate = self
-        searchField.target = self
-        searchField.action = #selector(searchTextChanged)
+        searchField.onTextChange = { [weak self] in self?.search($0) }
+        searchField.onClear = { [weak self] in self?.search("") }
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.widthAnchor.constraint(equalToConstant: 260).isActive = true
         toolbarStack.addArrangedSubview(searchField)
@@ -216,7 +213,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         tableView.headerView = nil
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
-        tableView.intercellSpacing = NSSize(width: 0, height: 6)
+        tableView.intercellSpacing = .zero
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
@@ -488,7 +485,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         ) { [weak self] _ in
             self?.refresh()
         }
-        presentSheet(controller)
+        controller.present(from: self.view.window)
     }
 
     private func presentTaxonomyEditor(kind: TaxonomyKind, existing: TaxonomyEditTarget?) {
@@ -499,43 +496,13 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         ) { [weak self] in
             self?.refresh()
         }
-        presentSheet(controller)
-    }
-
-    private func presentSheet(_ controller: NSWindowController) {
-        activeSheetController = controller
-        guard let sheetWindow = controller.window else { return }
-        if let parent = view.window {
-            parent.beginSheet(sheetWindow) { [weak self] _ in
-                self?.activeSheetController = nil
-            }
-        } else {
-            controller.showWindow(nil)
-        }
+        controller.present(from: view.window)
     }
 
     // MARK: - Delete Confirmation & Share Link Copy
 
     private func confirmDelete(title: String, message: String, onConfirm: @escaping () -> Void) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Löschen")
-        alert.addButton(withTitle: "Abbrechen")
-
-        if let win = view.window {
-            alert.beginSheetModal(for: win) { response in
-                if response == .alertFirstButtonReturn {
-                    onConfirm()
-                }
-            }
-        } else {
-            let response = alert.runModal()
-            if response == .alertFirstButtonReturn {
-                onConfirm()
-            }
-        }
+        ConfirmDialog.askToDelete(title, message: message, in: view.window, onConfirm: onConfirm)
     }
 
     private func deleteTaxonomy(kind: TaxonomyKind, id: Int, name: String, documentCount: Int?) {
@@ -613,16 +580,9 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         }
     }
 
-    // MARK: - NSSearchFieldDelegate
-
-    func controlTextDidChange(_ obj: Notification) {
-        if obj.object as? NSSearchField === searchField { searchTextChanged() }
-    }
-
-    /// Also sent by the "x" of the field.
-    @objc private func searchTextChanged() {
-        guard filterQuery != searchField.stringValue else { return }
-        filterQuery = searchField.stringValue
+    private func search(_ query: String) {
+        guard filterQuery != query else { return }
+        filterQuery = query
         showContent(of: currentSection)
     }
 
@@ -644,6 +604,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         let cell = (tableView.makeView(withIdentifier: Self.rowCellID, owner: self) as? ManagementRowCellView)
             ?? ManagementRowCellView()
         cell.identifier = Self.rowCellID
+        cell.position = RowGroupPosition.forIndex(row, count: rows.count)
         configure(cell, with: rows[row])
         return cell
     }
@@ -871,7 +832,7 @@ private enum TaxonomyEditTarget {
 
 // MARK: - Taxonomy Editor Modal Sheet
 
-private final class TaxonomyEditorSheetController: NSWindowController, NSTextFieldDelegate {
+private final class TaxonomyEditorSheetController: DialogController {
     private static let tagColorPresets: [String] = [
         "#0671e3", "#1b7f4b", "#d9480f", "#c92a2a", "#7048e8",
         "#0b7285", "#7c5a3c", "#5c6670", "#e64980", "#f59f00"
@@ -882,37 +843,36 @@ private final class TaxonomyEditorSheetController: NSWindowController, NSTextFie
     private let existing: TaxonomyEditTarget?
     private let onSaved: () -> Void
 
-    private let contentRoot = ManagementAppearanceView()
-    private let nameField = NSTextField()
+    private let nameField: TextValueView
 
     // Tag controls
-    private let colorField = NSTextField()
-    private let colorPreviewSwatch = NSView()
-    private let inboxCheckbox = NSButton(checkboxWithTitle: "Posteingangs-Tag (neuen Dokumenten automatisch zuweisen)", target: nil, action: nil)
+    private let colorField = TextValueView(placeholder: "#0671e3", accessibilityLabel: "Farbe als Hex-Wert", style: .pill)
+    private let colorPreview = ColorSwatchView()
+    private let inboxCheckbox = RoundCheckbox(title: "Posteingangs-Tag (neuen Dokumenten automatisch zuweisen)")
 
     // Storage path controls
-    private let pathField = NSTextField()
+    private let pathField = TextValueView(
+        placeholder: "{correspondent}/{created_year}/{title}", accessibilityLabel: "Pfad-Vorlage", style: .pill
+    )
 
     // Matching controls (Tags, Correspondents, DocumentTypes, StoragePaths)
-    private let matchingAlgorithmPopup = NSPopUpButton()
-    private let matchTextField = NSTextField()
+    private let matchingButton = ChoiceButton(
+        style: .pill, placeholder: "Automatisch", allowsEmpty: false, accessibilityLabel: "Automatische Zuweisung"
+    )
+    private let matchTextField = TextValueView(placeholder: "Begriff oder Muster …", accessibilityLabel: "Suchbegriff", style: .pill)
     private let matchTextRow = NSStackView()
-    private let insensitiveCheckbox = NSButton(checkboxWithTitle: "Groß-/Kleinschreibung ignorieren", target: nil, action: nil)
+    private let insensitiveCheckbox = RoundCheckbox(title: "Groß- und Kleinschreibung ignorieren")
 
     // CustomField controls
-    private let dataTypePopup = NSPopUpButton()
-    private let selectOptionsSection = NSStackView()
-    private let selectOptionsField = NSTextField()
-    private let currencySection = NSStackView()
-    private let currencyField = NSTextField()
+    private let dataTypeButton = ChoiceButton(style: .pill, placeholder: "Text", allowsEmpty: false, accessibilityLabel: "Datentyp")
+    private let selectOptionsField = TextValueView(
+        placeholder: "z. B. Offen, Bezahlt, Geprüft", accessibilityLabel: "Auswahloptionen", style: .pill
+    )
+    private lazy var selectOptionsSection = DialogView.labeled("Auswahloptionen, mit Komma getrennt", selectOptionsField)
+    private let currencyField = TextValueView(placeholder: "EUR", accessibilityLabel: "Standardwährung", style: .pill)
+    private lazy var currencySection = DialogView.labeled("Standardwährung (ISO-Code, optional)", currencyField)
 
-    // Error & Buttons
-    private let errorBanner = NSView()
-    private let errorLabel = NSTextField(wrappingLabelWithString: "")
-    private let cancelButton = PillTextButton(title: "Abbrechen", primary: false)
-    private let saveButton = PillTextButton(title: "Speichern", primary: true)
-
-    private var isSaving: Bool = false
+    private var isSaving = false
 
     init(
         state: AppState,
@@ -924,311 +884,88 @@ private final class TaxonomyEditorSheetController: NSWindowController, NSTextFie
         self.kind = kind
         self.existing = existing
         self.onSaved = onSaved
-
-        let height: CGFloat
-        switch kind {
-        case .tags: height = 470
-        case .storagePaths: height = 430
-        case .customFields: height = 390
-        case .correspondents, .documentTypes: height = 360
-        }
-
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 470, height: height),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
+        nameField = TextValueView(placeholder: kind.singularTitle, accessibilityLabel: "Name", style: .pill)
+        super.init(
+            title: existing == nil ? "Neu: \(kind.singularTitle)" : "\(kind.singularTitle) bearbeiten",
+            confirmTitle: "Speichern", width: 460
         )
-        panel.title = existing == nil ? "\(kind.singularTitle) erstellen" : "\(kind.singularTitle) bearbeiten"
-        panel.isFloatingPanel = false
-        panel.hidesOnDeactivate = false
-        super.init(window: panel)
-        setupUI()
+        setupContents()
         populateValues()
-        applyColors()
+        window?.initialFirstResponder = nameField.field
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func setupUI() {
-        guard let window = window else { return }
-        contentRoot.wantsLayer = true
-        contentRoot.onAppearanceChanged = { [weak self] in
-            self?.applyColors()
-        }
-        window.contentView = contentRoot
-
-        let root = NSStackView()
-        root.orientation = .vertical
-        root.alignment = .leading
-        root.spacing = 12
-        root.detachesHiddenViews = true
-        root.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
-        root.translatesAutoresizingMaskIntoConstraints = false
-        contentRoot.addSubview(root)
-
-        NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: contentRoot.topAnchor),
-            root.leadingAnchor.constraint(equalTo: contentRoot.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: contentRoot.trailingAnchor),
-            root.bottomAnchor.constraint(equalTo: contentRoot.bottomAnchor)
-        ])
-
-        let heading = NSTextField(labelWithString: existing == nil ? "Neu: \(kind.singularTitle)" : "\(kind.singularTitle) bearbeiten")
-        heading.font = NSFont.systemFont(ofSize: 17, weight: .bold)
-        heading.textColor = RedesignTheme.textPrimary
-        root.addArrangedSubview(heading)
-
-        // Name
-        nameField.placeholderString = kind.singularTitle
-        nameField.font = NSFont.systemFont(ofSize: 13)
-        nameField.target = self
-        nameField.action = #selector(saveClicked)
-        root.addArrangedSubview(makeLabeledControl(title: "Name", control: nameField, width: 422))
-
-        // Kind-specific fields
+    private func setupContents() {
+        dialog.add(DialogView.labeled("Name", nameField))
         switch kind {
         case .tags:
-            setupTagFields(in: root)
-            setupMatchingFields(in: root)
+            setupTagFields()
+            setupMatchingFields()
         case .correspondents, .documentTypes:
-            setupMatchingFields(in: root)
+            setupMatchingFields()
         case .storagePaths:
-            setupStoragePathFields(in: root)
-            setupMatchingFields(in: root)
+            setupStoragePathFields()
+            setupMatchingFields()
         case .customFields:
-            setupCustomFieldControls(in: root)
+            setupCustomFieldControls()
         }
-
-        // Error banner
-        errorBanner.wantsLayer = true
-        errorBanner.layer?.cornerRadius = RedesignTheme.radiusSM
-        errorBanner.layer?.borderWidth = 1
-        errorBanner.isHidden = true
-        errorBanner.translatesAutoresizingMaskIntoConstraints = false
-
-        errorLabel.font = NSFont.systemFont(ofSize: 12)
-        errorLabel.textColor = RedesignTheme.danger
-        errorLabel.translatesAutoresizingMaskIntoConstraints = false
-        errorBanner.addSubview(errorLabel)
-        NSLayoutConstraint.activate([
-            errorLabel.topAnchor.constraint(equalTo: errorBanner.topAnchor, constant: 8),
-            errorLabel.bottomAnchor.constraint(equalTo: errorBanner.bottomAnchor, constant: -8),
-            errorLabel.leadingAnchor.constraint(equalTo: errorBanner.leadingAnchor, constant: 10),
-            errorLabel.trailingAnchor.constraint(equalTo: errorBanner.trailingAnchor, constant: -10)
-        ])
-        root.addArrangedSubview(errorBanner)
-        errorBanner.widthAnchor.constraint(equalToConstant: 422).isActive = true
-
-        let vSpacer = NSView()
-        vSpacer.setContentHuggingPriority(.defaultLow, for: .vertical)
-        root.addArrangedSubview(vSpacer)
-
-        // Footer buttons
-        let buttonRow = NSStackView()
-        buttonRow.orientation = .horizontal
-        buttonRow.alignment = .centerY
-        buttonRow.spacing = 8
-
-        let hSpacer = NSView()
-        hSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        buttonRow.addArrangedSubview(hSpacer)
-
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelClicked)
-        cancelButton.keyEquivalent = "\u{1b}"
-        buttonRow.addArrangedSubview(cancelButton)
-
-        saveButton.target = self
-        saveButton.action = #selector(saveClicked)
-        saveButton.keyEquivalent = "\r"
-        buttonRow.addArrangedSubview(saveButton)
-
-        root.addArrangedSubview(buttonRow)
-        buttonRow.widthAnchor.constraint(equalToConstant: 422).isActive = true
     }
 
-    private func setupTagFields(in root: NSStackView) {
-        let colorStack = NSStackView()
-        colorStack.orientation = .vertical
-        colorStack.alignment = .leading
-        colorStack.spacing = 6
-
-        let label = NSTextField(labelWithString: "Farbe (Hex)")
-        label.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        label.textColor = RedesignTheme.textSecondary
-        colorStack.addArrangedSubview(label)
-
-        let inputRow = NSStackView()
-        inputRow.orientation = .horizontal
-        inputRow.alignment = .centerY
-        inputRow.spacing = 8
-
-        colorPreviewSwatch.wantsLayer = true
-        colorPreviewSwatch.layer?.cornerRadius = 6
-        colorPreviewSwatch.layer?.borderWidth = 1
-        colorPreviewSwatch.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            colorPreviewSwatch.widthAnchor.constraint(equalToConstant: 24),
-            colorPreviewSwatch.heightAnchor.constraint(equalToConstant: 24)
-        ])
-        inputRow.addArrangedSubview(colorPreviewSwatch)
-
-        colorField.placeholderString = "#0671e3"
-        colorField.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        colorField.delegate = self
-        colorField.translatesAutoresizingMaskIntoConstraints = false
+    private func setupTagFields() {
+        colorField.field.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .medium)
+        colorField.onChange = { [weak self] _ in self?.updateColorPreview() }
         colorField.widthAnchor.constraint(equalToConstant: 120).isActive = true
-        inputRow.addArrangedSubview(colorField)
-
-        colorStack.addArrangedSubview(inputRow)
-
-        let presetsRow = NSStackView()
-        presetsRow.orientation = .horizontal
-        presetsRow.alignment = .centerY
-        presetsRow.spacing = 6
-
-        for hex in Self.tagColorPresets {
-            let swatch = ColorPresetButton(hex: hex) { [weak self] selectedHex in
-                self?.colorField.stringValue = selectedHex
+        let presets = Self.tagColorPresets.map { hex in
+            ColorPresetButton(hex: hex) { [weak self] in
+                self?.colorField.show($0)
                 self?.updateColorPreview()
             }
-            presetsRow.addArrangedSubview(swatch)
         }
-        colorStack.addArrangedSubview(presetsRow)
-        root.addArrangedSubview(colorStack)
-
-        inboxCheckbox.font = NSFont.systemFont(ofSize: 12.5)
-        root.addArrangedSubview(inboxCheckbox)
+        let row = NSStackView(views: [colorPreview, colorField] + presets)
+        row.orientation = .horizontal
+        row.spacing = 6
+        row.setCustomSpacing(8, after: colorPreview)
+        row.setCustomSpacing(10, after: colorField)
+        dialog.add(DialogView.labeled("Farbe", row))
+        dialog.add(inboxCheckbox, gap: DialogMetrics.wide)
     }
 
-    private func setupStoragePathFields(in root: NSStackView) {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-
-        let label = NSTextField(labelWithString: "Pfad-Vorlage")
-        label.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        label.textColor = RedesignTheme.textSecondary
-        stack.addArrangedSubview(label)
-
-        pathField.placeholderString = "{correspondent}/{created_year}/{title}"
-        pathField.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        pathField.translatesAutoresizingMaskIntoConstraints = false
-        pathField.widthAnchor.constraint(equalToConstant: 422).isActive = true
-        stack.addArrangedSubview(pathField)
-
-        let hint = NSTextField(labelWithString: "Platzhalter z. B. {correspondent}, {document_type}, {created_year}, {title}")
-        hint.font = NSFont.systemFont(ofSize: 11)
-        hint.textColor = RedesignTheme.textTertiary
-        stack.addArrangedSubview(hint)
-
-        root.addArrangedSubview(stack)
+    private func setupStoragePathFields() {
+        pathField.field.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        dialog.add(DialogView.labeled("Pfad-Vorlage", pathField), gap: 5)
+        dialog.add(DialogView.hint(
+            "Platzhalter sind zum Beispiel {correspondent}, {document_type}, {created_year} und {title}.",
+            width: dialog.contentWidth
+        ))
     }
 
-    private func setupMatchingFields(in root: NSStackView) {
-        matchingAlgorithmPopup.removeAllItems()
-        for opt in MatchingAlgorithmOption.all {
-            let item = NSMenuItem(title: opt.label, action: nil, keyEquivalent: "")
-            item.tag = opt.id
-            matchingAlgorithmPopup.menu?.addItem(item)
-        }
-        matchingAlgorithmPopup.target = self
-        matchingAlgorithmPopup.action = #selector(matchingAlgorithmChanged)
-        root.addArrangedSubview(makeLabeledControl(title: "Matching-Algorithmus", control: matchingAlgorithmPopup, width: 422))
+    private func setupMatchingFields() {
+        matchingButton.onSelect = { [weak self] _ in self?.updateMatchingVisibility() }
+        dialog.add(DialogView.labeled("Automatische Zuweisung", matchingButton))
 
+        let field = DialogView.labeled("Suchbegriff", matchTextField)
         matchTextRow.orientation = .vertical
         matchTextRow.alignment = .leading
-        matchTextRow.spacing = 6
-
-        let matchLabel = NSTextField(labelWithString: "Suchbegriff (Match)")
-        matchLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        matchLabel.textColor = RedesignTheme.textSecondary
-        matchTextRow.addArrangedSubview(matchLabel)
-
-        matchTextField.placeholderString = "Begriff oder Muster …"
-        matchTextField.font = NSFont.systemFont(ofSize: 12.5)
-        matchTextField.translatesAutoresizingMaskIntoConstraints = false
-        matchTextField.widthAnchor.constraint(equalToConstant: 422).isActive = true
-        matchTextRow.addArrangedSubview(matchTextField)
-
-        insensitiveCheckbox.font = NSFont.systemFont(ofSize: 12)
-        insensitiveCheckbox.state = .on
+        matchTextRow.spacing = 8
+        matchTextRow.addArrangedSubview(field)
         matchTextRow.addArrangedSubview(insensitiveCheckbox)
-
-        root.addArrangedSubview(matchTextRow)
+        field.widthAnchor.constraint(equalTo: matchTextRow.widthAnchor).isActive = true
+        insensitiveCheckbox.isOn = true
+        dialog.add(matchTextRow)
     }
 
-    private func setupCustomFieldControls(in root: NSStackView) {
-        dataTypePopup.removeAllItems()
-        for dt in CustomFieldDataType.allCases {
-            dataTypePopup.addItem(withTitle: dt.displayName)
-        }
-        dataTypePopup.target = self
-        dataTypePopup.action = #selector(customFieldDataTypeChanged)
-        dataTypePopup.isEnabled = (existing == nil)
-        root.addArrangedSubview(makeLabeledControl(title: "Datentyp", control: dataTypePopup, width: 422))
-
+    private func setupCustomFieldControls() {
+        dataTypeButton.onSelect = { [weak self] _ in self?.updateCustomFieldExtraVisibility() }
+        dataTypeButton.isEnabled = existing == nil
+        dialog.add(DialogView.labeled("Datentyp", dataTypeButton), gap: existing == nil ? nil : 5)
         if existing != nil {
-            let note = NSTextField(labelWithString: "Der Datentyp eines bestehenden Felds kann nachträglich nicht geändert werden.")
-            note.font = NSFont.systemFont(ofSize: 11)
-            note.textColor = RedesignTheme.textTertiary
-            root.addArrangedSubview(note)
+            dialog.add(DialogView.hint(
+                "Der Datentyp eines bestehenden Felds lässt sich nicht mehr ändern.", width: dialog.contentWidth
+            ))
         }
-
-        // Select options
-        selectOptionsSection.orientation = .vertical
-        selectOptionsSection.alignment = .leading
-        selectOptionsSection.spacing = 4
-        selectOptionsSection.isHidden = true
-
-        let optLabel = NSTextField(labelWithString: "Auswahloptionen (kommasepariert)")
-        optLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        optLabel.textColor = RedesignTheme.textSecondary
-        selectOptionsSection.addArrangedSubview(optLabel)
-
-        selectOptionsField.placeholderString = "z. B. Offen, Bezahlt, Geprüft"
-        selectOptionsField.font = NSFont.systemFont(ofSize: 12.5)
-        selectOptionsField.translatesAutoresizingMaskIntoConstraints = false
-        selectOptionsField.widthAnchor.constraint(equalToConstant: 422).isActive = true
-        selectOptionsSection.addArrangedSubview(selectOptionsField)
-        root.addArrangedSubview(selectOptionsSection)
-
-        // Monetary currency
-        currencySection.orientation = .vertical
-        currencySection.alignment = .leading
-        currencySection.spacing = 4
-        currencySection.isHidden = true
-
-        let currLabel = NSTextField(labelWithString: "Standardwährung (ISO-Code, optional)")
-        currLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        currLabel.textColor = RedesignTheme.textSecondary
-        currencySection.addArrangedSubview(currLabel)
-
-        currencyField.placeholderString = "EUR"
-        currencyField.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        currencyField.translatesAutoresizingMaskIntoConstraints = false
-        currencyField.widthAnchor.constraint(equalToConstant: 140).isActive = true
-        currencySection.addArrangedSubview(currencyField)
-        root.addArrangedSubview(currencySection)
-    }
-
-    private func makeLabeledControl(title: String, control: NSView, width: CGFloat) -> NSStackView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-
-        let label = NSTextField(labelWithString: title)
-        label.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        label.textColor = RedesignTheme.textSecondary
-        stack.addArrangedSubview(label)
-
-        control.translatesAutoresizingMaskIntoConstraints = false
-        control.widthAnchor.constraint(equalToConstant: width).isActive = true
-        stack.addArrangedSubview(control)
-        return stack
+        dialog.add(selectOptionsSection)
+        dialog.add(currencySection)
     }
 
     // MARK: - Populate & Visibility
@@ -1237,131 +974,105 @@ private final class TaxonomyEditorSheetController: NSWindowController, NSTextFie
         if let existing = existing {
             switch existing {
             case .tag(let tag):
-                nameField.stringValue = tag.name
-                colorField.stringValue = tag.color ?? "#0671e3"
-                inboxCheckbox.state = (tag.isInboxTag == true) ? .on : .off
+                nameField.show(tag.name)
+                colorField.show(tag.color ?? "#0671e3")
+                inboxCheckbox.isOn = tag.isInboxTag == true
                 selectMatchingAlgorithm(tag.matchingAlgorithm ?? 6)
-                matchTextField.stringValue = tag.match ?? ""
-                insensitiveCheckbox.state = (tag.isInsensitive ?? true) ? .on : .off
+                matchTextField.show(tag.match ?? "")
+                insensitiveCheckbox.isOn = tag.isInsensitive ?? true
 
             case .correspondent(let corr):
-                nameField.stringValue = corr.name
+                nameField.show(corr.name)
                 selectMatchingAlgorithm(corr.matchingAlgorithm ?? 6)
-                matchTextField.stringValue = corr.match ?? ""
-                insensitiveCheckbox.state = (corr.isInsensitive ?? true) ? .on : .off
+                matchTextField.show(corr.match ?? "")
+                insensitiveCheckbox.isOn = corr.isInsensitive ?? true
 
             case .documentType(let dt):
-                nameField.stringValue = dt.name
+                nameField.show(dt.name)
                 selectMatchingAlgorithm(dt.matchingAlgorithm ?? 6)
-                matchTextField.stringValue = dt.match ?? ""
-                insensitiveCheckbox.state = (dt.isInsensitive ?? true) ? .on : .off
+                matchTextField.show(dt.match ?? "")
+                insensitiveCheckbox.isOn = dt.isInsensitive ?? true
 
             case .storagePath(let sp):
-                nameField.stringValue = sp.name
-                pathField.stringValue = sp.path
+                nameField.show(sp.name)
+                pathField.show(sp.path)
                 selectMatchingAlgorithm(sp.matchingAlgorithm ?? 6)
-                matchTextField.stringValue = sp.match ?? ""
-                insensitiveCheckbox.state = (sp.isInsensitive ?? true) ? .on : .off
+                matchTextField.show(sp.match ?? "")
+                insensitiveCheckbox.isOn = sp.isInsensitive ?? true
 
             case .customField(let cf):
-                nameField.stringValue = cf.name
-                if let idx = CustomFieldDataType.allCases.firstIndex(of: cf.dataType) {
-                    dataTypePopup.selectItem(at: idx)
-                }
+                nameField.show(cf.name)
+                showDataTypes(selected: cf.dataType)
                 if let opts = cf.extraData?.selectOptions {
-                    selectOptionsField.stringValue = opts.map { $0.label }.joined(separator: ", ")
+                    selectOptionsField.show(opts.map { $0.label }.joined(separator: ", "))
                 }
-                currencyField.stringValue = cf.extraData?.defaultCurrency ?? ""
+                currencyField.show(cf.extraData?.defaultCurrency ?? "")
             }
         } else {
-            colorField.stringValue = Self.tagColorPresets[state.tags.count % Self.tagColorPresets.count]
-            inboxCheckbox.state = .off
+            colorField.show(Self.tagColorPresets[state.tags.count % Self.tagColorPresets.count])
             selectMatchingAlgorithm(6)
-            insensitiveCheckbox.state = .on
+            insensitiveCheckbox.isOn = true
             if kind == .customFields {
-                dataTypePopup.selectItem(at: 0)
+                showDataTypes(selected: CustomFieldDataType.allCases[0])
             }
         }
 
         updateColorPreview()
         updateMatchingVisibility()
         updateCustomFieldExtraVisibility()
-        window?.initialFirstResponder = nameField
     }
 
     private func selectMatchingAlgorithm(_ algorithmID: Int) {
-        if let item = matchingAlgorithmPopup.itemArray.first(where: { $0.tag == algorithmID }) {
-            matchingAlgorithmPopup.select(item)
-        } else {
-            matchingAlgorithmPopup.selectItem(at: matchingAlgorithmPopup.numberOfItems - 1)
-        }
+        let all = MatchingAlgorithmOption.all
+        matchingButton.show(
+            all.map { ChoiceEntry(id: $0.id, title: $0.label) },
+            selectedID: all.contains { $0.id == algorithmID } ? algorithmID : 6
+        )
+    }
+
+    private func showDataTypes(selected: CustomFieldDataType) {
+        let all = CustomFieldDataType.allCases
+        dataTypeButton.show(
+            all.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element.displayName) },
+            selectedID: all.firstIndex(of: selected)
+        )
     }
 
     private func updateColorPreview() {
-        guard kind == .tags else { return }
-        let color = NSColor.fromHex(colorField.stringValue) ?? RedesignTheme.accent
-        colorPreviewSwatch.layer?.backgroundColor = RedesignTheme.resolveCGColor(color, for: contentRoot.effectiveAppearance)
+        colorPreview.color = NSColor.fromHex(colorField.text) ?? RedesignTheme.accent
     }
 
     private func updateMatchingVisibility() {
         guard kind != .customFields else { return }
-        let alg = matchingAlgorithmPopup.selectedItem?.tag ?? 6
-        let needsText = MatchingAlgorithmOption.usesMatchText(alg)
-        matchTextRow.isHidden = !needsText
+        matchTextRow.setIsHidden(!MatchingAlgorithmOption.usesMatchText(matchingButton.selectedID ?? 6))
+        fitHeight()
     }
 
     private func updateCustomFieldExtraVisibility() {
         guard kind == .customFields else { return }
-        let selectedType = selectedCustomFieldDataType()
-        selectOptionsSection.isHidden = (selectedType != .select)
-        currencySection.isHidden = (selectedType != .monetary)
+        let type = selectedCustomFieldDataType()
+        selectOptionsSection.setIsHidden(type != .select)
+        currencySection.setIsHidden(type != .monetary)
+        fitHeight()
     }
 
     private func selectedCustomFieldDataType() -> CustomFieldDataType {
-        let idx = dataTypePopup.indexOfSelectedItem
-        let all = CustomFieldDataType.allCases
-        if idx >= 0, idx < all.count {
-            return all[idx]
-        }
-        return .string
+        dataTypeButton.selectedID.map { CustomFieldDataType.allCases[$0] } ?? .string
     }
 
-    private func applyColors() {
-        let appearance = contentRoot.effectiveAppearance
-        errorBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: appearance)
-        errorBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
-        colorPreviewSwatch.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: appearance)
-        updateColorPreview()
+    // MARK: - Saving
+
+    override func cancel() {
+        if !isSaving { closeDialog() }
     }
 
-    // MARK: - Actions
-
-    @objc private func matchingAlgorithmChanged() {
-        updateMatchingVisibility()
-    }
-
-    @objc private func customFieldDataTypeChanged() {
-        updateCustomFieldExtraVisibility()
-    }
-
-    func controlTextDidChange(_ obj: Notification) {
-        if (obj.object as? NSTextField) === colorField {
-            updateColorPreview()
-        }
-    }
-
-    @objc private func cancelClicked() {
-        guard !isSaving else { return }
-        closeSheet()
-    }
-
-    @objc private func saveClicked() {
+    override func confirm() {
         guard !isSaving else { return }
 
-        let trimmedName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = nameField.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
             showError("Bitte gib einen Namen ein.")
-            window?.makeFirstResponder(nameField)
+            nameField.focus()
             return
         }
 
@@ -1369,26 +1080,26 @@ private final class TaxonomyEditorSheetController: NSWindowController, NSTextFie
 
         switch kind {
         case .tags:
-            let rawColor = colorField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawColor = colorField.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !rawColor.isEmpty {
                 guard NSColor.fromHex(rawColor) != nil else {
                     showError("Bitte gib eine gültige Hex-Farbe ein (z. B. #0671e3).")
-                    window?.makeFirstResponder(colorField)
+                    colorField.focus()
                     return
                 }
                 payload.color = rawColor.hasPrefix("#") ? rawColor : "#\(rawColor)"
             }
-            payload.isInboxTag = (inboxCheckbox.state == .on)
+            payload.isInboxTag = inboxCheckbox.isOn
             applyMatchingFields(to: &payload)
 
         case .correspondents, .documentTypes:
             applyMatchingFields(to: &payload)
 
         case .storagePaths:
-            let trimmedPath = pathField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedPath = pathField.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedPath.isEmpty else {
                 showError("Bitte gib eine Pfad-Vorlage ein (z. B. {correspondent}/{created_year}/{title}).")
-                window?.makeFirstResponder(pathField)
+                pathField.focus()
                 return
             }
             payload.path = trimmedPath
@@ -1404,13 +1115,13 @@ private final class TaxonomyEditorSheetController: NSWindowController, NSTextFie
             payload.dataType = dataType
 
             if dataType == .select {
-                let rawParts = selectOptionsField.stringValue
+                let rawParts = selectOptionsField.text
                     .split(separator: ",")
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
                 guard !rawParts.isEmpty else {
                     showError("Bitte gib mindestens eine Auswahloption ein (kommasepariert).")
-                    window?.makeFirstResponder(selectOptionsField)
+                    selectOptionsField.focus()
                     return
                 }
                 let existingOptions: [CustomFieldSelectOption]
@@ -1441,17 +1152,17 @@ private final class TaxonomyEditorSheetController: NSWindowController, NSTextFie
                 }
                 payload.extraData = CustomFieldExtraData(selectOptions: options, defaultCurrency: nil)
             } else if dataType == .monetary {
-                let curr = currencyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let curr = currencyField.text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                 if !curr.isEmpty && (curr.count != 3 || !curr.allSatisfy { $0.isASCII && $0.isLetter }) {
                     showError("Die Währung muss ein 3-stelliger Code sein (z. B. EUR, USD, CHF).")
-                    window?.makeFirstResponder(currencyField)
+                    currencyField.focus()
                     return
                 }
                 payload.extraData = CustomFieldExtraData(selectOptions: nil, defaultCurrency: curr.isEmpty ? nil : curr)
             }
         }
 
-        hideError()
+        showError(nil)
         setBusy(true)
 
         let completion: (Result<Void, PaperlessAPIError>) -> Void = { [weak self] result in
@@ -1461,7 +1172,7 @@ private final class TaxonomyEditorSheetController: NSWindowController, NSTextFie
             case .success:
                 let actionWord = self.existing == nil ? "erstellt" : "aktualisiert"
                 self.state.showToast("\(self.kind.singularTitle) „\(trimmedName)“ \(actionWord).")
-                self.closeSheet()
+                self.closeDialog()
                 self.onSaved()
             case .failure(let err):
                 self.showError(err.userMessage)
@@ -1477,12 +1188,12 @@ private final class TaxonomyEditorSheetController: NSWindowController, NSTextFie
     }
 
     private func applyMatchingFields(to payload: inout TaxonomyPayload) {
-        let alg = matchingAlgorithmPopup.selectedItem?.tag ?? 6
+        let alg = matchingButton.selectedID ?? 6
         payload.matchingAlgorithm = alg
         payload.match = MatchingAlgorithmOption.usesMatchText(alg)
-            ? matchTextField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            ? matchTextField.text.trimmingCharacters(in: .whitespacesAndNewlines)
             : ""
-        payload.isInsensitive = (insensitiveCheckbox.state == .on)
+        payload.isInsensitive = insensitiveCheckbox.isOn
     }
 
     private func slugifyOptionID(_ raw: String) -> String {
@@ -1511,34 +1222,45 @@ private final class TaxonomyEditorSheetController: NSWindowController, NSTextFie
         colorField.isEnabled = !busy
         inboxCheckbox.isEnabled = !busy
         pathField.isEnabled = !busy
-        matchingAlgorithmPopup.isEnabled = !busy
+        matchingButton.isEnabled = !busy
         matchTextField.isEnabled = !busy
         insensitiveCheckbox.isEnabled = !busy
         if existing == nil {
-            dataTypePopup.isEnabled = !busy
+            dataTypeButton.isEnabled = !busy
         }
         selectOptionsField.isEnabled = !busy
         currencyField.isEnabled = !busy
-        cancelButton.isEnabled = !busy
-        saveButton.isEnabled = !busy
+        dialog.cancelButton.isEnabled = !busy
+        dialog.confirmButton.isEnabled = !busy
+    }
+}
+
+/// Shows the picked colour.
+private final class ColorSwatchView: NSView {
+    var color: NSColor = RedesignTheme.accent {
+        didSet { applyColors() }
     }
 
-    private func showError(_ message: String) {
-        errorBanner.isHidden = false
-        errorLabel.stringValue = message
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.borderWidth = 1
+        widthAnchor.constraint(equalToConstant: 28).isActive = true
+        heightAnchor.constraint(equalToConstant: 28).isActive = true
+        applyColors()
     }
 
-    private func hideError() {
-        errorBanner.isHidden = true
-        errorLabel.stringValue = ""
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
     }
 
-    private func closeSheet() {
-        if let win = window, let parent = win.sheetParent {
-            parent.endSheet(win)
-        } else {
-            window?.close()
-        }
+    private func applyColors() {
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(color, for: effectiveAppearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: effectiveAppearance)
     }
 }
 
@@ -1557,7 +1279,7 @@ private final class ManagementFlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
-private final class ManagementSectionPill: NSButton {
+private final class ManagementSectionPill: RingButton {
     private let labelText: String
     var isActivePill = false {
         didSet {
@@ -1636,7 +1358,7 @@ private final class ManagementSectionPill: NSButton {
     }
 }
 
-private final class ColorPresetButton: NSButton {
+private final class ColorPresetButton: RingButton {
     private let hexValue: String
     private let swatchColor: NSColor
     private let onSelect: (String) -> Void
@@ -1760,7 +1482,11 @@ private final class ManagementRowCellView: NSTableCellView {
         case dot(NSColor)
     }
 
-    private let cardView = NSView()
+    private let cardView = GroupRowView()
+    var position: RowGroupPosition {
+        get { cardView.position }
+        set { cardView.position = newValue }
+    }
     private let leadingBadge = NSView()
     private let iconView = NSImageView()
     private let dotView = NSView()
@@ -1778,8 +1504,7 @@ private final class ManagementRowCellView: NSTableCellView {
     private let deleteButton = PillIconButton(icon: .trash, title: nil)
 
     private var dotColor: NSColor?
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
+    private lazy var hover = HoverTracker(self) { [weak self] in self?.cardView.isHovered = $0 }
 
     private var titleActionHandler: (() -> Void)?
     private var primaryActionHandler: (() -> Void)?
@@ -1790,9 +1515,6 @@ private final class ManagementRowCellView: NSTableCellView {
         super.init(frame: frameRect)
         wantsLayer = true
 
-        cardView.wantsLayer = true
-        cardView.layer?.cornerRadius = RedesignTheme.radiusMD
-        cardView.layer?.borderWidth = 1
         cardView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(cardView)
 
@@ -1880,8 +1602,8 @@ private final class ManagementRowCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             cardView.leadingAnchor.constraint(equalTo: leadingAnchor),
             cardView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            cardView.topAnchor.constraint(equalTo: topAnchor, constant: 1),
-            cardView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+            cardView.topAnchor.constraint(equalTo: topAnchor),
+            cardView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             leadingBadge.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
             leadingBadge.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
@@ -1908,20 +1630,17 @@ private final class ManagementRowCellView: NSTableCellView {
             actionsStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
             actionsStack.centerYAnchor.constraint(equalTo: cardView.centerYAnchor)
         ])
+        _ = hover
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
+    /// A row that is used again starts without the mouse over it.
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        cardView.isHovered = false
     }
 
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
 
     func configure(
@@ -2008,14 +1727,6 @@ private final class ManagementRowCellView: NSTableCellView {
 
     private func applyColors() {
         let appearance = effectiveAppearance
-        cardView.layer?.backgroundColor = RedesignTheme.resolveCGColor(
-            isHovered ? RedesignTheme.bgSurfaceHover : RedesignTheme.bgSurface,
-            for: appearance
-        )
-        cardView.layer?.borderColor = RedesignTheme.resolveCGColor(
-            isHovered ? RedesignTheme.borderMedium : RedesignTheme.borderSubtle,
-            for: appearance
-        )
         leadingBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
         if let color = dotColor {
             dotView.layer?.backgroundColor = RedesignTheme.resolveCGColor(color, for: appearance)

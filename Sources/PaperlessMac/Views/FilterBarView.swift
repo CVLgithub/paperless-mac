@@ -35,7 +35,8 @@ final class FilterBarView: NSView {
     private var correspondentHeightConstraint: NSLayoutConstraint?
 
     /// Built when it is opened for the first time; it then keeps its unsaved input.
-    private var advancedFilterPanel: AdvancedFilterPanelView?
+    private(set) var advancedFilterPanel: AdvancedFilterPanelView?
+    private var advancedHeightConstraint: NSLayoutConstraint?
 
     private let errorBanner = NSView()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -71,6 +72,7 @@ final class FilterBarView: NSView {
         }
         correspondentRow.setAvailableWidth(contentWidth, notify: false)
         updateCorrespondentHeight()
+        updateAdvancedHeight()
         layoutSubtreeIfNeeded()
         return ceil(fittingSize.height)
     }
@@ -261,6 +263,12 @@ final class FilterBarView: NSView {
         }
     }
 
+    private func updateAdvancedHeight() {
+        guard let panel = advancedFilterPanel, lastContentWidth > 0 else { return }
+        let height = panel.preferredHeight(forWidth: lastContentWidth)
+        if let constraint = advancedHeightConstraint, constraint.constant != height { constraint.constant = height }
+    }
+
     /// Changes only what differs from what is shown.
     func refresh() {
         let hadDocTypesHidden = docTypeScroll.isHidden
@@ -281,6 +289,7 @@ final class FilterBarView: NSView {
         resetLinkButton.setIsHidden(!state.hasActiveFilters)
 
         let hasAdv = !state.advancedFilter.isEmpty || state.moreLikeDocumentID != nil
+            || (state.advancedFilter.searchKind != .titleContent && !state.searchText.isEmpty)
         advancedFilterButton.isActiveState = state.isAdvancedFilterOpen || hasAdv
         showAdvancedPanel(state.isAdvancedFilterOpen || state.moreLikeDocumentID != nil)
 
@@ -376,12 +385,22 @@ final class FilterBarView: NSView {
             return
         }
         guard let panel = advancedFilterPanel else {
-            let panel = AdvancedFilterPanelView(state: state, onRequestSaveView: onRequestSaveView)
+            let panel = AdvancedFilterPanelView(state: state)
             panel.translatesAutoresizingMaskIntoConstraints = false
             advancedFilterPanel = panel
             let index = rootStack.arrangedSubviews.firstIndex(of: errorBanner) ?? rootStack.arrangedSubviews.count
             rootStack.insertArrangedSubview(panel, at: index)
             panel.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+            let height = panel.heightAnchor.constraint(equalToConstant: 148)
+            height.isActive = true
+            advancedHeightConstraint = height
+            updateAdvancedHeight()
+            panel.onHeightChanged = { [weak self] in
+                self?.updateAdvancedHeight()
+                self?.onHeightMayHaveChanged?()
+            }
+            // F4: as much room below the pill rows as above them.
+            rootStack.setCustomSpacing(18, after: correspondentRow)
             present(panel)
             return
         }
@@ -668,7 +687,7 @@ private final class WrappingCorrespondentRowView: NSView {
     }
 }
 
-private final class CorrespondentsExpandButton: NSButton {
+private final class CorrespondentsExpandButton: RingButton {
     private var isExpandedState = false
     private var hasHiddenActiveState = false
     private var isHovered = false
@@ -826,7 +845,7 @@ private final class FilterPillRowView: NSView {
     }
 }
 
-private final class FilterPillButton: NSView {
+private final class FilterPillButton: RingView {
     var onClick: ((_ pill: FilterPill, _ exclude: Bool) -> Void)?
 
     private static let regularFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
@@ -971,6 +990,12 @@ private final class FilterPillButton: NSView {
     private func click(_ event: NSEvent, exclude: Bool) {
         guard let pill = pill, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onClick?(pill, exclude)
+    }
+
+    /// Space or Return filters, with ⌥ it leaves out.
+    override func clickedWithKeyboard() {
+        guard let pill = pill else { return }
+        onClick?(pill, NSApp.currentEvent?.modifierFlags.contains(.option) == true)
     }
 
     // MARK: Accessibility

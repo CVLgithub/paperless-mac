@@ -258,33 +258,19 @@ final class DocumentVersionsView: NSView {
     func startAddingVersion() {
         guard let doc = document, !isUploadingVersion else { return }
 
-        let alert = NSAlert()
-        alert.messageText = "Neue Version hochladen"
-        alert.informativeText = "Gib optional eine Bezeichnung für die neue Version an und wähle anschließend die Datei aus."
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "Datei auswählen…")
-        alert.addButton(withTitle: "Abbrechen")
-
-        let labelField = NSTextField(frame: NSRect(x: 0, y: 0, width: 290, height: 24))
-        labelField.placeholderString = "Optional, z. B. „unterschrieben“"
-        alert.accessoryView = labelField
-
-        let runOpenPanel: (String?) -> Void = { [weak self] label in
-            self?.presentVersionFilePicker(for: doc, versionLabel: label)
-        }
-
-        if let win = window {
-            alert.beginSheetModal(for: win) { response in
-                guard response == .alertFirstButtonReturn else { return }
-                let trimmed = labelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                runOpenPanel(trimmed.isEmpty ? nil : trimmed)
-            }
-        } else {
-            let response = alert.runModal()
-            if response == .alertFirstButtonReturn {
-                let trimmed = labelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                runOpenPanel(trimmed.isEmpty ? nil : trimmed)
-            }
+        let name = TextValueView(placeholder: "Optional, z. B. „unterschrieben“", accessibilityLabel: "Bezeichnung", style: .pill)
+        ConfirmDialog.ask(
+            ConfirmDialog.Question(
+                title: "Neue Version hochladen",
+                message: "Gib der neuen Version eine Bezeichnung, wenn du möchtest. Danach wählst du die Datei aus.",
+                confirmTitle: "Datei auswählen …"
+            ),
+            contents: ConfirmContents(rows: [DialogView.labeled("Bezeichnung", name)], firstField: name.field),
+            in: window
+        ) { [weak self] answer in
+            guard answer == .confirm else { return }
+            let label = name.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            self?.presentVersionFilePicker(for: doc, versionLabel: label.isEmpty ? nil : label)
         }
     }
 
@@ -358,18 +344,6 @@ final class DocumentVersionsView: NSView {
     private func promptRenameVersion(_ version: DocumentVersionInfo, versionNumber: Int) {
         guard let doc = document else { return }
 
-        let alert = NSAlert()
-        alert.messageText = "Version \(versionNumber) umbenennen"
-        alert.informativeText = "Gib eine neue Bezeichnung für diese Version ein (leer lassen zum Entfernen)."
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "Speichern")
-        alert.addButton(withTitle: "Abbrechen")
-
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 290, height: 24))
-        input.stringValue = version.versionLabel ?? ""
-        input.placeholderString = "Bezeichnung"
-        alert.accessoryView = input
-
         let commit: (String) -> Void = { [weak self] raw in
             guard let self = self else { return }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -392,28 +366,23 @@ final class DocumentVersionsView: NSView {
             }
         }
 
-        if let win = window {
-            alert.beginSheetModal(for: win) { response in
-                if response == .alertFirstButtonReturn {
-                    commit(input.stringValue)
-                }
-            }
-        } else if alert.runModal() == .alertFirstButtonReturn {
-            commit(input.stringValue)
-        }
+        let name = TextValueView(placeholder: "Bezeichnung", accessibilityLabel: "Bezeichnung", style: .pill)
+        name.show(version.versionLabel ?? "")
+        ConfirmDialog.ask(
+            ConfirmDialog.Question(
+                title: "Version \(versionNumber) umbenennen",
+                message: "Ein leeres Feld entfernt die Bezeichnung.",
+                confirmTitle: "Speichern"
+            ),
+            contents: ConfirmContents(rows: [DialogView.labeled("Bezeichnung", name)], firstField: name.field),
+            in: window
+        ) { if $0 == .confirm { commit(name.text) } }
     }
 
     private func confirmDeleteVersion(_ version: DocumentVersionInfo, versionNumber: Int) {
         guard let doc = document, version.isRoot != true else { return }
 
-        let alert = NSAlert()
-        alert.messageText = "Version \(versionNumber) löschen?"
         let labelInfo = version.versionLabel.map { " („\($0)“)" } ?? ""
-        alert.informativeText = "Version \(versionNumber)\(labelInfo) wird dauerhaft entfernt. Die übrigen Versionen bleiben erhalten."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Löschen")
-        alert.addButton(withTitle: "Abbrechen")
-
         let executeDelete: () -> Void = { [weak self] in
             guard let self = self else { return }
             self.state.deleteDocumentVersion(rootDocumentId: doc.id, versionId: version.id) { [weak self] result in
@@ -431,15 +400,11 @@ final class DocumentVersionsView: NSView {
             }
         }
 
-        if let win = window {
-            alert.beginSheetModal(for: win) { response in
-                if response == .alertFirstButtonReturn {
-                    executeDelete()
-                }
-            }
-        } else if alert.runModal() == .alertFirstButtonReturn {
-            executeDelete()
-        }
+        ConfirmDialog.askToDelete(
+            "Version \(versionNumber) löschen?",
+            message: "Version \(versionNumber)\(labelInfo) wird dauerhaft entfernt. Die übrigen Versionen bleiben erhalten.",
+            in: window, onConfirm: executeDelete
+        )
     }
 
     private func reloadVersions(

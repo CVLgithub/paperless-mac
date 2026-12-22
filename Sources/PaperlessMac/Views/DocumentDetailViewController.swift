@@ -267,13 +267,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     /// Returns `true` if there is nothing to lose or the user agrees to discard the edits.
     func confirmDiscardingChanges() -> Bool {
         guard hasUnsavedChanges else { return true }
-        let alert = NSAlert()
-        alert.messageText = "Ungespeicherte Änderungen verwerfen?"
-        alert.informativeText = "Deine Änderungen an diesem Dokument wurden noch nicht gespeichert."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Weiter bearbeiten")
-        alert.addButton(withTitle: "Verwerfen")
-        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        let question = ConfirmDialog.Question(
+            title: "Ungespeicherte Änderungen verwerfen?",
+            message: "Deine Änderungen an diesem Dokument wurden noch nicht gespeichert.",
+            confirmTitle: "Weiter bearbeiten", cancelTitle: nil, sideTitle: "Verwerfen", icon: .edit
+        )
+        guard ConfirmDialog.askAndWait(question, in: view.window) == .side else { return false }
         draft = originalDraft
         return true
     }
@@ -2139,13 +2138,6 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private func moveToTrash() {
         guard let doc = currentDocument, !isSavingDocument else { return }
 
-        let alert = NSAlert()
-        alert.messageText = "In den Papierkorb verschieben?"
-        alert.informativeText = "„\(doc.displayTitle)“ wird in den Papierkorb verschoben und kann dort wiederhergestellt werden."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "In Papierkorb")
-        alert.addButton(withTitle: "Abbrechen")
-
         let executeTrash: () -> Void = { [weak self] in
             guard let self = self else { return }
             self.state.deleteDocument(id: doc.id) { [weak self] result in
@@ -2158,15 +2150,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             }
         }
 
-        if let win = view.window {
-            alert.beginSheetModal(for: win) { response in
-                if response == .alertFirstButtonReturn {
-                    executeTrash()
-                }
-            }
-        } else if alert.runModal() == .alertFirstButtonReturn {
-            executeTrash()
-        }
+        ConfirmDialog.askToDelete(
+            "In den Papierkorb verschieben?",
+            message: "„\(doc.displayTitle)“ wird in den Papierkorb verschoben und kann dort wiederhergestellt werden.",
+            confirmTitle: "In den Papierkorb", in: view.window, onConfirm: executeTrash
+        )
     }
 
     // MARK: - Appearance
@@ -2355,7 +2343,7 @@ private final class DetailSurfaceCard: NSView {
 }
 
 /// Small pill for a suggestion or a copy action.
-private final class DetailChipButton: NSButton {
+private final class DetailChipButton: RingButton {
     private static let titleFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
     private let onClick: () -> Void
     private var hover: HoverTracker?
@@ -2401,7 +2389,7 @@ private final class DetailChipButton: NSButton {
     }
 }
 
-private final class DetailActionIconButton: NSButton {
+private final class DetailActionIconButton: RingButton {
     private let onClick: () -> Void
 
     init(icon: VectorIcons.Name, size: CGFloat, tint: NSColor, tooltip: String, onClick: @escaping () -> Void) {

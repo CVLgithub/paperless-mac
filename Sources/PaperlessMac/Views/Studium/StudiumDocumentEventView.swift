@@ -433,7 +433,7 @@ final class StudiumDocumentEventView: NSView {
     }
 }
 
-private final class DocEventClosureButton: NSButton {
+private final class DocEventClosureButton: RingButton {
     private let handler: () -> Void
 
     init(title: String, handler: @escaping () -> Void) {

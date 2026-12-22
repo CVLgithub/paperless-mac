@@ -114,8 +114,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // Active Modal Sheet Controllers
     private var activeLoginController: LoginWindowController?
-    private var activeUploadController: UploadDialogController?
-    private var activeSaveViewController: SaveViewDialogController?
 
     private var isShowingUnauthorizedAlert = false
     /// Studium page + data version currently on screen; avoids refetching on unrelated state changes.
@@ -599,19 +597,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc private func sessionUnauthorized() {
         // Several parallel requests usually fail at once; ask only a single time.
         guard !isShowingUnauthorizedAlert, state.session != nil else { return }
-        let alert = NSAlert()
-        alert.messageText = "Anmeldung abgelaufen"
-        alert.informativeText = "Das gespeicherte Token wurde vom Server abgelehnt. Bitte melde dich erneut an."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Neu anmelden")
-        alert.addButton(withTitle: "Demo-Ansicht")
         guard let win = window else { return }
         isShowingUnauthorizedAlert = true
-        alert.beginSheetModal(for: win) { [weak self] response in
+        let question = ConfirmDialog.Question(
+            title: "Anmeldung abgelaufen",
+            message: "Das gespeicherte Token wurde vom Server abgelehnt. Bitte melde dich erneut an.",
+            confirmTitle: "Neu anmelden", cancelTitle: "Demo-Ansicht", icon: .lock
+        )
+        ConfirmDialog.ask(question, in: win) { [weak self] answer in
             guard let self = self else { return }
             self.isShowingUnauthorizedAlert = false
             self.state.logout()
-            if response == .alertFirstButtonReturn {
+            if answer == .confirm {
                 self.presentLoginSheet(showsCancel: false)
             } else {
                 self.state.activateDemoMode()
@@ -741,34 +738,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func presentUploadDialog(initialURLs: [URL] = []) {
-        guard let parent = window else { return }
-        let uploadWC = UploadDialogController(state: state, initialURLs: initialURLs) { [weak self] in
-            self?.activeUploadController = nil
-        }
-        activeUploadController = uploadWC
-        if let sheet = uploadWC.window {
-            parent.beginSheet(sheet) { [weak self] _ in
-                self?.activeUploadController = nil
-            }
-        }
+        guard let window = window else { return }
+        UploadDialogController(state: state, initialURLs: initialURLs).present(from: window)
     }
 
     func presentSaveViewDialog() {
-        guard let parent = window else { return }
-        let rules = state.currentFilterRules()
-        let saveWC = SaveViewDialogController(
-            state: state,
-            editingView: nil,
-            initialFilterRules: rules
-        ) { [weak self] _ in
-            self?.activeSaveViewController = nil
-        }
-        activeSaveViewController = saveWC
-        if let sheet = saveWC.window {
-            parent.beginSheet(sheet) { [weak self] _ in
-                self?.activeSaveViewController = nil
-            }
-        }
+        guard let window = window else { return }
+        SaveViewDialogController(
+            state: state, editingView: nil, initialFilterRules: state.currentFilterRules()
+        ) { _ in }.present(from: window)
     }
 
     func presentLoginSheet(showsCancel: Bool) {
@@ -824,11 +802,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func presentErrorAlert(title: String, message: String) {
         guard let win = window else { return }
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.alertStyle = .warning
-        alert.beginSheetModal(for: win, completionHandler: nil)
+        ConfirmDialog.tell(title, message: message, icon: .warning, in: win)
     }
 
     private func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint) -> NSEvent? {

@@ -123,7 +123,10 @@ final class StudiumFlippedView: NSView {
 }
 
 /// Plain surface card with dynamic border/background colors (never uses `NSVisualEffectView`).
+/// With a shadow its contents have to stay clear of the corners.
 final class StudiumCardView: NSView {
+    private let hasShadow: Bool
+    private var lastShadowSize: NSSize = .zero
     private let bgColor: NSColor
     private let borderColor: NSColor
     private let cornerRadiusValue: CGFloat
@@ -131,8 +134,10 @@ final class StudiumCardView: NSView {
     init(
         background: NSColor = RedesignTheme.bgSurface,
         border: NSColor = RedesignTheme.borderSubtle,
-        cornerRadius: CGFloat = RedesignTheme.radiusMD
+        cornerRadius: CGFloat = RedesignTheme.radiusMD,
+        hasShadow: Bool = false
     ) {
+        self.hasShadow = hasShadow
         self.bgColor = background
         self.borderColor = border
         self.cornerRadiusValue = cornerRadius
@@ -140,12 +145,21 @@ final class StudiumCardView: NSView {
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
         layer?.borderWidth = 1
-        layer?.masksToBounds = true
+        layer?.masksToBounds = !hasShadow
+        if hasShadow { shadow = NSShadow() }
         applyAppearance()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) not supported")
+    }
+
+    override func layout() {
+        super.layout()
+        guard hasShadow, bounds.size != lastShadowSize else { return }
+        lastShadowSize = bounds.size
+        let radius = min(cornerRadiusValue, bounds.width / 2, bounds.height / 2)
+        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -157,6 +171,7 @@ final class StudiumCardView: NSView {
         let appearance = effectiveAppearance
         layer?.backgroundColor = RedesignTheme.resolveCGColor(bgColor, for: appearance)
         layer?.borderColor = RedesignTheme.resolveCGColor(borderColor, for: appearance)
+        if hasShadow { RedesignTheme.Shadow.card.apply(to: layer, appearance: appearance) }
     }
 }
 
@@ -296,7 +311,7 @@ final class StudiumChipView: NSView {
 }
 
 /// Compact pill button for Studium toolbars, filters, and inline actions.
-final class StudiumActionPillButton: NSButton {
+final class StudiumActionPillButton: RingButton {
     enum Style {
         case neutral
         case primary

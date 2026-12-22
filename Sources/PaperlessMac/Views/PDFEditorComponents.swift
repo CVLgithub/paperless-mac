@@ -122,7 +122,7 @@ final class PDFEditorPageCollectionView: NSCollectionView {
 
 // MARK: - Color Swatch Button (Catalina-safe)
 
-final class PDFEditorColorSwatchButton: NSButton {
+final class PDFEditorColorSwatchButton: RingButton {
     let annotationColor: PDFAnnotationColor
     private let ringView = NSView()
     private let dotView = NSView()
@@ -160,8 +160,7 @@ final class PDFEditorColorSwatchButton: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     override var intrinsicContentSize: NSSize { NSSize(width: 22, height: 22) }
-    override var focusRingMaskBounds: NSRect { bounds }
-    override func drawFocusRingMask() { NSBezierPath(ovalIn: bounds).fill() }
+    override var focusRingRadius: CGFloat { bounds.width / 2 }
 
     override func layout() {
         super.layout()
@@ -194,8 +193,8 @@ struct PDFEditorNewDocumentOptions: Equatable {
 
 final class PDFEditorSaveSheetController: NSWindowController {
     private let titleField = NSTextField()
-    private let copyMetadataCheckbox = NSButton(checkboxWithTitle: "Metadaten übernehmen (Korrespondent, Typ, Tags, Speicherpfad)", target: nil, action: nil)
-    private let deleteOriginalCheckbox = NSButton(checkboxWithTitle: "Original löschen", target: nil, action: nil)
+    private let copyMetadataCheckbox = RoundCheckbox(title: "Metadaten übernehmen (Korrespondent, Typ, Tags, Speicherpfad)")
+    private let deleteOriginalCheckbox = RoundCheckbox(title: "Original löschen")
     private let warningLabel = NSTextField(wrappingLabelWithString: "Das Original kommt erst in den Papierkorb, wenn der Server alle neuen Dokumente verarbeitet hat.")
     private let cancelButton = PillTextButton(title: "Abbrechen", style: .neutral, height: 32)
     private let confirmButton: PillTextButton
@@ -259,12 +258,10 @@ final class PDFEditorSaveSheetController: NSWindowController {
         root.addSubview(titleField)
 
         copyMetadataCheckbox.state = .on
-        copyMetadataCheckbox.font = NSFont.systemFont(ofSize: 12.5)
         copyMetadataCheckbox.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(copyMetadataCheckbox)
 
         deleteOriginalCheckbox.state = .off
-        deleteOriginalCheckbox.font = NSFont.systemFont(ofSize: 12.5)
         deleteOriginalCheckbox.target = self
         deleteOriginalCheckbox.action = #selector(deleteOriginalToggled)
         deleteOriginalCheckbox.translatesAutoresizingMaskIntoConstraints = false

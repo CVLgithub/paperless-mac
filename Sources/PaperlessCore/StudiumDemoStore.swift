@@ -326,7 +326,8 @@ public final class StudiumDemoStore {
                 created: dayKey(offsetDays: -6),
                 correspondentId: moduleLA2.id,
                 correspondentName: moduleLA2.name,
-                documentType: 1,
+                // No series of the module takes this type, so there is no event to offer.
+                documentType: 3,
                 isNote: true,
                 part: "",
                 eventId: nil,

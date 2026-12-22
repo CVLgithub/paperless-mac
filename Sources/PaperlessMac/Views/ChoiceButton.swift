@@ -24,7 +24,7 @@ final class ChoiceButton: NSButton, ValueControl {
     private let arrows = NSImageView()
     private var hover: HoverTracker?
     private var entries: [ChoiceEntry] = []
-    private var selectedID: Int?
+    private(set) var selectedID: Int?
     private lazy var popover = ChoicePopover()
 
     static let pillHeight: CGFloat = 32
@@ -149,7 +149,7 @@ final class ChoiceButton: NSButton, ValueControl {
     override func becomeFirstResponder() -> Bool {
         let isFirst = super.becomeFirstResponder()
         // A click opens the list right away; the ring is for people who came with the keyboard.
-        if isFirst, NSApp.currentEvent?.type == .keyDown { backdrop.isFocused = true }
+        if isFirst, FocusRing.isKeyboardInUse { backdrop.isFocused = true }
         return isFirst
     }
 
@@ -456,8 +456,9 @@ final class ChoicePickerController: NSViewController, NSTableViewDataSource, NST
 }
 
 /// Highlights the row below the mouse, like a menu.
-private final class HoverTableView: NSTableView {
+final class HoverTableView: NSTableView {
     var onHover: ((Int?) -> Void)?
+    var onRightClick: ((Int) -> Void)?
     private var tracking: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -474,9 +475,14 @@ private final class HoverTableView: NSTableView {
         let index = row(at: convert(event.locationInWindow, from: nil))
         onHover?(index >= 0 ? index : nil)
     }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let onRightClick = onRightClick else { return super.rightMouseDown(with: event) }
+        onRightClick(row(at: convert(event.locationInWindow, from: nil)))
+    }
 }
 
-private final class ChoiceRowView: NSTableRowView {
+final class ChoiceRowView: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
     override func drawSelection(in dirtyRect: NSRect) {

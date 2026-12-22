@@ -355,26 +355,24 @@ final class PreviewWindowController: NSWindowController,
         }
 
         let hasSplits = editorHistory?.current.arrangement.hasSplits == true
-        let alert = NSAlert()
-        alert.messageText = "Änderungen an „\(paperlessDocument.displayTitle)“ sichern?"
-        alert.informativeText = hasSplits
-            ? "Das Dokument hat Trennstellen. Beim Teilen entsteht aus jedem Abschnitt ein eigenes Dokument."
-            : "Gesichert wird als neue Version, das Original bleibt erhalten."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: hasSplits ? "Teilen…" : "Sichern")
-        alert.addButton(withTitle: "Abbrechen")
-        alert.addButton(withTitle: "Verwerfen")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
+        let question = ConfirmDialog.Question(
+            title: "Änderungen an „\(paperlessDocument.displayTitle)“ sichern?",
+            message: hasSplits
+                ? "Das Dokument hat Trennstellen. Beim Teilen entsteht aus jedem Abschnitt ein eigenes Dokument."
+                : "Gesichert wird als neue Version, das Original bleibt erhalten.",
+            confirmTitle: hasSplits ? "Teilen …" : "Sichern", sideTitle: "Verwerfen", icon: .save
+        )
+        switch ConfirmDialog.askAndWait(question, in: window) {
+        case .confirm:
             if hasSplits {
                 completion(false)
                 showSaveSheet()
             } else {
                 saveAsNewVersion(completion: completion)
             }
-        case .alertThirdButtonReturn:
+        case .side:
             completion(true)
-        default:
+        case .cancel:
             completion(false)
         }
     }
@@ -1735,11 +1733,7 @@ final class PreviewWindowController: NSWindowController,
             }
         }
         if let error = error, let window = window {
-            let alert = NSAlert()
-            alert.messageText = "Sichern fehlgeschlagen"
-            alert.informativeText = error
-            alert.alertStyle = .warning
-            alert.beginSheetModal(for: window, completionHandler: nil)
+            ConfirmDialog.tell("Sichern fehlgeschlagen", message: error, icon: .warning, in: window)
         }
         let waiting = afterSaving
         afterSaving = []

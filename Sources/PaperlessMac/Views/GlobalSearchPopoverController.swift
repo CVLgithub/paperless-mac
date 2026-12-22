@@ -700,7 +700,7 @@ private final class GlobalSearchTableView: NSTableView {
     }
 }
 
-private final class SuggestionChipButton: NSButton {
+private final class SuggestionChipButton: RingButton {
     private let term: String
     private let onSelect: (String) -> Void
     private var isHovered = false

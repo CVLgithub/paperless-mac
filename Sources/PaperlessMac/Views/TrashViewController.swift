@@ -2,7 +2,7 @@ import AppKit
 import PaperlessCore
 
 /// Trash management view with multi-select restore, per-row restore/permanent delete,
-/// and mandatory `NSAlert` confirmations before destructive deletion.
+/// and a question before anything is deleted for good.
 final class TrashViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private static let rowCellID = NSUserInterfaceItemIdentifier("TrashRowCell")
 
@@ -12,13 +12,13 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let refreshButton = PillIconButton(icon: .refresh, title: "Aktualisieren")
     private let restoreSelectedButton = PillIconButton(icon: .restore, title: "Ausgewählte wiederherstellen")
-    private let emptyTrashButton = TrashDangerButton(icon: .trash, title: "Papierkorb leeren")
+    private let emptyTrashButton = PillIconButton(icon: .trash, title: "Papierkorb leeren", style: .dangerSoft)
 
     private let selectionBar = NSView()
     private let selectAllCheckbox = CircularCheckboxButton(surfaceStyle: .surface)
     private let selectAllLabelButton = NSButton()
     private let selectionHintLabel = NSTextField(labelWithString: "Versionen werden zusammen mit ihrem Hauptdokument wiederhergestellt.")
-    private let deleteSelectedButton = TrashDangerButton(icon: .trash, title: "Ausgewählte löschen")
+    private let deleteSelectedButton = PillIconButton(icon: .trash, title: "Ausgewählte löschen", style: .dangerSoft, height: 26)
 
     private let scrollView = OverlayScrollView()
     private let tableView = FullWidthTableView()
@@ -407,25 +407,9 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         confirmTitle: String,
         onConfirm: @escaping () -> Void
     ) {
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = title
-        alert.informativeText = informativeText
-        alert.addButton(withTitle: confirmTitle)
-        alert.addButton(withTitle: "Abbrechen")
-
-        if let window = view.window {
-            alert.beginSheetModal(for: window) { response in
-                if response == .alertFirstButtonReturn {
-                    onConfirm()
-                }
-            }
-        } else {
-            let response = alert.runModal()
-            if response == .alertFirstButtonReturn {
-                onConfirm()
-            }
-        }
+        ConfirmDialog.askToDelete(
+            title, message: informativeText, confirmTitle: confirmTitle, in: view.window, onConfirm: onConfirm
+        )
     }
 
     private func performRestore(ids: [Int]) {
@@ -524,77 +508,6 @@ private final class TrashRootView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChanged?()
-    }
-}
-
-private final class TrashDangerButton: NSButton {
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
-
-    init(icon: VectorIcons.Name, title: String) {
-        super.init(frame: .zero)
-        isBordered = false
-        wantsLayer = true
-        layer?.cornerRadius = 15
-        layer?.borderWidth = 1
-        image = VectorIcons.icon(icon, size: 13.5, template: true)
-        imagePosition = .imageLeading
-        imageHugsTitle = true
-        self.title = " \(title) "
-        font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        applyColors()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var isEnabled: Bool {
-        didSet { applyColors() }
-    }
-
-    override var intrinsicContentSize: NSSize {
-        let base = super.intrinsicContentSize
-        return NSSize(width: base.width + 16, height: 30)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        applyColors()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        applyColors()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    private func applyColors() {
-        let appearance = effectiveAppearance
-        alphaValue = isEnabled ? 1.0 : 0.45
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(
-            (isHovered && isEnabled) ? RedesignTheme.dangerBorder : RedesignTheme.dangerSoft,
-            for: appearance
-        )
-        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
-        contentTintColor = RedesignTheme.danger
-        attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: font ?? NSFont.systemFont(ofSize: 12.5, weight: .semibold),
-                .foregroundColor: RedesignTheme.danger
-            ]
-        )
     }
 }
 

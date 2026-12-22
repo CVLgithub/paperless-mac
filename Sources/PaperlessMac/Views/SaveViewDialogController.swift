@@ -1,33 +1,23 @@
 import AppKit
 import PaperlessCore
 
-/// Modal sheet dialog (~460x380pt) for creating or editing a `SavedView`.
-final class SaveViewDialogController: NSWindowController {
+/// Sheet for creating or editing a `SavedView`.
+final class SaveViewDialogController: DialogController {
     private let state: AppState
     private let editingView: SavedView?
     private let effectiveFilterRules: [FilterRule]
     private let onSaved: ((SavedView) -> Void)?
 
-    private let contentRoot = SaveViewAppearanceView()
-    private let nameField = NSTextField()
-    private let showInSidebarCheckbox = NSButton(checkboxWithTitle: "In Seitenleiste als Favorit anzeigen", target: nil, action: nil)
-    private let showOnDashboardCheckbox = NSButton(checkboxWithTitle: "Auf der Startseite anzeigen", target: nil, action: nil)
-    private let sortPopup = NSPopUpButton()
-    private let sortReverseCheckbox = NSButton(checkboxWithTitle: "Absteigend sortieren", target: nil, action: nil)
-
-    private let summaryBox = NSView()
-    private let summaryIcon = NSImageView()
-    private let summaryTitleLabel = NSTextField(labelWithString: "")
-    private let summaryDetailLabel = NSTextField(wrappingLabelWithString: "")
-
-    private let errorBanner = NSView()
-    private let errorLabel = NSTextField(wrappingLabelWithString: "")
-
-    private let cancelButton = PillTextButton(title: "Abbrechen", primary: false)
-    private let saveButton = PillTextButton(title: "Speichern", primary: true)
+    private let nameField = TextValueView(placeholder: "z. B. Steuerbelege 2026", accessibilityLabel: "Name der Ansicht", style: .pill)
+    private let showInSidebarCheckbox = RoundCheckbox(title: "In der Seitenleiste als Favorit anzeigen")
+    private let showOnDashboardCheckbox = RoundCheckbox(title: "Auf der Startseite anzeigen")
+    private let sortButton = ChoiceButton(style: .pill, placeholder: "Datum", allowsEmpty: false, accessibilityLabel: "Sortieren nach")
+    private let directionControl = PillSegmentedControl<Bool>(accessibilityLabel: "Reihenfolge")
+    private let summary: FilterSummaryView
 
     private var sortFieldValues: [String] = []
-    private var isSaving: Bool = false
+    private var isDescending = true
+    private var isSaving = false
     /// A new view is shown nowhere yet. For an existing one the server has to say it first.
     private let arePlacesKnown: Bool
 
@@ -40,274 +30,86 @@ final class SaveViewDialogController: NSWindowController {
         self.state = state
         self.editingView = editingView
         arePlacesKnown = editingView == nil || state.knowsSavedViewPlaces
-        if let explicitRules = initialFilterRules {
-            self.effectiveFilterRules = explicitRules
-        } else if let existing = editingView {
-            self.effectiveFilterRules = existing.filterRules
-        } else {
-            self.effectiveFilterRules = state.currentFilterRules()
-        }
+        effectiveFilterRules = initialFilterRules ?? editingView?.filterRules ?? state.currentFilterRules()
         self.onSaved = onSaved
-
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 380),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
+        let count = effectiveFilterRules.count
+        summary = FilterSummaryView(
+            title: count == 1 ? "1 aktive Filterregel" : "\(count) aktive Filterregeln",
+            detail: count == 0
+                ? "Zeigt alle Dokumente ohne zusätzliche Einschränkung."
+                : SaveViewDialogController.describe(effectiveFilterRules, state: state),
+            width: SaveViewDialogController.width - 2 * DialogMetrics.wide
         )
-        panel.title = editingView == nil ? "Ansicht speichern" : "Ansicht bearbeiten"
-        panel.isFloatingPanel = false
-        panel.hidesOnDeactivate = false
-        super.init(window: panel)
-        setupUI()
-        populateInitialValues()
-        applyColors()
+        super.init(
+            title: editingView == nil ? "Aktuelle Ansicht speichern" : "Gespeicherte Ansicht bearbeiten",
+            message: editingView == nil
+                ? "Speichert die aktuellen Filter und die Sortierung für schnellen Zugriff."
+                : "Passe Name, Sichtbarkeit und Sortierung dieser Ansicht an.",
+            confirmTitle: "Speichern", width: SaveViewDialogController.width
+        )
+        setupContents()
+        showInitialValues()
+        window?.initialFirstResponder = nameField.field
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private static let width: CGFloat = 460
+
     // MARK: - Setup
 
-    private func setupUI() {
-        guard let window = window else { return }
-        contentRoot.wantsLayer = true
-        contentRoot.onAppearanceChanged = { [weak self] in
-            self?.applyColors()
-        }
-        window.contentView = contentRoot
-
-        let root = NSStackView()
-        root.orientation = .vertical
-        root.alignment = .leading
-        root.spacing = 12
-        root.detachesHiddenViews = true
-        root.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 20, right: 24)
-        root.translatesAutoresizingMaskIntoConstraints = false
-        contentRoot.addSubview(root)
-
-        NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: contentRoot.topAnchor),
-            root.leadingAnchor.constraint(equalTo: contentRoot.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: contentRoot.trailingAnchor),
-            root.bottomAnchor.constraint(equalTo: contentRoot.bottomAnchor)
-        ])
-
-        // Heading
-        let heading = NSTextField(labelWithString: editingView == nil ? "Aktuelle Ansicht speichern" : "Gespeicherte Ansicht bearbeiten")
-        heading.font = NSFont.systemFont(ofSize: 17, weight: .bold)
-        heading.textColor = RedesignTheme.textPrimary
-        root.addArrangedSubview(heading)
-
-        let subtitle = NSTextField(wrappingLabelWithString: editingView == nil
-            ? "Speichert die aktuellen Filter und Sortiereinstellungen für schnellen Zugriff."
-            : "Passe Name, Sichtbarkeit und Sortierung dieser gespeicherten Ansicht an.")
-        subtitle.font = RedesignTheme.fontMeta
-        subtitle.textColor = RedesignTheme.textSecondary
-        root.addArrangedSubview(subtitle)
-
-        // Name field
-        let nameStack = NSStackView()
-        nameStack.orientation = .vertical
-        nameStack.alignment = .leading
-        nameStack.spacing = 4
-
-        let nameLabel = NSTextField(labelWithString: "Name")
-        nameLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        nameLabel.textColor = RedesignTheme.textSecondary
-        nameStack.addArrangedSubview(nameLabel)
-
-        nameField.placeholderString = "z. B. Steuerbelege 2026"
-        nameField.font = NSFont.systemFont(ofSize: 13)
-        nameField.target = self
-        nameField.action = #selector(saveClicked)
-        nameField.translatesAutoresizingMaskIntoConstraints = false
-        nameField.widthAnchor.constraint(equalToConstant: 412).isActive = true
-        nameStack.addArrangedSubview(nameField)
-        root.addArrangedSubview(nameStack)
-
-        // Checkboxes
-        showInSidebarCheckbox.font = NSFont.systemFont(ofSize: 12.5)
-        root.addArrangedSubview(showInSidebarCheckbox)
-
-        showOnDashboardCheckbox.font = NSFont.systemFont(ofSize: 12.5)
-        root.addArrangedSubview(showOnDashboardCheckbox)
-
-        // Sort row
-        let sortContainer = NSStackView()
-        sortContainer.orientation = .vertical
-        sortContainer.alignment = .leading
-        sortContainer.spacing = 6
-
-        let sortLabel = NSTextField(labelWithString: "Sortierung")
-        sortLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        sortLabel.textColor = RedesignTheme.textSecondary
-        sortContainer.addArrangedSubview(sortLabel)
-
-        let sortRow = NSStackView()
-        sortRow.orientation = .horizontal
-        sortRow.alignment = .centerY
-        sortRow.spacing = 12
-
-        sortPopup.font = NSFont.systemFont(ofSize: 12.5)
-        sortPopup.translatesAutoresizingMaskIntoConstraints = false
-        sortPopup.widthAnchor.constraint(equalToConstant: 190).isActive = true
-        sortRow.addArrangedSubview(sortPopup)
-
-        sortReverseCheckbox.font = NSFont.systemFont(ofSize: 12.5)
-        sortRow.addArrangedSubview(sortReverseCheckbox)
-
-        sortContainer.addArrangedSubview(sortRow)
-        root.addArrangedSubview(sortContainer)
-
-        // Filter rules summary card
-        summaryBox.wantsLayer = true
-        summaryBox.layer?.cornerRadius = RedesignTheme.radiusSM
-        summaryBox.layer?.borderWidth = 1
-        summaryBox.translatesAutoresizingMaskIntoConstraints = false
-
-        summaryIcon.image = VectorIcons.icon(.filter, size: 14, template: true)
-        summaryIcon.contentTintColor = RedesignTheme.accentText
-        summaryIcon.translatesAutoresizingMaskIntoConstraints = false
-        summaryBox.addSubview(summaryIcon)
-
-        summaryTitleLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        summaryTitleLabel.textColor = RedesignTheme.textPrimary
-        summaryTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        summaryBox.addSubview(summaryTitleLabel)
-
-        summaryDetailLabel.font = NSFont.systemFont(ofSize: 11.5)
-        summaryDetailLabel.textColor = RedesignTheme.textSecondary
-        summaryDetailLabel.maximumNumberOfLines = 2
-        summaryDetailLabel.lineBreakMode = .byWordWrapping
-        summaryDetailLabel.cell?.truncatesLastVisibleLine = true
-        summaryDetailLabel.translatesAutoresizingMaskIntoConstraints = false
-        summaryBox.addSubview(summaryDetailLabel)
-
-        NSLayoutConstraint.activate([
-            summaryIcon.leadingAnchor.constraint(equalTo: summaryBox.leadingAnchor, constant: 12),
-            summaryIcon.topAnchor.constraint(equalTo: summaryBox.topAnchor, constant: 11),
-            summaryIcon.widthAnchor.constraint(equalToConstant: 14),
-            summaryIcon.heightAnchor.constraint(equalToConstant: 14),
-
-            summaryTitleLabel.leadingAnchor.constraint(equalTo: summaryIcon.trailingAnchor, constant: 8),
-            summaryTitleLabel.trailingAnchor.constraint(equalTo: summaryBox.trailingAnchor, constant: -12),
-            summaryTitleLabel.topAnchor.constraint(equalTo: summaryBox.topAnchor, constant: 9),
-
-            summaryDetailLabel.leadingAnchor.constraint(equalTo: summaryTitleLabel.leadingAnchor),
-            summaryDetailLabel.trailingAnchor.constraint(equalTo: summaryBox.trailingAnchor, constant: -12),
-            summaryDetailLabel.topAnchor.constraint(equalTo: summaryTitleLabel.bottomAnchor, constant: 3),
-            summaryDetailLabel.bottomAnchor.constraint(equalTo: summaryBox.bottomAnchor, constant: -9)
-        ])
-
-        root.addArrangedSubview(summaryBox)
-        summaryBox.widthAnchor.constraint(equalToConstant: 412).isActive = true
-
-        // Error banner
-        errorBanner.wantsLayer = true
-        errorBanner.layer?.cornerRadius = RedesignTheme.radiusSM
-        errorBanner.layer?.borderWidth = 1
-        errorBanner.isHidden = true
-        errorBanner.translatesAutoresizingMaskIntoConstraints = false
-
-        errorLabel.font = NSFont.systemFont(ofSize: 12)
-        errorLabel.textColor = RedesignTheme.danger
-        errorLabel.translatesAutoresizingMaskIntoConstraints = false
-        errorBanner.addSubview(errorLabel)
-        NSLayoutConstraint.activate([
-            errorLabel.topAnchor.constraint(equalTo: errorBanner.topAnchor, constant: 8),
-            errorLabel.bottomAnchor.constraint(equalTo: errorBanner.bottomAnchor, constant: -8),
-            errorLabel.leadingAnchor.constraint(equalTo: errorBanner.leadingAnchor, constant: 10),
-            errorLabel.trailingAnchor.constraint(equalTo: errorBanner.trailingAnchor, constant: -10)
-        ])
-        root.addArrangedSubview(errorBanner)
-        errorBanner.widthAnchor.constraint(equalToConstant: 412).isActive = true
-
-        // Spacer
-        let verticalSpacer = NSView()
-        verticalSpacer.setContentHuggingPriority(.defaultLow, for: .vertical)
-        root.addArrangedSubview(verticalSpacer)
-
-        // Footer button row
-        let buttonRow = NSStackView()
-        buttonRow.orientation = .horizontal
-        buttonRow.alignment = .centerY
-        buttonRow.spacing = 8
-
-        let horizontalSpacer = NSView()
-        horizontalSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        buttonRow.addArrangedSubview(horizontalSpacer)
-
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelClicked)
-        cancelButton.keyEquivalent = "\u{1b}"
-        buttonRow.addArrangedSubview(cancelButton)
-
-        saveButton.target = self
-        saveButton.action = #selector(saveClicked)
-        saveButton.keyEquivalent = "\r"
-        buttonRow.addArrangedSubview(saveButton)
-
-        root.addArrangedSubview(buttonRow)
-        buttonRow.widthAnchor.constraint(equalToConstant: 412).isActive = true
+    private func setupContents() {
+        dialog.add(DialogView.labeled("Name", nameField), gap: DialogMetrics.wide)
+        dialog.add(showInSidebarCheckbox, gap: 8)
+        dialog.add(showOnDashboardCheckbox, gap: DialogMetrics.wide)
+        directionControl.setContentHuggingPriority(.required, for: .horizontal)
+        directionControl.onSelect = { [weak self] in self?.showDirection(descending: $0) }
+        let direction = NSStackView(views: [directionControl])
+        dialog.add(DialogView.columns([
+            DialogView.labeled("Sortieren nach", sortButton), DialogView.labeled("Reihenfolge", direction)
+        ]), gap: DialogMetrics.wide)
+        dialog.add(summary)
     }
 
-    private func populateInitialValues() {
-        sortPopup.removeAllItems()
-        sortFieldValues = []
-        for field in SortField.allCases {
-            sortPopup.addItem(withTitle: field.title)
-            sortFieldValues.append(field.rawValue)
+    private func showDirection(descending: Bool) {
+        isDescending = descending
+        directionControl.update(segments: [
+            .init(value: true, title: "Absteigend"), .init(value: false, title: "Aufsteigend")
+        ], selected: descending)
+    }
+
+    private func showInitialValues() {
+        sortFieldValues = SortField.allCases.map { $0.rawValue }
+        var titles = SortField.allCases.map { $0.title }
+        let sortValue = editingView.map { $0.sortField ?? SortField.created.rawValue } ?? state.sortField.rawValue
+        if !sortFieldValues.contains(sortValue) {
+            // The server knows more fields than the app; such a view keeps its own.
+            sortFieldValues.append(sortValue)
+            titles.append(sortValue)
         }
+        sortButton.show(
+            titles.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element) },
+            selectedID: sortFieldValues.firstIndex(of: sortValue)
+        )
 
         if let existing = editingView {
-            nameField.stringValue = existing.name
-            showInSidebarCheckbox.state = state.isShownInSidebar(existing) ? .on : .off
-            showOnDashboardCheckbox.state = state.isShownOnDashboard(existing) ? .on : .off
+            nameField.show(existing.name)
+            showInSidebarCheckbox.isOn = state.isShownInSidebar(existing)
+            showOnDashboardCheckbox.isOn = state.isShownOnDashboard(existing)
             if !arePlacesKnown {
                 for checkbox in [showInSidebarCheckbox, showOnDashboardCheckbox] {
                     checkbox.isEnabled = false
                     checkbox.toolTip = "Der Server hat noch nicht gemeldet, wo die Ansicht angezeigt wird."
                 }
             }
-            sortReverseCheckbox.state = existing.sortReverse ? .on : .off
-
-            let rawSort = existing.sortField ?? SortField.created.rawValue
-            if let idx = sortFieldValues.firstIndex(of: rawSort) {
-                sortPopup.selectItem(at: idx)
-            } else {
-                sortPopup.addItem(withTitle: rawSort)
-                sortFieldValues.append(rawSort)
-                sortPopup.selectItem(at: sortFieldValues.count - 1)
-            }
+            showDirection(descending: existing.sortReverse)
         } else {
-            nameField.stringValue = ""
-            showInSidebarCheckbox.state = .on
-            showOnDashboardCheckbox.state = .off
-            sortReverseCheckbox.state = state.sortReverse ? .on : .off
-
-            if let idx = sortFieldValues.firstIndex(of: state.sortField.rawValue) {
-                sortPopup.selectItem(at: idx)
-            } else {
-                sortPopup.selectItem(at: 0)
-            }
+            showInSidebarCheckbox.isOn = true
+            showDirection(descending: state.sortReverse)
         }
-
-        let count = effectiveFilterRules.count
-        if count == 0 {
-            summaryTitleLabel.stringValue = "0 aktive Filterregeln"
-            summaryDetailLabel.stringValue = "Zeigt alle Dokumente ohne zusätzliche Einschränkung."
-        } else if count == 1 {
-            summaryTitleLabel.stringValue = "1 aktive Filterregel"
-            summaryDetailLabel.stringValue = describeFilterRules(effectiveFilterRules)
-        } else {
-            summaryTitleLabel.stringValue = "\(count) aktive Filterregeln"
-            summaryDetailLabel.stringValue = describeFilterRules(effectiveFilterRules)
-        }
-
-        window?.initialFirstResponder = nameField
     }
 
-    private func describeFilterRules(_ rules: [FilterRule]) -> String {
+    private static func describe(_ rules: [FilterRule], state: AppState) -> String {
         let descriptions: [String] = rules.compactMap { rule in
             switch rule.ruleType {
             case FilterRuleID.isInInbox:
@@ -387,44 +189,30 @@ final class SaveViewDialogController: NSWindowController {
         return remaining > 0 ? "\(preview) (+\(remaining) weitere)" : preview
     }
 
-    // MARK: - Appearance
+    // MARK: - Saving
 
-    private func applyColors() {
-        let appearance = contentRoot.effectiveAppearance
-        summaryBox.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: appearance)
-        summaryBox.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        errorBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: appearance)
-        errorBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
+    override func cancel() {
+        if !isSaving { closeDialog() }
     }
 
-    // MARK: - Actions
-
-    @objc private func cancelClicked() {
-        guard !isSaving else { return }
-        closeDialog()
-    }
-
-    @objc private func saveClicked() {
+    override func confirm() {
         guard !isSaving else { return }
 
-        let trimmedName = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = nameField.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
             showError("Bitte gib einen Namen für die gespeicherte Ansicht ein.")
-            window?.makeFirstResponder(nameField)
+            nameField.focus()
             return
         }
 
-        hideError()
+        showError(nil)
         setBusy(true)
 
-        let selectedIdx = sortPopup.indexOfSelectedItem
-        let selectedSortField: String = (selectedIdx >= 0 && selectedIdx < sortFieldValues.count)
-            ? sortFieldValues[selectedIdx]
-            : SortField.created.rawValue
+        let selectedSortField = sortButton.selectedID.map { sortFieldValues[$0] } ?? SortField.created.rawValue
 
         // Only what was changed here, so nothing changed elsewhere in the meantime is taken back.
-        var inSidebar: Bool? = showInSidebarCheckbox.state == .on
-        var onDashboard: Bool? = showOnDashboardCheckbox.state == .on
+        var inSidebar: Bool? = showInSidebarCheckbox.isOn
+        var onDashboard: Bool? = showOnDashboardCheckbox.isOn
         if let existing = editingView {
             if !arePlacesKnown || inSidebar == state.isShownInSidebar(existing) { inSidebar = nil }
             if !arePlacesKnown || onDashboard == state.isShownOnDashboard(existing) { onDashboard = nil }
@@ -434,7 +222,7 @@ final class SaveViewDialogController: NSWindowController {
             showOnDashboard: onDashboard,
             showInSidebar: inSidebar,
             sortField: .value(selectedSortField),
-            sortReverse: sortReverseCheckbox.state == .on,
+            sortReverse: isDescending,
             filterRules: effectiveFilterRules
         )
 
@@ -475,36 +263,62 @@ final class SaveViewDialogController: NSWindowController {
         nameField.isEnabled = !busy
         showInSidebarCheckbox.isEnabled = !busy && arePlacesKnown
         showOnDashboardCheckbox.isEnabled = !busy && arePlacesKnown
-        sortPopup.isEnabled = !busy
-        sortReverseCheckbox.isEnabled = !busy
-        cancelButton.isEnabled = !busy
-        saveButton.isEnabled = !busy
-    }
-
-    private func showError(_ message: String) {
-        errorBanner.isHidden = false
-        errorLabel.stringValue = message
-    }
-
-    private func hideError() {
-        errorBanner.isHidden = true
-        errorLabel.stringValue = ""
-    }
-
-    private func closeDialog() {
-        if let win = window, let parent = win.sheetParent {
-            parent.endSheet(win)
-        } else {
-            window?.close()
-        }
+        sortButton.isEnabled = !busy
+        directionControl.isEnabled = !busy
+        dialog.cancelButton.isEnabled = !busy
+        dialog.confirmButton.isEnabled = !busy
     }
 }
 
-private final class SaveViewAppearanceView: NSView {
-    var onAppearanceChanged: (() -> Void)?
+/// What the view will filter for, in words.
+private final class FilterSummaryView: NSView {
+    init(title: String, detail: String, width: CGFloat) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = RedesignTheme.radiusMD
+        layer?.borderWidth = 1
+
+        let icon = NSImageView()
+        icon.image = VectorIcons.icon(.filter, size: 14, template: true)
+        icon.contentTintColor = RedesignTheme.accentText
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        titleLabel.textColor = RedesignTheme.textPrimary
+        let detailLabel = NSTextField(wrappingLabelWithString: detail)
+        detailLabel.font = NSFont.systemFont(ofSize: 11.5)
+        detailLabel.textColor = RedesignTheme.textSecondary
+        detailLabel.isSelectable = false
+        detailLabel.maximumNumberOfLines = 2
+        detailLabel.cell?.truncatesLastVisibleLine = true
+        detailLabel.preferredMaxLayoutWidth = width - 46
+        for view in [icon, titleLabel, detailLabel] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            icon.topAnchor.constraint(equalTo: topAnchor, constant: 11),
+            icon.widthAnchor.constraint(equalToConstant: 14),
+            icon.heightAnchor.constraint(equalToConstant: 14),
+            titleLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            detailLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            detailLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
+            detailLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10)
+        ])
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        onAppearanceChanged?()
+        applyColors()
+    }
+
+    private func applyColors() {
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: effectiveAppearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: effectiveAppearance)
     }
 }

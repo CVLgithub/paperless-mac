@@ -376,53 +376,21 @@ final class BulkActionBarView: NSView {
         let docs = selectedDocumentsOrdered()
         guard docs.count >= 2 else { return }
 
-        let alert = NSAlert()
-        alert.messageText = "\(docs.count) Dokumente zusammenführen"
-        alert.informativeText = "Die ausgewählten Dokumente werden zu einem neuen PDF zusammengefügt."
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "Zusammenführen")
-        alert.addButton(withTitle: "Abbrechen")
-
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 78))
-
-        let metaLabel = NSTextField(labelWithString: "Metadaten übernehmen von:")
-        metaLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        metaLabel.frame = NSRect(x: 0, y: 58, width: 320, height: 18)
-        accessory.addSubview(metaLabel)
-
-        let metaPopup = NSPopUpButton(frame: NSRect(x: 0, y: 28, width: 320, height: 26), pullsDown: false)
-        let popupMenu = NSMenu()
-        let autoItem = NSMenuItem(title: "Keine spezifischen Metadaten (Standard)", action: nil, keyEquivalent: "")
-        autoItem.representedObject = nil
-        popupMenu.addItem(autoItem)
-        popupMenu.addItem(NSMenuItem.separator())
-        for doc in docs {
-            let item = NSMenuItem(title: "\(doc.title) (#\(doc.id))", action: nil, keyEquivalent: "")
-            item.representedObject = doc.id
-            popupMenu.addItem(item)
-        }
-        metaPopup.menu = popupMenu
-        metaPopup.selectItem(at: 0)
-        accessory.addSubview(metaPopup)
-
-        let deleteOriginalsCheckbox = NSButton(
-            checkboxWithTitle: "Originale nach Zusammenführen löschen",
-            target: nil,
-            action: nil
-        )
-        deleteOriginalsCheckbox.state = .off
-        deleteOriginalsCheckbox.frame = NSRect(x: 0, y: 0, width: 320, height: 20)
-        accessory.addSubview(deleteOriginalsCheckbox)
-
-        alert.accessoryView = accessory
-
-        presentAlert(alert) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self = self else { return }
-            let metadataDocID = metaPopup.selectedItem?.representedObject as? Int
-            let deleteOriginals = (deleteOriginalsCheckbox.state == .on)
+        let source = ChoiceButton(style: .pill, placeholder: "Keine übernehmen", accessibilityLabel: "Metadaten übernehmen von")
+        source.show(docs.map { ChoiceEntry(id: $0.id, title: "\($0.title) (#\($0.id))") }, selectedID: nil)
+        let deletesOriginals = RoundCheckbox(title: "Originale nach dem Zusammenführen löschen")
+        ask(
+            ConfirmDialog.Question(
+                title: "\(docs.count) Dokumente zusammenführen",
+                message: "Die ausgewählten Dokumente werden zu einem neuen PDF zusammengefügt.",
+                confirmTitle: "Zusammenführen"
+            ),
+            contents: ConfirmContents(rows: [DialogView.labeled("Metadaten übernehmen von", source), deletesOriginals])
+        ) { [weak self] in
+            guard let self = self else { return }
             let request = MergeDocumentsRequest(
-                metadataDocumentId: metadataDocID,
-                deleteOriginals: deleteOriginals
+                metadataDocumentId: source.selectedID,
+                deleteOriginals: deletesOriginals.isOn
             )
             self.setBusy(true)
             self.state.performBulkMerge(request: request) { [weak self] result in
@@ -486,15 +454,12 @@ final class BulkActionBarView: NSView {
         guard count > 0 else { return }
 
         let plural = count == 1 ? "1 Dokument" : "\(count) Dokumente"
-        let alert = NSAlert()
-        alert.messageText = "In den Papierkorb verschieben?"
-        alert.informativeText = "Möchtest du \(plural) in den Papierkorb verschieben? Du kannst sie dort wiederherstellen."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "In Papierkorb")
-        alert.addButton(withTitle: "Abbrechen")
-
-        presentAlert(alert) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self = self else { return }
+        ask(ConfirmDialog.Question(
+            title: "In den Papierkorb verschieben?",
+            message: "Möchtest du \(plural) in den Papierkorb verschieben? Du kannst sie dort wiederherstellen.",
+            confirmTitle: "In den Papierkorb", isDestructive: true
+        )) { [weak self] in
+            guard let self = self else { return }
             self.setBusy(true)
             self.state.performBulkDelete { [weak self] result in
                 guard let self = self else { return }
@@ -568,46 +533,23 @@ final class BulkActionBarView: NSView {
         let docs = selectedDocumentsOrdered()
         guard docs.count >= 2 else { return }
 
-        let alert = NSAlert()
-        alert.messageText = "Als Versionen zusammenführen"
-        alert.informativeText = "Wähle das Hauptdokument aus. Die übrigen \(docs.count - 1) Dokumente werden als Versionen angehängt."
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "Zusammenführen")
-        alert.addButton(withTitle: "Abbrechen")
-
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 102))
-
-        let rootLabel = NSTextField(labelWithString: "Hauptdokument:")
-        rootLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        rootLabel.frame = NSRect(x: 0, y: 82, width: 320, height: 18)
-        accessory.addSubview(rootLabel)
-
-        let rootPopup = NSPopUpButton(frame: NSRect(x: 0, y: 52, width: 320, height: 26), pullsDown: false)
-        let popupMenu = NSMenu()
-        for doc in docs {
-            let item = NSMenuItem(title: "\(doc.title) (#\(doc.id))", action: nil, keyEquivalent: "")
-            item.representedObject = doc.id
-            popupMenu.addItem(item)
-        }
-        rootPopup.menu = popupMenu
-        rootPopup.selectItem(at: 0)
-        accessory.addSubview(rootPopup)
-
-        let labelFieldTitle = NSTextField(labelWithString: "Versionsbezeichnung (optional):")
-        labelFieldTitle.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        labelFieldTitle.frame = NSRect(x: 0, y: 26, width: 320, height: 18)
-        accessory.addSubview(labelFieldTitle)
-
-        let versionLabelField = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 22))
-        versionLabelField.placeholderString = "z. B. Unterschriebene Fassung"
-        accessory.addSubview(versionLabelField)
-
-        alert.accessoryView = accessory
-
-        presentAlert(alert) { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self = self else { return }
-            guard let rootId = rootPopup.selectedItem?.representedObject as? Int else { return }
-            let rawLabel = versionLabelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let root = ChoiceButton(style: .pill, placeholder: "Dokument wählen", allowsEmpty: false, accessibilityLabel: "Hauptdokument")
+        root.show(docs.map { ChoiceEntry(id: $0.id, title: "\($0.title) (#\($0.id))") }, selectedID: docs[0].id)
+        let name = TextValueView(
+            placeholder: "Optional, z. B. „unterschriebene Fassung“", accessibilityLabel: "Bezeichnung der Version", style: .pill
+        )
+        ask(
+            ConfirmDialog.Question(
+                title: "Als Versionen zusammenführen",
+                message: "Wähle das Hauptdokument. Die übrigen \(docs.count - 1) Dokumente werden als Versionen angehängt.",
+                confirmTitle: "Zusammenführen"
+            ),
+            contents: ConfirmContents(rows: [
+                DialogView.labeled("Hauptdokument", root), DialogView.labeled("Bezeichnung der Version", name)
+            ])
+        ) { [weak self] in
+            guard let self = self, let rootId = root.selectedID else { return }
+            let rawLabel = name.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let versionLabel = rawLabel.isEmpty ? nil : String(rawLabel.prefix(64))
 
             self.setBusy(true)
@@ -641,12 +583,9 @@ final class BulkActionBarView: NSView {
         }
     }
 
-    private func presentAlert(_ alert: NSAlert, completion: @escaping (NSApplication.ModalResponse) -> Void) {
-        if let hostWindow = hostWindowProvider() ?? window {
-            alert.beginSheetModal(for: hostWindow, completionHandler: completion)
-        } else {
-            let response = alert.runModal()
-            completion(response)
+    private func ask(_ question: ConfirmDialog.Question, contents: ConfirmContents? = nil, onConfirm: @escaping () -> Void) {
+        ConfirmDialog.ask(question, contents: contents, in: hostWindowProvider() ?? window) {
+            if $0 == .confirm { onConfirm() }
         }
     }
 
@@ -696,7 +635,7 @@ private final class BulkMenuActionBox: NSObject {
     }
 }
 
-private final class BulkActionButton: NSButton {
+private final class BulkActionButton: RingButton {
     enum Style {
         case ghost
         case primary

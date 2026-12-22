@@ -30,21 +30,29 @@ final class StudiumCalendarViewController: NSViewController {
     private var shownGrid: GridContent?
     private var gridScrollView: NSScrollView?
     /// Several views can stand for one event, for example over more than one day.
-    private var eventViews: [Int: [CalendarEventView]] = [:]
+    private var eventViews: [Int: [CalendarEventTile]] = [:]
+    /// Rows above the scrolling part and the scroller they have to leave room for (K4).
+    private var headRows: [CalendarGridRowView] = []
+    private var scrollingRow: CalendarGridRowView?
 
     // Layout & Header UI
     private let rootStack = NSStackView()
     private let serverBanner = StudiumServerBannerView()
-    private let pageTitleLabel = NSTextField(labelWithString: "Studium · Kalender")
-    private let rangeMainLabel = NSTextField(labelWithString: "")
-    private let rangeSubLabel = NSTextField(labelWithString: "")
-    private let viewModeControl = NSSegmentedControl(labels: ["Woche", "Monat"], trackingMode: .selectOne, target: nil, action: nil)
-    private let prevButton = PillIconButton(icon: .chevronLeft, title: nil)
-    private let todayButton = StudiumActionPillButton(title: "Heute", style: .neutral)
-    private let nextButton = PillIconButton(icon: .chevronRight, title: nil)
-    private let refreshButton = PillIconButton(icon: .refresh, title: nil)
-    private let settingsButton = PillIconButton(icon: .settings, title: "Einstellungen")
-    private let spinner = NSProgressIndicator()
+    private let periodView = CalendarPeriodView()
+    private let viewModeControl = PillSegmentedControl<StudiumCalendarView>(accessibilityLabel: "Zeitraum")
+    private let todayButton = PillTextButton(title: "Heute", style: .surface)
+    private let spinner = StudiumPageHeaderView.makeSpinner()
+    private lazy var header = StudiumPageHeaderView(titles: [], detail: periodView, controls: [
+        spinner,
+        viewModeControl,
+        StudiumPageHeaderView.makeButton(.chevronLeft, toolTip: "Zurück", target: self, action: #selector(prevClicked)),
+        todayButton,
+        StudiumPageHeaderView.makeButton(.chevronRight, toolTip: "Weiter", target: self, action: #selector(nextClicked)),
+        StudiumPageHeaderView.makeButton(.refresh, toolTip: "Aktualisieren", target: self, action: #selector(refreshClicked)),
+        StudiumPageHeaderView.makeButton(
+            .settings, toolTip: "Studium-Einstellungen öffnen", target: self, action: #selector(settingsClicked)
+        )
+    ])
 
     private let errorBanner = StudiumCardView(
         background: RedesignTheme.dangerSoft,
@@ -60,6 +68,7 @@ final class StudiumCalendarViewController: NSViewController {
         border: RedesignTheme.borderSubtle,
         cornerRadius: RedesignTheme.radiusLG
     )
+    private let calendarShadow = CardShadowView(cornerRadius: RedesignTheme.radiusLG)
     private let calendarBodyHost = NSView()
     private lazy var eventPanel: StudiumEventPanelView = {
         StudiumEventPanelView(
@@ -203,95 +212,15 @@ final class StudiumCalendarViewController: NSViewController {
         rootStack.addArrangedSubview(serverBanner)
         serverBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        // Header Row
-        let headerRow = NSView()
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        rootStack.addArrangedSubview(headerRow)
-        headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
-
-        pageTitleLabel.setPageTitle("Studium · Kalender")
-        pageTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(pageTitleLabel)
-
-        rangeMainLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
-        rangeMainLabel.textColor = RedesignTheme.textPrimary
-        rangeMainLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(rangeMainLabel)
-
-        rangeSubLabel.font = RedesignTheme.fontMeta
-        rangeSubLabel.textColor = RedesignTheme.textSecondary
-        rangeSubLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(rangeSubLabel)
-
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(spinner)
-
-        viewModeControl.selectedSegment = 0
-        viewModeControl.target = self
-        viewModeControl.action = #selector(viewModeChanged)
-
-        prevButton.toolTip = "Zurück"
-        prevButton.target = self
-        prevButton.action = #selector(prevClicked)
-
-        todayButton.pillHeight = 30
-        todayButton.horizontalPadding = 12
-        todayButton.target = self
-        todayButton.action = #selector(todayClicked)
-
-        nextButton.toolTip = "Weiter"
-        nextButton.target = self
-        nextButton.action = #selector(nextClicked)
-
-        refreshButton.toolTip = "Aktualisieren"
-        refreshButton.target = self
-        refreshButton.action = #selector(refreshClicked)
-
-        settingsButton.toolTip = "Studium-Einstellungen öffnen"
-        settingsButton.target = self
-        settingsButton.action = #selector(settingsClicked)
-
-        let controlsStack = NSStackView(views: [
-            spinner,
-            viewModeControl,
-            prevButton,
-            todayButton,
-            nextButton,
-            refreshButton,
-            settingsButton
-        ])
-        controlsStack.orientation = .horizontal
-        controlsStack.alignment = .centerY
-        controlsStack.spacing = 6
-        controlsStack.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(controlsStack)
-
-        NSLayoutConstraint.activate([
-            pageTitleLabel.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            pageTitleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-
-            rangeMainLabel.topAnchor.constraint(equalTo: pageTitleLabel.bottomAnchor, constant: 2),
-            rangeMainLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            rangeMainLabel.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
-
-            rangeSubLabel.centerYAnchor.constraint(equalTo: rangeMainLabel.centerYAnchor),
-            rangeSubLabel.leadingAnchor.constraint(equalTo: rangeMainLabel.trailingAnchor, constant: 8),
-            rangeSubLabel.trailingAnchor.constraint(lessThanOrEqualTo: controlsStack.leadingAnchor, constant: -12),
-
-            controlsStack.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            controlsStack.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-
-            prevButton.widthAnchor.constraint(equalToConstant: 30),
-            prevButton.heightAnchor.constraint(equalToConstant: 30),
-            nextButton.widthAnchor.constraint(equalToConstant: 30),
-            nextButton.heightAnchor.constraint(equalToConstant: 30),
-            refreshButton.widthAnchor.constraint(equalToConstant: 30),
-            refreshButton.heightAnchor.constraint(equalToConstant: 30),
-            settingsButton.heightAnchor.constraint(equalToConstant: 30)
-        ])
+        todayButton.toolTip = "Zum heutigen Tag"
+        todayButton.onClick = { [weak self] in
+            self?.anchorDate = Date()
+            self?.refresh()
+        }
+        viewModeControl.onSelect = { [weak self] in self?.showView($0) }
+        updateViewModeControl()
+        rootStack.addArrangedSubview(header)
+        header.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Error banner
         errorBanner.isHidden = true
@@ -317,8 +246,10 @@ final class StudiumCalendarViewController: NSViewController {
         rootStack.addArrangedSubview(splitContainer)
         splitContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        calendarCard.translatesAutoresizingMaskIntoConstraints = false
-        splitContainer.addSubview(calendarCard)
+        for view in [calendarShadow, calendarCard] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            splitContainer.addSubview(view)
+        }
 
         calendarBodyHost.translatesAutoresizingMaskIntoConstraints = false
         calendarCard.addSubview(calendarBodyHost)
@@ -339,6 +270,11 @@ final class StudiumCalendarViewController: NSViewController {
             calendarCard.leadingAnchor.constraint(equalTo: splitContainer.leadingAnchor),
             calendarCard.bottomAnchor.constraint(equalTo: splitContainer.bottomAnchor),
 
+            calendarShadow.topAnchor.constraint(equalTo: calendarCard.topAnchor),
+            calendarShadow.leadingAnchor.constraint(equalTo: calendarCard.leadingAnchor),
+            calendarShadow.trailingAnchor.constraint(equalTo: calendarCard.trailingAnchor),
+            calendarShadow.bottomAnchor.constraint(equalTo: calendarCard.bottomAnchor),
+
             calendarBodyHost.topAnchor.constraint(equalTo: calendarCard.topAnchor),
             calendarBodyHost.leadingAnchor.constraint(equalTo: calendarCard.leadingAnchor),
             calendarBodyHost.trailingAnchor.constraint(equalTo: calendarCard.trailingAnchor),
@@ -358,9 +294,17 @@ final class StudiumCalendarViewController: NSViewController {
         updateBanner()
     }
 
-    @objc private func viewModeChanged() {
-        calendarView = (viewModeControl.selectedSegment == 1) ? .month : .week
+    private func showView(_ newView: StudiumCalendarView) {
+        guard newView != calendarView else { return }
+        calendarView = newView
+        updateViewModeControl()
         refresh()
+    }
+
+    private func updateViewModeControl() {
+        viewModeControl.update(
+            segments: [.init(value: .week, title: "Woche"), .init(value: .month, title: "Monat")], selected: calendarView
+        )
     }
 
     @objc private func prevClicked() {
@@ -370,11 +314,6 @@ final class StudiumCalendarViewController: NSViewController {
 
     @objc private func nextClicked() {
         anchorDate = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: 1)
-        refresh()
-    }
-
-    @objc private func todayClicked() {
-        anchorDate = Date()
         refresh()
     }
 
@@ -399,12 +338,8 @@ final class StudiumCalendarViewController: NSViewController {
 
     private func updateHeading() {
         let heading = StudiumLogic.calendarHeading(view: calendarView, date: anchorDate)
-        rangeMainLabel.setText(heading.main)
-        var subParts: [String] = []
-        if !heading.week.isEmpty { subParts.append(heading.week) }
-        if !heading.days.isEmpty { subParts.append(heading.days) }
-        if !heading.relative.isEmpty { subParts.append(heading.relative) }
-        rangeSubLabel.setText(subParts.joined(separator: " · "))
+        header.setTitles([heading.main] + heading.shorter)
+        periodView.show(week: heading.week, days: heading.days, relative: heading.relative, isCurrent: heading.isCurrent)
     }
 
     private func selectEvent(_ event: StudiumEvent?) {
@@ -468,6 +403,8 @@ final class StudiumCalendarViewController: NSViewController {
             sub.removeFromSuperview()
         }
         eventViews = [:]
+        headRows = []
+        scrollingRow = nil
         gridScrollView = nil
 
         let gridView: NSView
@@ -486,9 +423,59 @@ final class StudiumCalendarViewController: NSViewController {
             gridView.trailingAnchor.constraint(equalTo: calendarBodyHost.trailingAnchor),
             gridView.bottomAnchor.constraint(equalTo: calendarBodyHost.bottomAnchor)
         ])
+        followScroller()
     }
 
-    private func register(_ views: [(id: Int, view: CalendarEventView)]) {
+    /// K4: a scroller that is always visible takes its width from the scrolling part only. The rows
+    /// above give up the same width, so the columns stay on top of each other.
+    private func followScroller() {
+        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
+        guard let clip = gridScrollView?.contentView else { return }
+        clip.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrollerDidChange), name: NSView.frameDidChangeNotification, object: clip
+        )
+        scrollerDidChange()
+    }
+
+    @objc private func scrollerDidChange() {
+        guard let scrollView = gridScrollView else { return }
+        let width = max(0, scrollView.bounds.width - scrollView.contentView.frame.maxX)
+        headRows.forEach { $0.trailingInset = width }
+    }
+
+    /// For the check in CI: do the columns of all rows have the same edges?
+    var areColumnsAligned: Bool {
+        view.layoutSubtreeIfNeeded()
+        guard let edges = scrollingRow?.columnEdges(in: calendarBodyHost), edges.count == 7 else { return false }
+        return headRows.allSatisfy { row in
+            let own = row.columnEdges(in: calendarBodyHost)
+            return own.count == 7 && zip(own, edges).allSatisfy { abs($0 - $1) <= 1 }
+        }
+    }
+
+    /// For the check in CI: takes room for a scroller that is always visible.
+    func setDemoScrollerWidth(_ width: CGFloat) {
+        guard let scrollView = gridScrollView else { return }
+        scrollView.contentView.setFrameSize(NSSize(
+            width: scrollView.bounds.width - width, height: scrollView.contentView.frame.height
+        ))
+    }
+
+    var areEventsTidy: Bool {
+        view.layoutSubtreeIfNeeded()
+        let tiles = eventViews.values.flatMap { $0 }
+        return !tiles.isEmpty && tiles.allSatisfy { $0.isTidy } && header.isTitleComplete && viewModeControl.areSegmentsTidy
+    }
+
+    func showForDemo(_ view: StudiumCalendarView, date: Date = Date()) {
+        anchorDate = date
+        calendarView = view
+        updateViewModeControl()
+        refresh()
+    }
+
+    private func register(_ views: [(id: Int, view: CalendarEventTile)]) {
         for entry in views {
             eventViews[entry.id, default: []].append(entry.view)
         }
@@ -523,7 +510,8 @@ final class StudiumCalendarViewController: NSViewController {
         dayHeaderRow.translatesAutoresizingMaskIntoConstraints = false
         vStack.addArrangedSubview(dayHeaderRow)
         dayHeaderRow.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
-        dayHeaderRow.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        dayHeaderRow.heightAnchor.constraint(equalToConstant: 37).isActive = true
+        headRows.append(dayHeaderRow)
 
         let cal = Calendar.current
         for (idx, day) in days.enumerated() {
@@ -552,6 +540,7 @@ final class StudiumCalendarViewController: NSViewController {
             allDayRow.translatesAutoresizingMaskIntoConstraints = false
             vStack.addArrangedSubview(allDayRow)
             allDayRow.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
+            headRows.append(allDayRow)
 
             for dayEvents in allDayPerDay {
                 let stack = NSStackView()
@@ -561,9 +550,8 @@ final class StudiumCalendarViewController: NSViewController {
                 stack.edgeInsets = NSEdgeInsets(top: 4, left: 3, bottom: 4, right: 3)
 
                 for ev in dayEvents {
-                    let chip = CalendarCompactEventChip(
-                        event: ev,
-                        isSelected: ev.id == selectedEventID
+                    let chip = CalendarEventTile(
+                        event: ev, kind: .line, isSelected: ev.id == selectedEventID
                     ) { [weak self] in
                         self?.selectEvent(ev)
                     }
@@ -585,6 +573,7 @@ final class StudiumCalendarViewController: NSViewController {
             docsRow.translatesAutoresizingMaskIntoConstraints = false
             vStack.addArrangedSubview(docsRow)
             docsRow.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
+            headRows.append(docsRow)
 
             for dayDocs in docsPerDay {
                 let stack = NSStackView()
@@ -634,6 +623,7 @@ final class StudiumCalendarViewController: NSViewController {
         let gridRow = CalendarGridRowView(gutterWidth: gutterWidth, showBottomBorder: false)
         gridRow.translatesAutoresizingMaskIntoConstraints = false
         docView.addSubview(gridRow)
+        scrollingRow = gridRow
 
         let hourGutter = CalendarHourGutterView(
             startHour: StudiumLogic.gridStartHour,
@@ -698,21 +688,15 @@ final class StudiumCalendarViewController: NSViewController {
         ])
 
         // Weekday header
-        let headRow = NSStackView()
-        headRow.orientation = .horizontal
-        headRow.distribution = .fillEqually
-        headRow.spacing = 0
+        let headRow = CalendarGridRowView(gutterWidth: 0, showBottomBorder: true)
         headRow.translatesAutoresizingMaskIntoConstraints = false
         vStack.addArrangedSubview(headRow)
         headRow.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
         headRow.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        headRows.append(headRow)
 
         for wd in StudiumLogic.weekdaysShort {
-            let lbl = NSTextField(labelWithString: wd)
-            lbl.font = RedesignTheme.fontSidebarSection
-            lbl.textColor = RedesignTheme.textSecondary
-            lbl.alignment = .center
-            headRow.addArrangedSubview(lbl)
+            headRow.addColumnView(CalendarWeekdayCell(name: wd))
         }
 
         // Scrollable month weeks
@@ -757,10 +741,8 @@ final class StudiumCalendarViewController: NSViewController {
         ])
 
         for week in weeks {
-            let weekRow = NSStackView()
-            weekRow.orientation = .horizontal
-            weekRow.distribution = .fillEqually
-            weekRow.spacing = 0
+            let weekRow = CalendarGridRowView(gutterWidth: 0, showBottomBorder: false)
+            scrollingRow = scrollingRow ?? weekRow
             weekRow.translatesAutoresizingMaskIntoConstraints = false
             weeksStack.addArrangedSubview(weekRow)
             weekRow.widthAnchor.constraint(equalTo: weeksStack.widthAnchor).isActive = true
@@ -781,9 +763,7 @@ final class StudiumCalendarViewController: NSViewController {
                     selectedEventID: selectedEventID,
                     onOpenDayWeek: { [weak self] clickedDate in
                         self?.anchorDate = clickedDate
-                        self?.calendarView = .week
-                        self?.viewModeControl.selectedSegment = 0
-                        self?.refresh()
+                        self?.showView(.week)
                     },
                     onSelectEvent: { [weak self] ev in
                         self?.selectEvent(ev)
@@ -791,9 +771,7 @@ final class StudiumCalendarViewController: NSViewController {
                     onOpenDocumentID: onOpenDocumentID
                 )
                 register(cell.eventViews)
-                weekRow.addArrangedSubview(cell)
-                cell.topAnchor.constraint(equalTo: weekRow.topAnchor).isActive = true
-                cell.bottomAnchor.constraint(equalTo: weekRow.bottomAnchor).isActive = true
+                weekRow.addColumnView(cell)
             }
         }
 
@@ -803,12 +781,12 @@ final class StudiumCalendarViewController: NSViewController {
 
 // MARK: - Calendar Helper Views (No NSVisualEffectView)
 
-/// A card or chip that stands for an event and can be marked as selected.
-private protocol CalendarEventView: AnyObject {
-    var isSelected: Bool { get set }
-}
-
 private final class CalendarGridRowView: NSView {
+    private var trailingConstraint: NSLayoutConstraint?
+    /// Room for the scroller of the part below.
+    var trailingInset: CGFloat = 0 {
+        didSet { if trailingInset != oldValue { trailingConstraint?.constant = -trailingInset } }
+    }
     private let gutterView = NSView()
     private let columnsStack = NSStackView()
     private let bottomHairline = NSView()
@@ -846,6 +824,8 @@ private final class CalendarGridRowView: NSView {
         bottomHairline.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bottomHairline)
 
+        let trailing = columnsStack.trailingAnchor.constraint(equalTo: trailingAnchor)
+        trailingConstraint = trailing
         NSLayoutConstraint.activate([
             gutterView.topAnchor.constraint(equalTo: topAnchor),
             gutterView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -854,7 +834,7 @@ private final class CalendarGridRowView: NSView {
 
             columnsStack.topAnchor.constraint(equalTo: topAnchor),
             columnsStack.leadingAnchor.constraint(equalTo: gutterView.trailingAnchor),
-            columnsStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            trailing,
             columnsStack.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -880,6 +860,10 @@ private final class CalendarGridRowView: NSView {
         ])
     }
 
+    func columnEdges(in other: NSView) -> [CGFloat] {
+        columnsStack.arrangedSubviews.map { $0.convert($0.bounds, to: other).minX }
+    }
+
     func addColumnView(_ view: NSView) {
         view.translatesAutoresizingMaskIntoConstraints = false
         columnsStack.addArrangedSubview(view)
@@ -897,63 +881,45 @@ private final class CalendarGridRowView: NSView {
     }
 }
 
+/// Head of a day in the week. Today is blue text only (K3); the tinted column below shows the rest.
 private final class CalendarWeekDayHeaderCell: NSView {
-    private let weekdayLabel = NSTextField(labelWithString: "")
-    private let dayPill = NSView()
-    private let dayLabel = NSTextField(labelWithString: "")
-    private let leftBorder = NSView()
-    private let isToday: Bool
+    private let leftBorder = CALayer()
 
     init(weekday: String, dayText: String, isToday: Bool) {
-        self.isToday = isToday
         super.init(frame: .zero)
         wantsLayer = true
+        layer?.addSublayer(leftBorder)
 
-        leftBorder.wantsLayer = true
-        leftBorder.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(leftBorder)
-
-        weekdayLabel.stringValue = weekday
-        weekdayLabel.font = RedesignTheme.fontMicro
-        weekdayLabel.textColor = isToday ? RedesignTheme.accentText : RedesignTheme.textSecondary
-        weekdayLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        dayPill.wantsLayer = true
-        dayPill.layer?.cornerRadius = 10
-        dayPill.translatesAutoresizingMaskIntoConstraints = false
-
-        dayLabel.stringValue = dayText
-        dayLabel.font = NSFont.systemFont(ofSize: 12.5, weight: isToday ? .bold : .semibold)
-        dayLabel.textColor = isToday ? .white : RedesignTheme.textPrimary
-        dayLabel.translatesAutoresizingMaskIntoConstraints = false
-        dayPill.addSubview(dayLabel)
-
-        let stack = NSStackView(views: [weekdayLabel, dayPill])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 5
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            leftBorder.topAnchor.constraint(equalTo: topAnchor),
-            leftBorder.bottomAnchor.constraint(equalTo: bottomAnchor),
-            leftBorder.leadingAnchor.constraint(equalTo: leadingAnchor),
-            leftBorder.widthAnchor.constraint(equalToConstant: 1),
-
-            dayLabel.topAnchor.constraint(equalTo: dayPill.topAnchor, constant: 2),
-            dayLabel.bottomAnchor.constraint(equalTo: dayPill.bottomAnchor, constant: -2),
-            dayLabel.leadingAnchor.constraint(equalTo: dayPill.leadingAnchor, constant: 6),
-            dayLabel.trailingAnchor.constraint(equalTo: dayPill.trailingAnchor, constant: -6),
-
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor)
+        let text = NSMutableAttributedString(string: weekday, attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5),
+            .foregroundColor: isToday ? RedesignTheme.accentText : RedesignTheme.textSecondary
         ])
-
+        text.append(NSAttributedString(string: "  \(dayText)", attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .bold),
+            .foregroundColor: isToday ? RedesignTheme.accentText : RedesignTheme.textPrimary
+        ]))
+        let label = NSTextField(labelWithAttributedString: text)
+        label.alignment = .center
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 3)
+        ])
         applyAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        leftBorder.frame = NSRect(x: 0, y: 0, width: 1, height: bounds.height)
+        CATransaction.commit()
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -961,12 +927,26 @@ private final class CalendarWeekDayHeaderCell: NSView {
     }
 
     private func applyAppearance() {
-        let appearance = effectiveAppearance
-        leftBorder.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        dayPill.layer?.backgroundColor = isToday
-            ? RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
-            : NSColor.clear.cgColor
+        leftBorder.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: effectiveAppearance)
     }
+}
+
+/// `Mo` above a column of the month.
+private final class CalendarWeekdayCell: NSView {
+    init(name: String) {
+        super.init(frame: .zero)
+        let label = NSTextField(labelWithString: name)
+        label.font = NSFont.systemFont(ofSize: 12.5)
+        label.textColor = RedesignTheme.textSecondary
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 private final class CalendarHourGutterView: NSView {
@@ -1001,9 +981,9 @@ private final class CalendarWeekDayColumnView: NSView {
     private let hourHeight: CGFloat
     private let totalHours: Int
     private let isToday: Bool
-    private var cards: [(item: StudiumPositionedEvent, view: CalendarWeekEventCardView)] = []
+    private var cards: [(item: StudiumPositionedEvent, view: CalendarEventTile)] = []
 
-    var eventViews: [(id: Int, view: CalendarEventView)] {
+    var eventViews: [(id: Int, view: CalendarEventTile)] {
         cards.map { (id: $0.item.event.id, view: $0.view) }
     }
 
@@ -1023,9 +1003,8 @@ private final class CalendarWeekDayColumnView: NSView {
         wantsLayer = true
 
         for item in positioned {
-            let card = CalendarWeekEventCardView(
-                event: item.event,
-                isSelected: item.event.id == selectedEventID
+            let card = CalendarEventTile(
+                event: item.event, kind: .block, isSelected: item.event.id == selectedEventID
             ) {
                 onSelect(item.event)
             }
@@ -1090,333 +1069,52 @@ private final class CalendarWeekDayColumnView: NSView {
     }
 }
 
-private final class CalendarWeekEventCardView: NSView, CalendarEventView {
-    private let event: StudiumEvent
-    var isSelected: Bool {
-        didSet { if isSelected != oldValue { applyAppearance() } }
-    }
+/// A document without an event on its day.
+private final class CalendarDocChip: PlainButton {
+    private let hasProblem: Bool
     private let onClick: () -> Void
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
+    private let label = NSTextField(labelWithString: "")
+    private static let font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
 
-    private let colorStripe = NSView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let timeLabel = NSTextField(labelWithString: "")
-    private let summaryLabel = NSTextField(labelWithString: "")
-    private let statusDot = NSView()
-
-    init(event: StudiumEvent, isSelected: Bool, onClick: @escaping () -> Void) {
-        self.event = event
-        self.isSelected = isSelected
+    init(document: StudiumUnassignedDocument, onClick: @escaping () -> Void) {
+        hasProblem = document.problem != nil
         self.onClick = onClick
-        super.init(frame: .zero)
-        setup()
+        super.init(cornerRadius: 5)
+        layer?.borderWidth = 1
+        label.stringValue = document.title
+        label.font = Self.font
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+        let description = "\(document.title) · \(document.problem?.germanLabel ?? "ohne Termin")"
+        toolTip = description
+        setAccessibilityLabel(description)
+        target = self
+        action = #selector(clicked)
+        updateColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func setup() {
-        wantsLayer = true
-        layer?.cornerRadius = RedesignTheme.radiusXS
-        layer?.masksToBounds = true
-        alphaValue = event.cancelled ? 0.56 : 1.0
+    @objc private func clicked() { onClick() }
 
-        colorStripe.wantsLayer = true
-        colorStripe.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(colorStripe)
-
-        titleLabel.stringValue = StudiumLogic.eventTitle(event)
-        titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        titleLabel.textColor = RedesignTheme.textPrimary
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(titleLabel)
-
-        statusDot.wantsLayer = true
-        statusDot.layer?.cornerRadius = 3.5
-        statusDot.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(statusDot)
-
-        timeLabel.stringValue = StudiumLogic.formatTimeRange(event)
-        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        timeLabel.textColor = RedesignTheme.textSecondary
-        timeLabel.lineBreakMode = .byTruncatingTail
-        timeLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(timeLabel)
-
-        let showSummary = (event.label != nil && !event.summary.isEmpty && event.summary != StudiumLogic.eventTitle(event))
-        summaryLabel.stringValue = showSummary ? event.summary : ""
-        summaryLabel.font = NSFont.systemFont(ofSize: 10, weight: .regular)
-        summaryLabel.textColor = RedesignTheme.textTertiary
-        summaryLabel.lineBreakMode = .byTruncatingTail
-        summaryLabel.isHidden = !showSummary
-        summaryLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(summaryLabel)
-
-        let tooltipParts = [
-            StudiumLogic.eventTitle(event),
-            event.summary,
-            StudiumLogic.formatTimeRange(event),
-            event.status.germanLabel
-        ].filter { !$0.isEmpty }
-        toolTip = tooltipParts.joined(separator: " · ")
-
-        NSLayoutConstraint.activate([
-            colorStripe.topAnchor.constraint(equalTo: topAnchor),
-            colorStripe.bottomAnchor.constraint(equalTo: bottomAnchor),
-            colorStripe.leadingAnchor.constraint(equalTo: leadingAnchor),
-            colorStripe.widthAnchor.constraint(equalToConstant: 4),
-
-            statusDot.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            statusDot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-            statusDot.widthAnchor.constraint(equalToConstant: 7),
-            statusDot.heightAnchor.constraint(equalToConstant: 7),
-
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            titleLabel.leadingAnchor.constraint(equalTo: colorStripe.trailingAnchor, constant: 5),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusDot.leadingAnchor, constant: -4),
-
-            timeLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 1),
-            timeLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            timeLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
-
-            summaryLabel.topAnchor.constraint(equalTo: timeLabel.bottomAnchor, constant: 1),
-            summaryLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            summaryLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4)
-        ])
-
-        applyAppearance()
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: CalendarEventTile.lineHeight)
     }
 
     override func layout() {
         super.layout()
-        timeLabel.setIsHidden(bounds.height < 34)
-        summaryLabel.setIsHidden(summaryLabel.stringValue.isEmpty || bounds.height < 52)
+        let height = ValueStyle.lineHeight(of: Self.font)
+        label.place(NSRect(x: 6, y: (bounds.height - height) / 2, width: max(0, bounds.width - 12), height: height))
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        applyAppearance()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        applyAppearance()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onClick()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
-    private func applyAppearance() {
+    override func updateColors() {
         let appearance = effectiveAppearance
-        let seriesHex = StudiumLogic.seriesColor(event.series)
-        let accentColor = RedesignTheme.studiumColor(hex: seriesHex, fallbackID: event.series?.correspondent ?? event.id)
-        colorStripe.layer?.backgroundColor = RedesignTheme.resolveCGColor(accentColor, for: appearance)
-
-        let bg: NSColor
-        if isSelected {
-            bg = accentColor.faded(0.20)
-        } else if isHovered {
-            bg = accentColor.faded(0.14)
-        } else {
-            bg = accentColor.faded(0.09)
-        }
-        layer?.borderWidth = isSelected ? 1.5 : 1
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)
+        let fill = hasProblem
+            ? (isHovered ? RedesignTheme.danger.faded(0.18) : RedesignTheme.dangerSoft)
+            : (isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill)
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(fill, for: appearance)
         layer?.borderColor = RedesignTheme.resolveCGColor(
-            isSelected ? accentColor : accentColor.faded(0.28),
-            for: appearance
-        )
-
-        let dotColor: NSColor?
-        switch event.status {
-        case .documented: dotColor = RedesignTheme.success
-        case .gap, .pending: dotColor = RedesignTheme.warning
-        case .cancelled: dotColor = RedesignTheme.danger
-        case .done, .optional: dotColor = RedesignTheme.accent
-        default: dotColor = nil
-        }
-        if let dc = dotColor {
-            statusDot.isHidden = false
-            statusDot.layer?.backgroundColor = RedesignTheme.resolveCGColor(dc, for: appearance)
-        } else {
-            statusDot.isHidden = true
-        }
-    }
-}
-
-private final class CalendarCompactEventChip: NSView, CalendarEventView {
-    private let event: StudiumEvent
-    var isSelected: Bool {
-        didSet { if isSelected != oldValue { applyAppearance() } }
-    }
-    private let onClick: () -> Void
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
-
-    private let stripe = NSView()
-    private let label = NSTextField(labelWithString: "")
-    private let dot = NSView()
-
-    init(event: StudiumEvent, isSelected: Bool, onClick: @escaping () -> Void) {
-        self.event = event
-        self.isSelected = isSelected
-        self.onClick = onClick
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 5
-        layer?.masksToBounds = true
-        alphaValue = event.cancelled ? 0.55 : 1.0
-        translatesAutoresizingMaskIntoConstraints = false
-
-        stripe.wantsLayer = true
-        stripe.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stripe)
-
-        let timePrefix = event.allDay ? "" : "\(StudiumLogic.formatTime(event.start)) "
-        label.stringValue = "\(timePrefix)\(StudiumLogic.eventTitle(event))"
-        label.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
-        label.textColor = RedesignTheme.textPrimary
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = 3
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(dot)
-
-        toolTip = "\(StudiumLogic.eventTitle(event)) · \(StudiumLogic.formatTimeRange(event)) · \(event.status.germanLabel)"
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 20),
-
-            stripe.topAnchor.constraint(equalTo: topAnchor),
-            stripe.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stripe.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stripe.widthAnchor.constraint(equalToConstant: 3),
-
-            dot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            dot.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dot.widthAnchor.constraint(equalToConstant: 6),
-            dot.heightAnchor.constraint(equalToConstant: 6),
-
-            label.leadingAnchor.constraint(equalTo: stripe.trailingAnchor, constant: 4),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: dot.leadingAnchor, constant: -3),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-
-        applyAppearance()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyAppearance() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyAppearance() }
-    override func mouseDown(with event: NSEvent) { onClick() }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyAppearance() }
-
-    private func applyAppearance() {
-        let appearance = effectiveAppearance
-        let seriesHex = StudiumLogic.seriesColor(event.series)
-        let color = RedesignTheme.studiumColor(hex: seriesHex, fallbackID: event.series?.correspondent ?? event.id)
-        stripe.layer?.backgroundColor = RedesignTheme.resolveCGColor(color, for: appearance)
-
-        layer?.borderWidth = isSelected ? 1.25 : 0.75
-        let bgAlpha: CGFloat = isSelected ? 0.22 : (isHovered ? 0.15 : 0.10)
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(color.faded(bgAlpha), for: appearance)
-        layer?.borderColor = RedesignTheme.resolveCGColor(
-            isSelected ? color : color.faded(0.25),
-            for: appearance
-        )
-
-        let statusColor: NSColor?
-        switch event.status {
-        case .documented: statusColor = RedesignTheme.success
-        case .gap, .pending: statusColor = RedesignTheme.warning
-        case .cancelled: statusColor = RedesignTheme.danger
-        default: statusColor = nil
-        }
-        if let sc = statusColor {
-            dot.isHidden = false
-            dot.layer?.backgroundColor = RedesignTheme.resolveCGColor(sc, for: appearance)
-        } else {
-            dot.isHidden = true
-        }
-    }
-}
-
-private final class CalendarDocChip: NSView {
-    private let document: StudiumUnassignedDocument
-    private let onClick: () -> Void
-    private let label = NSTextField(labelWithString: "")
-
-    init(document: StudiumUnassignedDocument, onClick: @escaping () -> Void) {
-        self.document = document
-        self.onClick = onClick
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 5
-        layer?.borderWidth = 1
-        translatesAutoresizingMaskIntoConstraints = false
-
-        label.stringValue = document.title
-        label.font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-
-        toolTip = document.problem != nil
-            ? "\(document.title) · \(document.problem!.germanLabel)"
-            : "\(document.title) (ohne Termin)"
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 19),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
-
-        applyAppearance()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func mouseDown(with event: NSEvent) { onClick() }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyAppearance() }
-
-    private func applyAppearance() {
-        let appearance = effectiveAppearance
-        let hasProblem = (document.problem != nil)
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(
-            hasProblem ? RedesignTheme.dangerSoft : RedesignTheme.bgPill,
-            for: appearance
-        )
-        layer?.borderColor = RedesignTheme.resolveCGColor(
-            hasProblem ? RedesignTheme.dangerBorder : RedesignTheme.borderSubtle,
-            for: appearance
+            hasProblem ? RedesignTheme.dangerBorder : RedesignTheme.borderSubtle, for: appearance
         )
         label.textColor = hasProblem ? RedesignTheme.danger : RedesignTheme.textSecondary
     }
@@ -1428,9 +1126,9 @@ private final class CalendarMonthDayCell: NSView {
     private let isToday: Bool
     private let onOpenDayWeek: (Date) -> Void
 
-    private let dateButton = NSButton()
+    private let dateButton = RingButton()
     private let eventsStack = NSStackView()
-    private(set) var eventViews: [(id: Int, view: CalendarEventView)] = []
+    private(set) var eventViews: [(id: Int, view: CalendarEventTile)] = []
 
     init(
         date: Date,
@@ -1470,10 +1168,7 @@ private final class CalendarMonthDayCell: NSView {
 
         let maxVisible = 3
         for ev in events.prefix(maxVisible) {
-            let chip = CalendarCompactEventChip(
-                event: ev,
-                isSelected: ev.id == selectedEventID
-            ) {
+            let chip = CalendarEventTile(event: ev, kind: .line, isSelected: ev.id == selectedEventID) {
                 onSelectEvent(ev)
             }
             eventViews.append((id: ev.id, view: chip))
@@ -1531,15 +1226,10 @@ private final class CalendarMonthDayCell: NSView {
             layer?.backgroundColor = NSColor.clear.cgColor
         }
 
-        let fg: NSColor
-        if isToday {
-            dateButton.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
-            fg = .white
-        } else {
-            dateButton.layer?.backgroundColor = NSColor.clear.cgColor
-            fg = inCurrentMonth ? RedesignTheme.textPrimary : RedesignTheme.textTertiary
-        }
-
+        // As in the week, today is blue text on its tinted day (K3).
+        let fg = isToday
+            ? RedesignTheme.accentText
+            : (inCurrentMonth ? RedesignTheme.textPrimary : RedesignTheme.textTertiary)
         dateButton.attributedTitle = NSAttributedString(
             string: dateButton.title,
             attributes: [

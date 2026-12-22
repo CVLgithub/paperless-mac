@@ -1,11 +1,10 @@
 import AppKit
 import PaperlessCore
 
-/// Modal sheet dialog (~560×540pt) for manually assigning a document to a Studium event
+/// Modal sheet dialog for manually assigning a document to a Studium event
 /// or explicitly marking it as "Ohne Termin", with live title preview and rename toggle.
-final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+final class StudiumAssignSheetController: DialogController, NSTableViewDataSource, NSTableViewDelegate {
     private static let rowCellID = NSUserInterfaceItemIdentifier("StudiumAssignEventCell")
-    private static var activeControllers: [ObjectIdentifier: StudiumAssignSheetController] = [:]
 
     private enum SelectionChoice: Equatable {
         case none
@@ -37,13 +36,11 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
     private var isSaving: Bool = false
 
     // UI elements
-    private let rootView = AssignSheetRootView()
-    private let titleLabel = NSTextField(labelWithString: "Termin zuordnen")
-    private let docSubtitleLabel = NSTextField(wrappingLabelWithString: "")
-    private let searchField = NSSearchField()
+    private let searchField = PillSearchField(placeholder: "Termine suchen (Name, Titel, Datum)")
     private let unassignedOptionCard = AssignUnassignedOptionView()
     private let scrollView = OverlayScrollView()
-    private let tableView = NSTableView()
+    private let listArea = NSView()
+    private let tableView = FullWidthTableView()
     private let loadingSpinner = NSProgressIndicator()
     private let emptyStateLabel = NSTextField(labelWithString: "")
 
@@ -54,12 +51,9 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
     )
     private let previewHeadingLabel = NSTextField(labelWithString: "Titel-Vorschau")
     private let previewValueLabel = NSTextField(wrappingLabelWithString: "Wähle einen Termin aus, um die Titel-Vorschau zu sehen.")
-    private let renameCheckbox = NSButton(checkboxWithTitle: "Dokumenttitel anpassen", target: nil, action: nil)
+    private let renameCheckbox = RoundCheckbox(title: "Dokumenttitel anpassen")
 
-    private let errorLabel = NSTextField(wrappingLabelWithString: "")
-    private let resetAutoButton = StudiumActionPillButton(title: "Auf Automatisch zurücksetzen", style: .neutral, icon: .restore)
-    private let cancelButton = StudiumActionPillButton(title: "Abbrechen", style: .neutral)
-    private let saveButton = StudiumActionPillButton(title: "Zuordnung speichern", style: .primary)
+    private lazy var resetAutoButton = dialog.addSideButton(title: "Auf Automatisch zurücksetzen", style: .neutral)
 
     init(
         state: AppState,
@@ -78,92 +72,48 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
         self.currentEventId = currentEventId
         self.onCompleted = onCompleted
 
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 540),
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
+        var about = [documentTitle]
+        if let created = documentCreated, !created.isEmpty {
+            about.append(DateFormatting.formatMediumGermanDate(created))
+        }
+        if let name = state.correspondentName(for: correspondentId), !name.isEmpty { about.append(name) }
+        super.init(
+            title: "Termin zuordnen", message: about.joined(separator: " · "),
+            confirmTitle: "Zuordnung speichern", width: 560
         )
-        panel.title = "Termin zuordnen"
-        panel.minSize = NSSize(width: 480, height: 460)
-        panel.isFloatingPanel = false
-        panel.hidesOnDeactivate = false
-
-        super.init(window: panel)
-        setupUI()
+        setupContents()
+        window?.initialFirstResponder = searchField.field
         loadCandidates()
     }
 
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) not supported")
-    }
+    required init?(coder: NSCoder) { fatalError() }
 
-    /// Presents this sheet attached to `hostWindow` (or centered modally if nil) and retains the controller until closed.
-    func presentSheet(from hostWindow: NSWindow?) {
-        guard let sheetWindow = window else { return }
-        let key = ObjectIdentifier(self)
-        Self.activeControllers[key] = self
-
-        if let host = hostWindow {
-            host.beginSheet(sheetWindow) { _ in
-                Self.activeControllers.removeValue(forKey: key)
-            }
-        } else {
-            sheetWindow.center()
-            NSApp.runModal(for: sheetWindow)
-            Self.activeControllers.removeValue(forKey: key)
-        }
-    }
-
-    private func closeSheet() {
-        guard let sheetWindow = window else { return }
-        if let parent = sheetWindow.sheetParent {
-            parent.endSheet(sheetWindow)
-        } else {
-            NSApp.stopModal()
-            sheetWindow.close()
-        }
-    }
+    /// Presents this sheet attached to `hostWindow` (or alone if nil).
+    func presentSheet(from hostWindow: NSWindow?) { present(from: hostWindow) }
 
     // MARK: - Setup
 
-    private func setupUI() {
-        guard let panel = window else { return }
-        panel.contentView = rootView
+    private func setupContents() {
+        searchField.onTextChange = { [weak self] _ in self?.applyFilter() }
+        searchField.onClear = { [weak self] in self?.applyFilter() }
+        searchField.onCancel = { [weak self] in self?.cancel() }
+        dialog.add(searchField)
 
-        titleLabel.font = NSFont.systemFont(ofSize: 17, weight: .bold)
-        titleLabel.textColor = RedesignTheme.textPrimary
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(titleLabel)
+        unassignedOptionCard.onSelect = { [weak self] in self?.selectUnassigned() }
+        unassignedOptionCard.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        dialog.add(unassignedOptionCard, gap: 8)
 
-        var subtitleParts: [String] = [documentTitle]
-        if let created = documentCreated, !created.isEmpty {
-            subtitleParts.append(DateFormatting.formatMediumGermanDate(created))
-        }
-        if let corrName = state.correspondentName(for: correspondentId), !corrName.isEmpty {
-            subtitleParts.append(corrName)
-        }
-        docSubtitleLabel.stringValue = subtitleParts.joined(separator: " · ")
-        docSubtitleLabel.font = RedesignTheme.fontMeta
-        docSubtitleLabel.textColor = RedesignTheme.textSecondary
-        docSubtitleLabel.maximumNumberOfLines = 2
-        docSubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(docSubtitleLabel)
+        setupList()
+        dialog.add(listArea)
+        setupPreview()
+        dialog.add(previewCard)
 
-        searchField.placeholderString = "Termine suchen (Label, Titel, Datum) …"
-        searchField.font = RedesignTheme.fontBody
-        searchField.sendsSearchStringImmediately = true
-        searchField.delegate = self
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(searchField)
+        resetAutoButton.target = self
+        resetAutoButton.action = #selector(resetAutoClicked)
+        dialog.confirmButton.isEnabled = false
+    }
 
-        unassignedOptionCard.onSelect = { [weak self] in
-            self?.selectUnassigned()
-        }
-        unassignedOptionCard.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(unassignedOptionCard)
-
-        // Event candidate table
+    private func setupList() {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("CandidateEventCol"))
         column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
@@ -175,51 +125,56 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
         tableView.delegate = self
         tableView.doubleAction = #selector(tableDoubleClicked)
         tableView.target = self
+        tableView.setAccessibilityLabel("Mögliche Termine")
 
         scrollView.documentView = tableView
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(scrollView)
 
         loadingSpinner.style = .spinning
         loadingSpinner.controlSize = .small
         loadingSpinner.isDisplayedWhenStopped = false
-        loadingSpinner.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(loadingSpinner)
 
         emptyStateLabel.font = RedesignTheme.fontMeta
         emptyStateLabel.textColor = RedesignTheme.textSecondary
         emptyStateLabel.alignment = .center
         emptyStateLabel.isHidden = true
-        emptyStateLabel.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(emptyStateLabel)
 
-        // Preview Card
-        previewCard.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(previewCard)
+        for part in [scrollView, loadingSpinner, emptyStateLabel] as [NSView] {
+            part.translatesAutoresizingMaskIntoConstraints = false
+            listArea.addSubview(part)
+        }
+        NSLayoutConstraint.activate([
+            listArea.heightAnchor.constraint(equalToConstant: 204),
+            scrollView.topAnchor.constraint(equalTo: listArea.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: listArea.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: listArea.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: listArea.trailingAnchor),
+            loadingSpinner.centerXAnchor.constraint(equalTo: listArea.centerXAnchor),
+            loadingSpinner.centerYAnchor.constraint(equalTo: listArea.centerYAnchor),
+            emptyStateLabel.centerXAnchor.constraint(equalTo: listArea.centerXAnchor),
+            emptyStateLabel.centerYAnchor.constraint(equalTo: listArea.centerYAnchor),
+            emptyStateLabel.widthAnchor.constraint(lessThanOrEqualTo: listArea.widthAnchor, constant: -32)
+        ])
+    }
 
+    private func setupPreview() {
         previewHeadingLabel.font = RedesignTheme.fontMicro
         previewHeadingLabel.textColor = RedesignTheme.textSecondary
-        previewHeadingLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewCard.addSubview(previewHeadingLabel)
-
         previewValueLabel.font = RedesignTheme.fontCardTitle
-        previewValueLabel.textColor = RedesignTheme.textPrimary
+        previewValueLabel.textColor = RedesignTheme.textSecondary
         previewValueLabel.maximumNumberOfLines = 2
-        previewValueLabel.translatesAutoresizingMaskIntoConstraints = false
-        previewCard.addSubview(previewValueLabel)
-
-        renameCheckbox.font = RedesignTheme.fontMetaMedium
-        renameCheckbox.state = .off
+        previewValueLabel.preferredMaxLayoutWidth = dialog.contentWidth - 24
         renameCheckbox.isEnabled = false
-        renameCheckbox.translatesAutoresizingMaskIntoConstraints = false
-        previewCard.addSubview(renameCheckbox)
 
+        for part in [previewHeadingLabel, previewValueLabel, renameCheckbox] as [NSView] {
+            part.translatesAutoresizingMaskIntoConstraints = false
+            previewCard.addSubview(part)
+        }
         NSLayoutConstraint.activate([
-            previewHeadingLabel.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 8),
+            previewHeadingLabel.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 10),
             previewHeadingLabel.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 12),
             previewHeadingLabel.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -12),
 
@@ -227,88 +182,10 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
             previewValueLabel.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 12),
             previewValueLabel.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -12),
 
-            renameCheckbox.topAnchor.constraint(equalTo: previewValueLabel.bottomAnchor, constant: 6),
-            renameCheckbox.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 10),
+            renameCheckbox.topAnchor.constraint(equalTo: previewValueLabel.bottomAnchor, constant: 8),
+            renameCheckbox.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 12),
             renameCheckbox.trailingAnchor.constraint(lessThanOrEqualTo: previewCard.trailingAnchor, constant: -12),
-            renameCheckbox.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -8)
-        ])
-
-        errorLabel.font = RedesignTheme.fontMeta
-        errorLabel.textColor = RedesignTheme.danger
-        errorLabel.maximumNumberOfLines = 2
-        errorLabel.isHidden = true
-        errorLabel.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(errorLabel)
-
-        // Footer buttons
-        resetAutoButton.pillHeight = 30
-        resetAutoButton.target = self
-        resetAutoButton.action = #selector(resetAutoClicked)
-        resetAutoButton.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(resetAutoButton)
-
-        cancelButton.pillHeight = 30
-        cancelButton.keyEquivalent = "\u{1b}"
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelClicked)
-        cancelButton.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(cancelButton)
-
-        saveButton.pillHeight = 30
-        saveButton.keyEquivalent = "\r"
-        saveButton.isEnabled = false
-        saveButton.target = self
-        saveButton.action = #selector(saveClicked)
-        saveButton.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(saveButton)
-
-        NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: rootView.topAnchor, constant: 18),
-            titleLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
-            titleLabel.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
-
-            docSubtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-            docSubtitleLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
-            docSubtitleLabel.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
-
-            searchField.topAnchor.constraint(equalTo: docSubtitleLabel.bottomAnchor, constant: 12),
-            searchField.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
-            searchField.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
-
-            unassignedOptionCard.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
-            unassignedOptionCard.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
-            unassignedOptionCard.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
-            unassignedOptionCard.heightAnchor.constraint(equalToConstant: 42),
-
-            scrollView.topAnchor.constraint(equalTo: unassignedOptionCard.bottomAnchor, constant: 8),
-            scrollView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
-            scrollView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
-            scrollView.bottomAnchor.constraint(equalTo: previewCard.topAnchor, constant: -10),
-
-            loadingSpinner.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
-            loadingSpinner.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
-
-            emptyStateLabel.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
-            emptyStateLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
-            emptyStateLabel.leadingAnchor.constraint(greaterThanOrEqualTo: scrollView.leadingAnchor, constant: 16),
-            emptyStateLabel.trailingAnchor.constraint(lessThanOrEqualTo: scrollView.trailingAnchor, constant: -16),
-
-            previewCard.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
-            previewCard.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
-            previewCard.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -6),
-
-            errorLabel.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
-            errorLabel.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
-            errorLabel.bottomAnchor.constraint(equalTo: saveButton.topAnchor, constant: -10),
-
-            resetAutoButton.leadingAnchor.constraint(equalTo: rootView.leadingAnchor, constant: 20),
-            resetAutoButton.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -16),
-
-            saveButton.trailingAnchor.constraint(equalTo: rootView.trailingAnchor, constant: -20),
-            saveButton.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -16),
-
-            cancelButton.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -8),
-            cancelButton.bottomAnchor.constraint(equalTo: rootView.bottomAnchor, constant: -16)
+            renameCheckbox.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -10)
         ])
     }
 
@@ -317,7 +194,6 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
     private func loadCandidates() {
         loadingSpinner.startAnimation(nil)
         emptyStateLabel.isHidden = true
-        errorLabel.isHidden = true
 
         let group = DispatchGroup()
         var moduleEvents: [StudiumEvent] = []
@@ -387,8 +263,7 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
             )
 
             if let err = loadError, self.allEvents.isEmpty {
-                self.errorLabel.stringValue = err
-                self.errorLabel.isHidden = false
+                self.showError(err)
             }
 
             self.applyFilter()
@@ -450,9 +325,9 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
     private func updateSaveButtonState() {
         switch selection {
         case .none:
-            saveButton.isEnabled = false
+            dialog.confirmButton.isEnabled = false
         case .unassigned, .event:
-            saveButton.isEnabled = !isSaving
+            dialog.confirmButton.isEnabled = !isSaving
         }
     }
 
@@ -463,10 +338,11 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
         previewValueLabel.stringValue = "Titel-Vorschau wird geladen …"
         previewValueLabel.textColor = RedesignTheme.textSecondary
         renameCheckbox.isEnabled = false
-        renameCheckbox.state = .off
+        renameCheckbox.isOn = false
 
         state.previewStudiumDocumentAssignment(documentId: documentId, eventId: eventId) { [weak self] result in
             guard let self = self, gen == self.previewGeneration else { return }
+            defer { self.fitHeight() }
             switch result {
             case .success(let preview):
                 let proposed = preview.proposedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -475,24 +351,24 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
                     self.previewValueLabel.stringValue = proposed
                     self.previewValueLabel.textColor = RedesignTheme.textPrimary
                     self.renameCheckbox.isEnabled = true
-                    self.renameCheckbox.state = .on
+                    self.renameCheckbox.isOn = true
                 } else if let proposed = proposed, !proposed.isEmpty {
                     self.proposedTitle = proposed
                     self.previewValueLabel.stringValue = "\(proposed) (entspricht aktuellem Titel)"
                     self.previewValueLabel.textColor = RedesignTheme.textSecondary
                     self.renameCheckbox.isEnabled = false
-                    self.renameCheckbox.state = .off
+                    self.renameCheckbox.isOn = false
                 } else {
                     self.previewValueLabel.stringValue = "Kein geänderter Titelvorschlag für diese Auswahl."
                     self.previewValueLabel.textColor = RedesignTheme.textSecondary
                     self.renameCheckbox.isEnabled = false
-                    self.renameCheckbox.state = .off
+                    self.renameCheckbox.isOn = false
                 }
             case .failure:
                 self.previewValueLabel.stringValue = "Titel-Vorschau nicht verfügbar."
                 self.previewValueLabel.textColor = RedesignTheme.textSecondary
                 self.renameCheckbox.isEnabled = false
-                self.renameCheckbox.state = .off
+                self.renameCheckbox.isOn = false
             }
         }
     }
@@ -520,7 +396,7 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
         selectEvent(filteredEvents[row])
     }
 
-    @objc private func saveClicked() {
+    override func confirm() {
         guard !isSaving else { return }
         let targetEventId: Int?
         switch selection {
@@ -532,9 +408,9 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
             targetEventId = ev.id
         }
 
-        let shouldRename = renameCheckbox.isEnabled && renameCheckbox.state == .on
+        let shouldRename = renameCheckbox.isEnabled && renameCheckbox.isOn
         setSaving(true)
-        errorLabel.isHidden = true
+        showError(nil)
 
         state.setStudiumDocumentAssignment(
             documentId: documentId,
@@ -547,10 +423,9 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
             case .success(let assignment):
                 self.state.showToast(targetEventId == nil ? "Als „Ohne Termin“ gespeichert." : "Zuordnung gespeichert.")
                 self.onCompleted(assignment)
-                self.closeSheet()
+                self.closeDialog()
             case .failure(let err):
-                self.errorLabel.stringValue = err.userMessage
-                self.errorLabel.isHidden = false
+                self.showError(err.userMessage)
             }
         }
     }
@@ -558,7 +433,7 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
     @objc private func resetAutoClicked() {
         guard !isSaving else { return }
         setSaving(true)
-        errorLabel.isHidden = true
+        showError(nil)
 
         state.resetStudiumDocumentAssignment(documentId: documentId) { [weak self] result in
             guard let self = self else { return }
@@ -567,29 +442,18 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
             case .success(let assignment):
                 self.state.showToast("Zuordnung auf Automatisch zurückgesetzt.")
                 self.onCompleted(assignment)
-                self.closeSheet()
+                self.closeDialog()
             case .failure(let err):
-                self.errorLabel.stringValue = err.userMessage
-                self.errorLabel.isHidden = false
+                self.showError(err.userMessage)
             }
         }
-    }
-
-    @objc private func cancelClicked() {
-        closeSheet()
     }
 
     private func setSaving(_ saving: Bool) {
         isSaving = saving
         resetAutoButton.isEnabled = !saving
-        cancelButton.isEnabled = !saving
+        dialog.cancelButton.isEnabled = !saving
         updateSaveButtonState()
-    }
-
-    // MARK: - NSSearchFieldDelegate
-
-    func controlTextDidChange(_ obj: Notification) {
-        applyFilter()
     }
 
     // MARK: - NSTableViewDataSource & Delegate
@@ -630,44 +494,25 @@ final class StudiumAssignSheetController: NSWindowController, NSTableViewDataSou
 
 // MARK: - Private Sheet Subviews
 
-private final class AssignSheetRootView: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        applyAppearance()
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) not supported")
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
-    private func applyAppearance() {
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgCanvas, for: effectiveAppearance)
-    }
-}
-
-private final class AssignUnassignedOptionView: NSView {
+private final class AssignUnassignedOptionView: PlainButton {
     var onSelect: (() -> Void)?
     var isSelectedState: Bool = false {
-        didSet { applyAppearance() }
+        didSet {
+            updateColors()
+            setAccessibilityValue(isSelectedState ? "Ausgewählt" : "")
+        }
     }
 
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "Ohne Termin (bewusst nicht zuordnen)")
     private let checkView = NSImageView()
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = RedesignTheme.radiusSM
+    init() {
+        super.init(cornerRadius: RedesignTheme.radiusSM)
         layer?.borderWidth = 1
+        target = self
+        action = #selector(picked)
+        setAccessibilityLabel(titleLabel.stringValue)
 
         iconView.image = VectorIcons.icon(.close, size: 12, template: true)
         iconView.contentTintColor = RedesignTheme.textSecondary
@@ -701,41 +546,16 @@ private final class AssignUnassignedOptionView: NSView {
             checkView.heightAnchor.constraint(equalToConstant: 14)
         ])
 
-        applyAppearance()
+        updateColors()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) not supported")
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
+    @objc private func picked() { onSelect?() }
 
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        applyAppearance()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        applyAppearance()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        onSelect?()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
-    private func applyAppearance() {
+    override func updateColors() {
         let appearance = effectiveAppearance
         checkView.isHidden = !isSelectedState
         if isSelectedState {

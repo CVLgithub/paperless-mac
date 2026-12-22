@@ -78,6 +78,9 @@ enum RedesignTheme {
     static let danger = dynamic(light: hex(0xD93025), dark: hex(0xFF5A5F))
     static let dangerSoft = dynamic(light: hex(0xD93025, alpha: 0.10), dark: hex(0xFF5A5F, alpha: 0.15))
     static let dangerBorder = dynamic(light: hex(0xD93025, alpha: 0.24), dark: hex(0xFF5A5F, alpha: 0.30))
+    /// Ground of a red button: dark enough for white text in both appearances.
+    static let dangerFill = dynamic(light: hex(0xD93025), dark: hex(0xD93B3F))
+    static let dangerFillHover = dynamic(light: hex(0xB9261C), dark: hex(0xE54A4F))
     static let success = dynamic(light: hex(0x16A34A), dark: hex(0x22C55E))
     static let successSoft = dynamic(light: hex(0x16A34A, alpha: 0.12), dark: hex(0x22C55E, alpha: 0.18))
     static let successBorder = dynamic(light: hex(0x16A34A, alpha: 0.26), dark: hex(0x22C55E, alpha: 0.32))
@@ -100,6 +103,10 @@ enum RedesignTheme {
     enum ButtonStyle: Equatable {
         /// Blue primary call-to-action (white text & icon).
         case primary
+        /// Red main action that deletes something (white text).
+        case destructive
+        /// Soft red button that leads to such an action.
+        case dangerSoft
         /// Soft blue active / highlighted control.
         case accentSoft
         /// Subtle neutral pill with text.

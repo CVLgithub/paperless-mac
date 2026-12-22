@@ -317,10 +317,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func showAbout() {
-        let alert = NSAlert()
-        alert.messageText = "Paperless für macOS"
-        alert.informativeText = "Native AppKit- & PDFKit-App für macOS 10.15 Catalina (x86_64).\n\nVollständige Paperless-ngx API v10 Unterstützung inkl. Upload, Metadaten-Bearbeitung, Versionen, PDF-Seiten-Editor, Bulk-Aktionen, Verwaltung und Studium-Integration."
-        alert.runModal()
+        ConfirmDialog.tell(
+            "Paperless für macOS",
+            message: "Native App für macOS 10.15 Catalina und neuer.\n\nDokumente lesen, bearbeiten, hochladen und verwalten, PDF-Seiten ordnen und beschriften, Termine im Studium zuordnen.",
+            in: mainWindowController?.window
+        )
     }
 
     @objc private func openLogin() { mainWindowController?.presentLoginSheet(showsCancel: true) }

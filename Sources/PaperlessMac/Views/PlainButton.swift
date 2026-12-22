@@ -1,8 +1,8 @@
 import AppKit
 
 /// A button that is made of its own subviews, placed by hand. It brings what every button needs:
-/// mouse and keyboard, a focus ring in its own shape, and VoiceOver as soon as it has a label.
-class PlainButton: NSButton {
+/// mouse and keyboard, the focus ring, and VoiceOver as soon as it has a label.
+class PlainButton: RingButton {
     let cornerRadius: CGFloat
     private var hover: HoverTracker?
     private(set) var isHovered = false {
@@ -15,14 +15,13 @@ class PlainButton: NSButton {
         isBordered = false
         title = ""
         imagePosition = .noImage
-        wantsLayer = true
         layer?.cornerRadius = cornerRadius
         hover = HoverTracker(self) { [weak self] in self?.isHovered = $0 }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Called for hover, focus and a new appearance.
+    /// Called for hover and a new appearance.
     func updateColors() {}
 
     /// The mouse sends no event if the button moved away below it.
@@ -41,15 +40,11 @@ class PlainButton: NSButton {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override var focusRingRadius: CGFloat { cornerRadius }
+
     override func setFrameSize(_ newSize: NSSize) {
         if newSize != frame.size { needsLayout = true }
         super.setFrameSize(newSize)
-    }
-
-    override var focusRingMaskBounds: NSRect { bounds }
-
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius).fill()
     }
 
     override func viewDidChangeEffectiveAppearance() {

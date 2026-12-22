@@ -30,6 +30,8 @@ public struct StudiumPositionedEvent: Equatable {
 public struct StudiumCalendarHeading: Equatable {
     /// Big heading: the month(s) shown, e.g. `"November / Dezember 2026"`.
     public let main: String
+    /// The same for narrow windows, longest first, e.g. `"Nov. / Dez. 2026"`.
+    public let shorter: [String]
     /// Week view only: `"KW 49"`.
     public let week: String
     /// Week view only: `"30. Nov. – 6. Dez."`.
@@ -38,8 +40,11 @@ public struct StudiumCalendarHeading: Equatable {
     public let relative: String
     public let isCurrent: Bool
 
-    public init(main: String, week: String, days: String, relative: String, isCurrent: Bool) {
+    public init(
+        main: String, shorter: [String] = [], week: String, days: String, relative: String, isCurrent: Bool
+    ) {
         self.main = main
+        self.shorter = shorter
         self.week = week
         self.days = days
         self.relative = relative
@@ -659,12 +664,18 @@ public enum StudiumLogic {
         let ey = eComps.year ?? 1970
 
         let main: String
+        var shorter: [String] = []
         if sm == em && sy == ey {
             main = "\(monthNames[sm]) \(sy)"
-        } else if sy == ey {
-            main = "\(monthNames[sm]) / \(monthNames[em]) \(ey)"
         } else {
-            main = "\(monthNames[sm]) \(sy) / \(monthNames[em]) \(ey)"
+            let brief = "\(shortMonth(sm)) / \(shortMonth(em)) \(ey)"
+            if sy == ey {
+                main = "\(monthNames[sm]) / \(monthNames[em]) \(ey)"
+                shorter = [brief]
+            } else {
+                main = "\(monthNames[sm]) \(sy) / \(monthNames[em]) \(ey)"
+                shorter = ["\(shortMonth(sm)) \(sy) / \(shortMonth(em)) \(ey)", brief]
+            }
         }
 
         let days: String
@@ -680,6 +691,7 @@ public enum StudiumLogic {
 
         return StudiumCalendarHeading(
             main: main,
+            shorter: shorter,
             week: "KW \(isoWeek(date, calendar: calendar))",
             days: days,
             relative: relativeLabel(weekDiff, ("diese Woche", "nächste Woche", "letzte Woche", "Wochen")),
@@ -1235,6 +1247,65 @@ public enum StudiumLogic {
             if tL != tR { return tL < tR }
             return lhs.id < rhs.id
         }
+    }
+
+    /// Problems that can be solved by picking an event close to the document's date.
+    public static func offersEvents(_ problem: StudiumProblemType?) -> Bool {
+        problem == .noEvent || problem == .ambiguous
+    }
+
+    /// Days whose events are needed to offer some for these problems.
+    public static func suggestionPeriod(for items: [StudiumProblemItem]) -> (start: String, end: String)? {
+        let days = items.filter { offersEvents($0.problem) }
+            .map { String($0.document.created.prefix(10)) }
+            .filter { parseDateKey($0) != nil }
+            .sorted()
+        guard let first = days.first, let last = days.last else { return nil }
+        return (
+            shiftDayKey(first, days: -dateCandidateWindowDays), shiftDayKey(last, days: dateCandidateWindowDays)
+        )
+    }
+
+    /// Events of the document's module to offer in the list of problems, by document: those of the same
+    /// day if there are several, otherwise the nearest ones up to a week away.
+    public static func problemSuggestions(
+        items: [StudiumProblemItem],
+        documents: [StudiumCandidateDocument],
+        events: [StudiumEvent],
+        series: [StudiumSeries]
+    ) -> [Int: [StudiumEvent]] {
+        let documentsByID = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        var result: [Int: [StudiumEvent]] = [:]
+        for item in items where offersEvents(item.problem) {
+            guard let known = documentsByID[item.document.id], let module = known.correspondent else { continue }
+            let candidate = StudiumCandidateDocument(
+                id: known.id, documentType: known.documentType, tags: known.tags,
+                created: item.document.created, correspondent: module
+            )
+            let ofModule = events.filter { $0.series?.correspondent == module }
+            result[known.id] = item.problem == .ambiguous
+                ? dayCandidates(events: ofModule, series: series, document: candidate)
+                : dateCandidates(events: ofModule, series: series, document: candidate)
+        }
+        return result
+    }
+
+    /// `AuD · ÜB 05 · 14:00–15:30`; with the day if the event is on another one.
+    public static func suggestionTitle(
+        _ event: StudiumEvent, for problem: StudiumProblemType?, calendar: Calendar = .current
+    ) -> String {
+        let parts = [
+            eventTitle(event),
+            problem == .ambiguous ? "" : eventDayLabel(event, calendar: calendar),
+            formatTimeRange(event, calendar: calendar)
+        ]
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// What speaks against an offered event.
+    public static func suggestionNote(_ event: StudiumEvent, documentId: Int) -> String? {
+        if event.cancelled { return "ausgefallen" }
+        return hasOtherNote(in: event, excludingDocumentId: documentId) ? "hat schon Mitschrift" : nil
     }
 
     public static func hasOtherNote(in event: StudiumEvent, excludingDocumentId: Int) -> Bool {

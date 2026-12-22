@@ -1105,18 +1105,14 @@ final class AppState {
         reloadDocuments()
     }
 
-    func toggleTagFilter(_ id: Int) {
-        if selectedTagIDs.contains(id) {
-            selectedTagIDs.remove(id)
-        } else {
-            selectedTagIDs.insert(id)
-        }
-        recordNavigationHistory()
-        reloadDocuments()
-    }
-
-    func updateAdvancedFilter(_ filter: AdvancedFilterState) {
+    /// - Parameter searchText: Text for a new kind of search, if it changes along with it.
+    func updateAdvancedFilter(_ filter: AdvancedFilterState, searchText newText: String? = nil) {
+        guard filter != advancedFilter || (newText ?? searchText) != searchText else { return }
         advancedFilter = filter
+        if let text = newText {
+            searchDebounceItem?.cancel()
+            searchText = text
+        }
         recordNavigationHistory()
         reloadDocuments()
     }
@@ -1185,10 +1181,7 @@ final class AppState {
             rules.append(FilterRule(ruleType: FilterRuleID.doesNotHaveDocumentType, value: String(id)))
         }
         rules.append(contentsOf: advancedFilter.toFilterRules())
-        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            rules.append(FilterRule(ruleType: FilterRuleID.simpleText, value: trimmed))
-        }
+        if let rule = advancedFilter.searchKind.rule(for: searchText) { rules.append(rule) }
         if let moreLike = moreLikeDocumentID {
             rules.append(FilterRule(ruleType: FilterRuleID.fulltextMoreLike, value: String(moreLike)))
         }
@@ -1631,7 +1624,7 @@ final class AppState {
             excludedCorrespondentIDs: correspondentFilter.excluded,
             selectedDocumentTypeIDs: effectiveDocTypes,
             excludedDocumentTypeIDs: documentTypeFilter.excluded,
-            advancedFilter: advancedFilter.isEmpty ? nil : advancedFilter,
+            advancedFilter: advancedFilter,
             sortField: sortField.rawValue,
             sortReverse: sortReverse
         )
@@ -3469,6 +3462,73 @@ final class AppState {
         studiumClient.fetchProblems(completion: deliver(to: completion))
     }
 
+    /// Events that can be offered for documents without one, by document; nothing if they could not be loaded.
+    func fetchStudiumSuggestions(
+        for items: [StudiumProblemItem], completion: @escaping ([Int: [StudiumEvent]]?) -> Void
+    ) {
+        let wanted = items.filter { StudiumLogic.offersEvents($0.problem) }
+        guard !wanted.isEmpty, let period = StudiumLogic.suggestionPeriod(for: wanted) else {
+            DispatchQueue.main.async { completion([:]) }
+            return
+        }
+        let group = DispatchGroup()
+        var series: [StudiumSeries]?
+        var events: [StudiumEvent]?
+        var documents: [StudiumCandidateDocument]?
+
+        group.enter()
+        fetchStudiumSeries { result in
+            series = try? result.get()
+            group.leave()
+        }
+        group.enter()
+        fetchStudiumEvents(query: StudiumEventQuery(start: period.start, end: period.end)) { result in
+            events = try? result.get()
+            group.leave()
+        }
+        group.enter()
+        fetchCandidateDocuments(for: wanted) { found in
+            documents = found
+            group.leave()
+        }
+        group.notify(queue: .main) {
+            guard let series = series, let events = events, let documents = documents else { return completion(nil) }
+            completion(StudiumLogic.problemSuggestions(
+                items: wanted, documents: documents, events: events, series: series
+            ))
+        }
+    }
+
+    /// The list of problems has neither the module's number nor the tags of a document.
+    private func fetchCandidateDocuments(
+        for items: [StudiumProblemItem], completion: @escaping ([StudiumCandidateDocument]?) -> Void
+    ) {
+        if isDemoMode {
+            let documents = items.map { item in
+                StudiumCandidateDocument(
+                    id: item.document.id, documentType: item.document.documentType, tags: [],
+                    created: item.document.created,
+                    correspondent: studiumModules.first { $0.name == item.document.correspondentName }?.id
+                )
+            }
+            DispatchQueue.main.async { completion(documents) }
+            return
+        }
+        // Everything beyond that is still assigned with "Termin wählen …".
+        let ids = items.prefix(100).map { String($0.document.id) }
+        apiClient.fetchDocuments(
+            page: 1, pageSize: ids.count, extraQuery: ["id__in": ids.joined(separator: ",")],
+            completion: deliver(to: { (result: Result<Results<PaperlessDocument>, PaperlessAPIError>) in
+                completion((try? result.get())?.results.map { document in
+                    StudiumCandidateDocument(
+                        id: document.id, documentType: document.documentType, tags: document.tags,
+                        created: document.created, correspondent: document.correspondent
+                    )
+                })
+            })
+        )
+    }
+
     func fetchStudiumDismissedHints(completion: @escaping (Result<[StudiumProblemItem], PaperlessAPIError>) -> Void) {
         if isDemoMode {
             DispatchQueue.main.async { completion(.success(self.studiumDemoStore.dismissedHints())) }
@@ -3733,9 +3793,8 @@ final class AppState {
             params["document_type__id__none"] = documentTypeFilter.excluded.sorted().map(String.init).joined(separator: ",")
         }
 
-        let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedSearch.isEmpty {
-            params[FilterRuleID.simpleTextParameter] = trimmedSearch
+        if let rule = advancedFilter.searchKind.rule(for: searchText) {
+            params.merge(FilterRules.queryParams(from: [rule])) { $1 }
         }
 
         if let moreLike = moreLikeDocumentID {

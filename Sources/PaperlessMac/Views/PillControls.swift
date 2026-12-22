@@ -3,10 +3,57 @@ import QuartzCore
 
 // MARK: - Shared Pill Buttons (G4)
 
-/// Rounded pill or circular icon button supporting all four design-system styles:
-/// `.primary` (blue CTA), `.accentSoft` (active soft blue), `.neutral` (subtle gray pill),
-/// and `.surface` (opaque white/dark surface with cached `Shadow.pill`, Catalina-safe).
-final class PillIconButton: NSButton {
+/// Colours of a button in one of the common styles.
+private struct ButtonLook {
+    let fill: NSColor
+    let border: NSColor?
+    let text: NSColor
+    let weight: NSFont.Weight
+
+    init(_ style: RedesignTheme.ButtonStyle, isHovered: Bool) {
+        switch style {
+        case .primary:
+            fill = isHovered ? RedesignTheme.accentHover : RedesignTheme.accent
+            border = nil
+            text = .white
+            weight = .semibold
+        case .destructive:
+            fill = isHovered ? RedesignTheme.dangerFillHover : RedesignTheme.dangerFill
+            border = nil
+            text = .white
+            weight = .semibold
+        case .accentSoft:
+            fill = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
+            border = RedesignTheme.accent.faded(0.28)
+            text = RedesignTheme.accentText
+            weight = .semibold
+        case .dangerSoft:
+            fill = isHovered ? RedesignTheme.danger.faded(0.20) : RedesignTheme.dangerSoft
+            border = RedesignTheme.dangerBorder
+            text = RedesignTheme.danger
+            weight = .semibold
+        case .neutral:
+            fill = isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill
+            border = RedesignTheme.borderSubtle
+            text = RedesignTheme.textPrimary
+            weight = .medium
+        case .surface:
+            fill = isHovered ? RedesignTheme.bgSurfaceHover : RedesignTheme.bgSurface
+            border = RedesignTheme.borderSubtle
+            text = RedesignTheme.textPrimary
+            weight = .medium
+        }
+    }
+
+    func apply(to layer: CALayer?, appearance: NSAppearance) {
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(fill, for: appearance)
+        layer?.borderWidth = border == nil ? 0 : 1
+        layer?.borderColor = border.map { RedesignTheme.resolveCGColor($0, for: appearance) }
+    }
+}
+
+/// Rounded pill or circular icon button in one of the common styles.
+final class PillIconButton: RingButton {
     var style: RedesignTheme.ButtonStyle {
         didSet {
             if style != oldValue { applyColors() }
@@ -86,6 +133,24 @@ final class PillIconButton: NSButton {
         updateShadowPathIfNeeded()
     }
 
+    private func showShadow(_ isShown: Bool) {
+        if isShown {
+            if shadow == nil {
+                shadow = NSShadow()
+                lastShadowSize = .zero
+            }
+            RedesignTheme.Shadow.pill.apply(to: layer, appearance: effectiveAppearance)
+            updateShadowPathIfNeeded()
+        } else if shadow != nil {
+            shadow = nil
+            layer?.shadowOpacity = 0
+        }
+    }
+
+    override var isEnabled: Bool {
+        didSet { if isEnabled != oldValue { alphaValue = isEnabled ? 1 : 0.45 } }
+    }
+
     private func updateShadowPathIfNeeded() {
         guard shadow != nil, bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
@@ -118,62 +183,11 @@ final class PillIconButton: NSButton {
     private func applyColors() {
         let appearance = effectiveAppearance
         let effectiveStyle: RedesignTheme.ButtonStyle = isActiveState ? .accentSoft : style
-        let foreground: NSColor
-        let titleWeight: NSFont.Weight
-
-        switch effectiveStyle {
-        case .primary:
-            if shadow != nil { shadow = nil }
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.accentHover : RedesignTheme.accent,
-                for: appearance
-            )
-            layer?.borderWidth = 0
-            layer?.borderColor = NSColor.clear.cgColor
-            layer?.shadowOpacity = 0
-            foreground = .white
-            titleWeight = .semibold
-
-        case .accentSoft:
-            if shadow != nil { shadow = nil }
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
-                for: appearance
-            )
-            layer?.borderWidth = 1
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.28), for: appearance)
-            layer?.shadowOpacity = 0
-            foreground = RedesignTheme.accentText
-            titleWeight = .semibold
-
-        case .neutral:
-            if shadow != nil { shadow = nil }
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill,
-                for: appearance
-            )
-            layer?.borderWidth = 1
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-            layer?.shadowOpacity = 0
-            foreground = isIconTrailing && !isHovered ? RedesignTheme.textSecondary : RedesignTheme.textPrimary
-            titleWeight = .medium
-
-        case .surface:
-            if shadow == nil {
-                shadow = NSShadow()
-                lastShadowSize = .zero
-            }
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.bgSurfaceHover : RedesignTheme.bgSurface,
-                for: appearance
-            )
-            layer?.borderWidth = 1
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-            RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
-            updateShadowPathIfNeeded()
-            foreground = isHovered ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
-            titleWeight = .medium
-        }
+        let look = ButtonLook(effectiveStyle, isHovered: isHovered)
+        look.apply(to: layer, appearance: appearance)
+        showShadow(effectiveStyle == .surface)
+        let isQuiet = effectiveStyle == .surface || (effectiveStyle == .neutral && isIconTrailing)
+        let foreground = isQuiet && !isHovered ? RedesignTheme.textSecondary : look.text
 
         contentTintColor = foreground
         if rawTitle.isEmpty {
@@ -185,17 +199,17 @@ final class PillIconButton: NSButton {
             attributedTitle = NSAttributedString(
                 string: isIconTrailing ? rawTitle + " " : " " + rawTitle,
                 attributes: [
-                    .font: NSFont.systemFont(ofSize: 12.5, weight: titleWeight),
+                    .font: NSFont.systemFont(ofSize: 12.5, weight: look.weight),
                     // On white only the icon is grey, as in the web interface.
-                    .foregroundColor: effectiveStyle == .surface ? RedesignTheme.textPrimary : foreground
+                    .foregroundColor: effectiveStyle == .surface ? look.text : foreground
                 ]
             )
         }
     }
 }
 
-/// Rounded text pill button supporting all four design-system styles (G4).
-final class PillTextButton: NSButton {
+/// Rounded text pill in one of the common styles (G4).
+final class PillTextButton: RingButton {
     var style: RedesignTheme.ButtonStyle {
         didSet {
             if style != oldValue { applyColors() }
@@ -207,10 +221,20 @@ final class PillTextButton: NSButton {
     private var tracking: NSTrackingArea?
     private var lastShadowSize: NSSize = .zero
     private var rawTitle: String
+    /// Small grey words behind the title.
+    private let note: String?
+    /// In place of a target with an action.
+    var onClick: (() -> Void)? {
+        didSet {
+            target = self
+            action = #selector(clicked)
+        }
+    }
 
-    init(title: String, style: RedesignTheme.ButtonStyle, height: CGFloat = 32) {
+    init(title: String, note: String? = nil, style: RedesignTheme.ButtonStyle, height: CGFloat = 32) {
         self.style = style
         self.buttonHeight = height
+        self.note = note
         self.rawTitle = title
         super.init(frame: .zero)
         self.title = title
@@ -227,6 +251,8 @@ final class PillTextButton: NSButton {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func clicked() { onClick?() }
 
     func setTitle(_ newTitle: String) {
         guard rawTitle != newTitle else { return }
@@ -246,6 +272,24 @@ final class PillTextButton: NSButton {
         updateShadowPathIfNeeded()
     }
 
+    private func showShadow(_ isShown: Bool) {
+        if isShown {
+            if shadow == nil {
+                shadow = NSShadow()
+                lastShadowSize = .zero
+            }
+            RedesignTheme.Shadow.pill.apply(to: layer, appearance: effectiveAppearance)
+            updateShadowPathIfNeeded()
+        } else if shadow != nil {
+            shadow = nil
+            layer?.shadowOpacity = 0
+        }
+    }
+
+    override var isEnabled: Bool {
+        didSet { if isEnabled != oldValue { alphaValue = isEnabled ? 1 : 0.45 } }
+    }
+
     private func updateShadowPathIfNeeded() {
         guard shadow != nil, bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
@@ -277,70 +321,23 @@ final class PillTextButton: NSButton {
 
     private func applyColors() {
         let appearance = effectiveAppearance
-        let foreground: NSColor
-        let weight: NSFont.Weight
+        let look = ButtonLook(style, isHovered: isHovered && isEnabled)
+        look.apply(to: layer, appearance: appearance)
+        showShadow(style == .surface)
 
-        switch style {
-        case .primary:
-            if shadow != nil { shadow = nil }
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.accentHover : RedesignTheme.accent,
-                for: appearance
-            )
-            layer?.borderWidth = 0
-            layer?.borderColor = NSColor.clear.cgColor
-            layer?.shadowOpacity = 0
-            foreground = .white
-            weight = .semibold
-
-        case .accentSoft:
-            if shadow != nil { shadow = nil }
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
-                for: appearance
-            )
-            layer?.borderWidth = 1
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.28), for: appearance)
-            layer?.shadowOpacity = 0
-            foreground = RedesignTheme.accentText
-            weight = .semibold
-
-        case .neutral:
-            if shadow != nil { shadow = nil }
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill,
-                for: appearance
-            )
-            layer?.borderWidth = 1
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-            layer?.shadowOpacity = 0
-            foreground = RedesignTheme.textPrimary
-            weight = .medium
-
-        case .surface:
-            if shadow == nil {
-                shadow = NSShadow()
-                lastShadowSize = .zero
-            }
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.bgSurfaceHover : RedesignTheme.bgSurface,
-                for: appearance
-            )
-            layer?.borderWidth = 1
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-            RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
-            updateShadowPathIfNeeded()
-            foreground = RedesignTheme.textPrimary
-            weight = .medium
-        }
-
-        attributedTitle = NSAttributedString(
+        let text = NSMutableAttributedString(
             string: rawTitle,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 12.5, weight: weight),
-                .foregroundColor: foreground
+                .font: NSFont.systemFont(ofSize: 12.5, weight: look.weight),
+                .foregroundColor: look.text
             ]
         )
+        if let note = note {
+            text.append(NSAttributedString(string: "  \(note)", attributes: [
+                .font: NSFont.systemFont(ofSize: 11), .foregroundColor: RedesignTheme.textSecondary
+            ]))
+        }
+        attributedTitle = text
     }
 }
 
@@ -409,7 +406,7 @@ final class SurfacePillGroupView: NSView {
 }
 
 /// Circular 28×28 icon button inside a `SurfacePillGroupView`.
-final class PillGroupItemButton: NSButton {
+final class PillGroupItemButton: RingButton {
     var isActiveState: Bool = false {
         didSet {
             if isActiveState != oldValue { applyColors() }
@@ -506,7 +503,7 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
     private let shortcutChip = NSView()
     private let shortcutLabel = NSTextField(labelWithString: "")
     private let clearButton = NSButton()
-    private let focusRingLayer = CAShapeLayer()
+    private let ring = FocusRing()
 
     private var isFocused = false
     private var lastLayoutSize: NSSize = .zero
@@ -536,6 +533,9 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// What takes the keyboard, for windows that open with it.
+    var field: NSTextField { textField }
+
     func focus() {
         window?.makeFirstResponder(textField)
     }
@@ -560,11 +560,6 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
         layer?.masksToBounds = false
         layer?.cornerRadius = pillHeight / 2
         layer?.borderWidth = 1
-
-        focusRingLayer.fillColor = nil
-        focusRingLayer.lineWidth = 3
-        focusRingLayer.isHidden = true
-        layer?.addSublayer(focusRingLayer)
 
         searchIcon.image = VectorIcons.icon(.search, size: 14, template: true)
         searchIcon.contentTintColor = RedesignTheme.textTertiary
@@ -670,13 +665,11 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
         guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(pillHeight / 2, bounds.width / 2, bounds.height / 2)
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        let ringRect = bounds.insetBy(dx: -1.5, dy: -1.5)
-        let ringRadius = radius + 1.5
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        focusRingLayer.frame = bounds
-        focusRingLayer.path = CGPath(roundedRect: ringRect, cornerWidth: ringRadius, cornerHeight: ringRadius, transform: nil)
-        CATransaction.commit()
+        if isFocused { showRing() }
+    }
+
+    private func showRing() {
+        ring.show(on: layer, around: bounds, cornerRadius: pillHeight / 2, appearance: effectiveAppearance)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -694,10 +687,9 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
         if isFocused {
             if shadow != nil { shadow = nil }
             layer?.shadowOpacity = 0
-            focusRingLayer.strokeColor = RedesignTheme.resolveCGColor(RedesignTheme.accentRing, for: appearance)
-            focusRingLayer.isHidden = false
+            showRing()
         } else {
-            focusRingLayer.isHidden = true
+            ring.hide()
             if shadow == nil {
                 shadow = NSShadow()
                 lastLayoutSize = .zero
@@ -851,6 +843,7 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
                 btn.tag = index
                 btn.target = self
                 btn.action = #selector(segmentClicked(_:))
+                btn.isEnabled = isEnabled
                 stack.addArrangedSubview(btn)
                 return btn
             }
@@ -875,6 +868,24 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
         onSelect?(segments[idx].value)
     }
 
+    /// Whether text, icon and count of every entry keep a gap between them.
+    var areSegmentsTidy: Bool {
+        layoutSubtreeIfNeeded()
+        return buttons.allSatisfy { button in
+            let parts = button.partFrames
+            return zip(parts, parts.dropFirst()).allSatisfy { $0.maxX + 3 <= $1.minX }
+                && parts.allSatisfy { $0.minX >= 4 && $0.maxX <= button.bounds.width - 4 }
+        }
+    }
+
+    var isEnabled = true {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            alphaValue = isEnabled ? 1 : 0.45
+            buttons.forEach { $0.isEnabled = isEnabled }
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyColors()
@@ -887,7 +898,9 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
     }
 }
 
-private final class PillSegmentItemButton: NSButton {
+/// One entry: text, then a small icon, then the count in its own circle. All of it is placed by hand,
+/// so the text and the count can never run into each other.
+private final class PillSegmentItemButton: PlainButton {
     private struct Config: Equatable {
         let title: String
         let icon: VectorIcons.Name?
@@ -897,24 +910,29 @@ private final class PillSegmentItemButton: NSButton {
         let toolTip: String?
     }
 
+    private static let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+    private static let selectedFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+    private static let iconSize: CGFloat = 11
+    private static let countHeight: CGFloat = 17
+    private static let padding: CGFloat = 11
+    private static let gap: CGFloat = 6
+
     private let itemHeight: CGFloat
     private var config: Config?
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
     private var lastShadowSize: NSSize = .zero
+    private let label = NSTextField(labelWithString: "")
+    private var iconView: NSImageView?
     private var countPill: NSView?
     private var countLabel: NSTextField?
 
     init(height: CGFloat) {
-        self.itemHeight = height
-        super.init(frame: .zero)
-        isBordered = false
-        wantsLayer = true
+        itemHeight = height
+        super.init(cornerRadius: height / 2)
         layer?.masksToBounds = false
-        layer?.cornerRadius = height / 2
-        imagePosition = .imageTrailing
-        imageHugsTitle = true
-        font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+        setAccessibilityRole(.radioButton)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -938,101 +956,103 @@ private final class PillSegmentItemButton: NSButton {
         guard next != config else { return }
         config = next
         self.toolTip = toolTip
-        setAccessibilityRole(.radioButton)
         setAccessibilityLabel(count.map { "\(title), \($0)" } ?? title)
         setAccessibilityValue(isSelected ? 1 : 0)
-        image = icon.map { VectorIcons.icon($0, size: 11, template: true) }
-        imagePosition = icon == nil ? .noImage : .imageTrailing
-        updateCountChip(count: count)
-        applyColors()
+        label.setText(title)
+        label.font = isSelected ? Self.selectedFont : Self.font
+        showIcon(icon)
+        showCount(count)
+        updateColors()
+        needsLayout = true
         invalidateIntrinsicContentSize()
     }
 
-    private func updateCountChip(count: Int?) {
-        guard let count = count else {
-            countPill?.setIsHidden(true)
-            return
+    private func showIcon(_ icon: VectorIcons.Name?) {
+        if icon != nil, iconView == nil {
+            let view = NSImageView()
+            view.contentTintColor = RedesignTheme.accentText
+            addSubview(view)
+            iconView = view
         }
-        if countPill == nil {
+        iconView?.setIsHidden(icon == nil)
+        if let icon = icon { iconView?.image = VectorIcons.icon(icon, size: Self.iconSize, template: true) }
+    }
+
+    private func showCount(_ count: Int?) {
+        if count != nil, countPill == nil {
             let pill = NSView()
             pill.wantsLayer = true
-            pill.layer?.cornerRadius = 8.5
+            pill.layer?.cornerRadius = Self.countHeight / 2
             let label = NSTextField(labelWithString: "")
-            label.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+            label.font = Self.countFont
             label.alignment = .center
             pill.addSubview(label)
             addSubview(pill)
             countPill = pill
             countLabel = label
         }
-        countLabel?.setText(String(count))
-        countPill?.setIsHidden(false)
-        needsLayout = true
+        countPill?.setIsHidden(count == nil)
+        if let count = count { countLabel?.setText(String(count)) }
+    }
+
+    /// The wider of both weights, so nothing moves when another entry is picked.
+    private var textWidth: CGFloat {
+        guard let title = config?.title else { return 0 }
+        return max(ValueStyle.width(of: title, font: Self.font), ValueStyle.width(of: title, font: Self.selectedFont))
+    }
+
+    private var countWidth: CGFloat {
+        guard let count = config?.count else { return 0 }
+        return max(Self.countHeight, ValueStyle.width(of: String(count), font: Self.countFont) + 7)
     }
 
     override var intrinsicContentSize: NSSize {
-        let base = super.intrinsicContentSize
-        let countExtra: CGFloat
-        if let countLabel = countLabel, let pill = countPill, !pill.isHidden {
-            countExtra = max(18, ceil(countLabel.intrinsicContentSize.width) + 10) + 6
-        } else {
-            countExtra = 0
-        }
-        let iconExtra: CGFloat = (config?.icon != nil) ? 20 : 22
-        return NSSize(width: ceil(base.width) + iconExtra + countExtra, height: itemHeight)
+        var width = Self.padding + textWidth
+        if config?.icon != nil { width += Self.gap + Self.iconSize }
+        // The circle needs less room to the edge than text.
+        width += config?.count == nil ? Self.padding : Self.gap + countWidth + 7
+        return NSSize(width: ceil(width), height: itemHeight)
+    }
+
+    /// Where text, icon and count are, for the check that they keep apart.
+    var partFrames: [NSRect] {
+        layoutSubtreeIfNeeded()
+        return [label, iconView, countPill].compactMap { $0 }.filter { !$0.isHidden }.map { $0.frame }
     }
 
     override func layout() {
         super.layout()
-        if let pill = countPill, let label = countLabel, !pill.isHidden {
-            let textSize = label.intrinsicContentSize
-            let pillWidth = max(18, ceil(textSize.width) + 10)
-            let pillHeight: CGFloat = 17
-            pill.frame = NSRect(
-                x: bounds.width - pillWidth - 7,
-                y: floor((bounds.height - pillHeight) / 2),
-                width: pillWidth,
-                height: pillHeight
-            )
-            label.frame = NSRect(
-                x: 0,
-                y: floor((pillHeight - textSize.height) / 2),
-                width: pillWidth,
-                height: textSize.height
-            )
+        var x = Self.padding + max(0, (bounds.width - intrinsicContentSize.width) / 2)
+        let height = ValueStyle.lineHeight(of: label.font ?? Self.font)
+        // Centred in the room for the wider weight.
+        let ownWidth = ValueStyle.width(of: label.stringValue, font: label.font ?? Self.font)
+        label.place(NSRect(x: x + (textWidth - ownWidth) / 2, y: (bounds.height - height) / 2, width: ownWidth, height: height))
+        x += textWidth + Self.gap
+        if config?.icon != nil {
+            iconView?.frame = roundedToPixels(NSRect(
+                x: x, y: (bounds.height - Self.iconSize) / 2, width: Self.iconSize, height: Self.iconSize
+            ))
+            x += Self.iconSize + Self.gap
         }
-        guard shadow != nil, bounds.size != lastShadowSize else { return }
+        if config?.count != nil {
+            let size = NSSize(width: countWidth, height: Self.countHeight)
+            countPill?.frame = roundedToPixels(NSRect(x: x, y: (bounds.height - size.height) / 2, width: size.width, height: size.height))
+            let height = ValueStyle.lineHeight(of: Self.countFont)
+            countLabel?.frame = roundedToPixels(NSRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height))
+        }
+        placeShadow()
+    }
+
+    private func placeShadow() {
+        guard shadow != nil, bounds.size != lastShadowSize, bounds.width > 0, bounds.height > 0 else { return }
         lastShadowSize = bounds.size
-        guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(itemHeight / 2, bounds.width / 2, bounds.height / 2)
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
-        if isHovered, !isUnderMouse {
-            isHovered = false
-            applyColors()
-        }
-    }
-
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
-
-    private func applyColors() {
+    override func updateColors() {
         guard let config = config else { return }
         let appearance = effectiveAppearance
-        contentTintColor = RedesignTheme.accentText
         if config.isSelected {
             if shadow == nil {
                 shadow = NSShadow()
@@ -1040,46 +1060,25 @@ private final class PillSegmentItemButton: NSButton {
             }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSegmentedActive, for: appearance)
             RedesignTheme.Shadow.segment.apply(to: layer, appearance: appearance)
-            if bounds.width > 0, bounds.height > 0, bounds.size != lastShadowSize {
-                lastShadowSize = bounds.size
-                let radius = min(itemHeight / 2, bounds.width / 2, bounds.height / 2)
-                layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
-            }
-            attributedTitle = NSAttributedString(
-                string: config.icon != nil ? config.title + " " : config.title,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
-                    .foregroundColor: RedesignTheme.textPrimary
-                ]
-            )
+            placeShadow()
+            label.textColor = RedesignTheme.textPrimary
         } else {
             if shadow != nil { shadow = nil }
             layer?.backgroundColor = NSColor.clear.cgColor
             layer?.shadowOpacity = 0
-            attributedTitle = NSAttributedString(
-                string: config.title,
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
-                    .foregroundColor: isHovered ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
-                ]
-            )
+            label.textColor = isHovered ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
         }
-        if let pill = countPill, let label = countLabel, !pill.isHidden {
-            if config.isWarningCount {
-                pill.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.warningSoft, for: appearance)
-                label.textColor = RedesignTheme.warning
-            } else {
-                pill.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
-                label.textColor = RedesignTheme.textSecondary
-            }
-        }
+        countPill?.layer?.backgroundColor = RedesignTheme.resolveCGColor(
+            config.isWarningCount ? RedesignTheme.warningSoft : RedesignTheme.textSecondary.faded(0.14), for: appearance
+        )
+        countLabel?.textColor = config.isWarningCount ? RedesignTheme.warning : RedesignTheme.textSecondary
     }
 }
 
 // MARK: - B6: Badge Icon Button
 
 /// Circular white surface button with a small blue counter badge at the top-right corner (B6, T4).
-final class BadgeIconButton: NSButton {
+final class BadgeIconButton: RingButton {
     var isActiveState: Bool = false {
         didSet {
             if isActiveState != oldValue { applyColors() }
@@ -1234,7 +1233,7 @@ final class BadgeIconButton: NSButton {
 
 /// White pill button with a static progress ring (no infinite spinner animation),
 /// shown in the top bar only while uploads are actively running (T7).
-final class UploadRingPillButton: NSControl {
+final class UploadRingPillButton: RingButton {
     private let pillHeight: CGFloat = RedesignTheme.topbarControlHeight
     private let ringView = UploadProgressRingView()
     private let label = NSTextField(labelWithString: "")
@@ -1245,7 +1244,9 @@ final class UploadRingPillButton: NSControl {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
+        isBordered = false
+        title = ""
+        imagePosition = .noImage
         shadow = NSShadow()
         layer?.masksToBounds = false
         layer?.cornerRadius = pillHeight / 2
@@ -1297,18 +1298,9 @@ final class UploadRingPillButton: NSControl {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) {}
 
-    override func mouseUp(with event: NSEvent) {
-        guard bounds.contains(convert(event.locationInWindow, from: nil)),
-              let action = action else { return }
-        sendAction(action, to: target)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        guard let action = action else { return false }
-        return sendAction(action, to: target)
-    }
+    /// Its parts give the width.
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
 
     override func layout() {
         super.layout()
@@ -1417,7 +1409,10 @@ private final class UploadProgressRingView: NSView {
 /// Reusable 20 pt circular checkbox for Grid cards, List rows, and Trash (B5).
 /// Uses purely manual frame layout (zero constraints, zero NSStackView) so cards and rows scroll
 /// without Auto Layout overhead, while still reporting a 20×20 intrinsic size for Auto Layout hosts.
-final class CircularCheckboxButton: NSButton {
+final class CircularCheckboxButton: RingButton {
+    override var focusRingRect: NSRect { circleView.frame }
+    override var focusRingRadius: CGFloat { Self.circleDiameter / 2 }
+
     enum SurfaceStyle {
         /// Used in list rows and Trash cards against themed surfaces.
         case surface
@@ -1453,8 +1448,6 @@ final class CircularCheckboxButton: NSButton {
         super.init(frame: NSRect(x: 0, y: 0, width: Self.circleDiameter, height: Self.circleDiameter))
         isBordered = false
         title = ""
-        wantsLayer = true
-        focusRingType = .none
 
         circleView.wantsLayer = true
         circleView.layer?.cornerRadius = Self.circleDiameter / 2
@@ -1573,7 +1566,10 @@ final class CircularCheckboxButton: NSButton {
 
 /// Lightweight manual-layout eye icon button for opening a document in its standalone PDF window (X3).
 /// Supports a floating opaque disc on Grid cards and a ghost icon button in List rows.
-final class CircularEyeButton: NSButton {
+final class CircularEyeButton: RingButton {
+    override var focusRingRect: NSRect { discView.frame }
+    override var focusRingRadius: CGFloat { discDiameter / 2 }
+
     enum Style {
         /// 26 pt opaque surface circle on top-left of Grid card thumbnails (no blur per card).
         case cardOverlay
@@ -1598,8 +1594,6 @@ final class CircularEyeButton: NSButton {
         super.init(frame: NSRect(x: 0, y: 0, width: discDiameter, height: discDiameter))
         isBordered = false
         title = ""
-        wantsLayer = true
-        focusRingType = .none
 
         discView.wantsLayer = true
         discView.layer?.cornerRadius = discDiameter / 2

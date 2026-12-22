@@ -81,12 +81,8 @@ final class SettingsViewController: NSViewController {
     private let scrollView = OverlayScrollView()
     private let sectionsStack = NSStackView()
 
-    private let appearanceControl = NSSegmentedControl(
-        labels: AppearanceMode.allCases.map { $0.title }, trackingMode: .selectOne, target: nil, action: nil
-    )
-    private let displayModeControl = NSSegmentedControl(
-        labels: ["Raster", "Liste"], trackingMode: .selectOne, target: nil, action: nil
-    )
+    private let appearanceControl = PillSegmentedControl<AppearanceMode>(accessibilityLabel: "Erscheinungsbild")
+    private let displayModeControl = PillSegmentedControl<DisplayMode>(accessibilityLabel: "Dokumente anzeigen als")
     private let glassSwitch = NSSwitch()
 
     private let accountRow = SettingsRowView(icon: .person, title: "Konto", subtitle: "Nicht verbunden")
@@ -178,8 +174,17 @@ final class SettingsViewController: NSViewController {
 
     func refresh() {
         guard isViewLoaded else { return }
-        appearanceControl.selectedSegment = AppearanceMode.allCases.firstIndex(of: state.appearanceMode) ?? 0
-        displayModeControl.selectedSegment = state.displayMode == .grid ? 0 : 1
+        appearanceControl.update(
+            segments: AppearanceMode.allCases.map { PillSegmentedControl<AppearanceMode>.Segment(value: $0, title: $0.title) },
+            selected: state.appearanceMode
+        )
+        displayModeControl.update(
+            segments: [
+                PillSegmentedControl<DisplayMode>.Segment(value: .grid, title: "Raster", icon: .grid),
+                PillSegmentedControl<DisplayMode>.Segment(value: .list, title: "Liste", icon: .list)
+            ],
+            selected: state.displayMode
+        )
         glassSwitch.state = state.isGlassEnabled ? .on : .off
 
         let session = state.isDemoMode ? nil : state.session
@@ -267,10 +272,8 @@ final class SettingsViewController: NSViewController {
     }
 
     private func setupControls() {
-        appearanceControl.target = self
-        appearanceControl.action = #selector(appearanceChanged)
-        displayModeControl.target = self
-        displayModeControl.action = #selector(displayModeChanged)
+        appearanceControl.onSelect = { [weak self] in self?.state.appearanceMode = $0 }
+        displayModeControl.onSelect = { [weak self] in self?.state.displayMode = $0 }
         glassSwitch.target = self
         glassSwitch.action = #selector(glassChanged)
         connectButton.target = self
@@ -351,16 +354,6 @@ final class SettingsViewController: NSViewController {
         }
     }
 
-    @objc private func appearanceChanged() {
-        let index = appearanceControl.selectedSegment
-        guard AppearanceMode.allCases.indices.contains(index) else { return }
-        state.appearanceMode = AppearanceMode.allCases[index]
-    }
-
-    @objc private func displayModeChanged() {
-        state.displayMode = displayModeControl.selectedSegment == 0 ? .grid : .list
-    }
-
     @objc private func glassChanged() { state.isGlassEnabled = (glassSwitch.state == .on) }
     @objc private func connectClicked() { onConnectRequest() }
     @objc private func logoutClicked() { onLogoutRequest() }
@@ -375,7 +368,7 @@ final class SettingsViewController: NSViewController {
 }
 
 /// One line inside a settings card: icon, title, optional subtitle and either controls or a click action.
-private final class SettingsRowView: NSView {
+private final class SettingsRowView: RingView {
     var onClick: (() -> Void)? {
         didSet {
             setIndicator(.chevronRight)
@@ -517,6 +510,11 @@ private final class SettingsRowView: NSView {
         guard isEnabled, let onClick = onClick, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onClick()
     }
+
+    override var takesKeyboard: Bool { isEnabled && onClick != nil }
+    override var focusRingRect: NSRect { bounds.insetBy(dx: 5, dy: 4) }
+    override var focusRingRadius: CGFloat { 8 }
+    override func clickedWithKeyboard() { onClick?() }
 
     override func accessibilityPerformPress() -> Bool {
         guard isEnabled, let onClick = onClick else { return false }
