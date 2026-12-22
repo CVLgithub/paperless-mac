@@ -7,7 +7,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// Everything a row shows. Two equal rows look the same, so only different ones are touched.
     private enum RowItem: Equatable {
         case nav(NavRow)
-        case divider(above: String, collapsed: Bool)
+        case divider(above: String)
         case sectionLabel(String)
         case collapsibleHeader(SectionKind, title: String, expanded: Bool)
         case emptyHint(String)
@@ -17,7 +17,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         var key: RowKey {
             switch self {
             case .nav(let row): return .nav(row.destination)
-            case .divider(let section, _): return .divider(section)
+            case .divider(let section): return .divider(section)
             case .sectionLabel(let title): return .sectionLabel(title)
             case .collapsibleHeader(let kind, _, _): return .header(kind)
             case .emptyHint(let text): return .hint(text)
@@ -47,15 +47,21 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// The rows of the narrow and the wide list have nothing in common that could glide.
     private var isShowingCollapsedRows = false
 
-    private let glassContainer = GlassSurfaceView(
-        material: .sidebar,
-        blendingMode: .withinWindow,
-        glassTint: RedesignTheme.bgSidebarGlassTint,
-        solidFallback: RedesignTheme.bgSidebarSolid,
-        borderColor: RedesignTheme.borderSubtle,
+    /// The shadow lies behind the glass, which cuts off everything outside its round corners (N6).
+    private let surface = FloatingSurfaceView(
         cornerRadius: RedesignTheme.radiusLG,
-        showsBorder: true
+        shadow: RedesignTheme.Shadow.panel,
+        glass: GlassSurfaceView(
+            material: .sidebar,
+            blendingMode: .withinWindow,
+            glassTint: RedesignTheme.bgSidebarGlassTint,
+            solidFallback: RedesignTheme.bgSidebarSolid,
+            borderColor: RedesignTheme.borderSubtle,
+            cornerRadius: RedesignTheme.radiusLG,
+            showsBorder: true
+        )
     )
+    private var glassContainer: GlassSurfaceView { surface.glass }
 
     private let header = WindowDragView()
     private let windowButtons = WindowButtonsView()
@@ -76,12 +82,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let tableView = FullWidthTableView()
 
     private let footerDivider = NSView()
-    private let avatarView = NSView()
-    private let avatarLabel = NSTextField(labelWithString: "PL")
-    private let userLabel = NSTextField(labelWithString: "")
-    private let settingsButton = NSButton()
+    let userButton = SidebarUserButton()
 
-    /// Header and footer need their own constraints per state: those of the wide layout
+    /// The header needs its own constraints per state: those of the wide layout
     /// cannot be satisfied at 68 pt and would push everything off-centre.
     private var expandedConstraints: [NSLayoutConstraint] = []
     private var collapsedConstraints: [NSLayoutConstraint] = []
@@ -101,15 +104,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         root.onAppearanceChanged = { [weak self] in self?.applyChromeColors() }
         self.view = root
 
-        glassContainer.translatesAutoresizingMaskIntoConstraints = false
+        surface.translatesAutoresizingMaskIntoConstraints = false
         glassContainer.isGlassEnabled = state.isGlassEnabled
-        root.addSubview(glassContainer)
+        root.addSubview(surface)
 
         NSLayoutConstraint.activate([
-            glassContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            glassContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            glassContainer.topAnchor.constraint(equalTo: root.topAnchor),
-            glassContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+            surface.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            surface.topAnchor.constraint(equalTo: root.topAnchor),
+            surface.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
 
         setupHeader()
@@ -120,6 +123,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         isShowingCollapsedRows = state.isSidebarCollapsed
         rows = makeRows()
         updateFooter()
+    }
+
+    /// For the check of the demo: destinations and initials of the rows on screen.
+    var demoRows: [(destination: SidebarDestination, initials: String?)] {
+        rows.compactMap { item in
+            guard case .nav(let row) = item else { return nil }
+            if case .initials(let text) = row.symbol { return (row.destination, text) }
+            return (row.destination, nil)
+        }
     }
 
     func refresh() {
@@ -179,7 +191,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// Lets the sidebar glide from its former width to the one it was just given.
     func animateWidth(from oldWidth: CGFloat) {
-        glassContainer.animateWidth(from: oldWidth)
+        surface.animateWidth(from: oldWidth)
     }
 
     private func setupHeader() {
@@ -197,7 +209,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
         collapseButton.isBordered = false
         collapseButton.bezelStyle = .regularSquare
-        collapseButton.image = VectorIcons.icon(.sidebarToggle, size: 15, template: true)
+        collapseButton.image = VectorIcons.icon(.sidebarToggle, size: 16, template: true)
         collapseButton.contentTintColor = RedesignTheme.textSecondary
         collapseButton.toolTip = "Seitenleiste ein-/ausblenden"
         collapseButton.setAccessibilityLabel("Seitenleiste ein-/ausblenden")
@@ -245,7 +257,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.headerView = nil
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .none
-        tableView.intercellSpacing = NSSize(width: 0, height: 2)
+        tableView.intercellSpacing = NSSize(width: 0, height: SidebarMetrics.rowSpacing)
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
@@ -264,84 +276,37 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         glassContainer.addSubview(footerDivider)
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor),
+            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 3),
             scrollView.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor, constant: 8),
             scrollView.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor, constant: -8),
             scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -4),
 
             footerDivider.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor),
             footerDivider.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
-            footerDivider.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor, constant: -54),
+            footerDivider.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor, constant: -SidebarMetrics.footerHeight),
             footerDivider.heightAnchor.constraint(equalToConstant: 1)
         ])
     }
 
     private func setupFooter() {
-        let footer = NSView()
-        footer.translatesAutoresizingMaskIntoConstraints = false
-        glassContainer.addSubview(footer)
-
-        avatarView.wantsLayer = true
-        avatarView.layer?.cornerRadius = 14
-        avatarView.layer?.borderWidth = 1
-        avatarView.translatesAutoresizingMaskIntoConstraints = false
-        footer.addSubview(avatarView)
-
-        avatarLabel.font = NSFont.systemFont(ofSize: 11, weight: .bold)
-        avatarLabel.textColor = RedesignTheme.textPrimary
-        avatarLabel.alignment = .center
-        avatarLabel.translatesAutoresizingMaskIntoConstraints = false
-        avatarView.addSubview(avatarLabel)
-
-        userLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        userLabel.textColor = RedesignTheme.textPrimary
-        userLabel.lineBreakMode = .byTruncatingTail
-        userLabel.translatesAutoresizingMaskIntoConstraints = false
-        footer.addSubview(userLabel)
-
-        settingsButton.isBordered = false
-        settingsButton.image = VectorIcons.icon(.settings, size: 16, template: true)
-        settingsButton.contentTintColor = RedesignTheme.textSecondary
-        settingsButton.toolTip = "Einstellungen (⌘,)"
-        settingsButton.setAccessibilityLabel("Einstellungen")
-        settingsButton.target = self
-        settingsButton.action = #selector(settingsClicked)
-        settingsButton.translatesAutoresizingMaskIntoConstraints = false
-        footer.addSubview(settingsButton)
-
+        userButton.target = self
+        userButton.action = #selector(settingsClicked)
+        userButton.translatesAutoresizingMaskIntoConstraints = false
+        glassContainer.addSubview(userButton)
+        // The same distances in both states, so the initials stay where they are.
         NSLayoutConstraint.activate([
-            footer.topAnchor.constraint(equalTo: footerDivider.bottomAnchor),
-            footer.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
-            footer.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor),
-
-            avatarView.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 14),
-            avatarView.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            avatarView.widthAnchor.constraint(equalToConstant: 28),
-            avatarView.heightAnchor.constraint(equalToConstant: 28),
-
-            avatarLabel.centerXAnchor.constraint(equalTo: avatarView.centerXAnchor),
-            avatarLabel.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
-
-            userLabel.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 9),
-            userLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-
-            settingsButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            settingsButton.widthAnchor.constraint(equalToConstant: 28),
-            settingsButton.heightAnchor.constraint(equalToConstant: 28)
+            userButton.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor, constant: SidebarMetrics.inset),
+            userButton.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor, constant: -SidebarMetrics.inset),
+            userButton.heightAnchor.constraint(equalToConstant: SidebarUserButton.height),
+            userButton.centerYAnchor.constraint(
+                equalTo: glassContainer.bottomAnchor, constant: -SidebarMetrics.footerHeight / 2
+            )
         ])
-        expandedConstraints += [
-            userLabel.trailingAnchor.constraint(lessThanOrEqualTo: settingsButton.leadingAnchor, constant: -6),
-            settingsButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12)
-        ]
-        collapsedConstraints.append(settingsButton.centerXAnchor.constraint(equalTo: footer.centerXAnchor))
     }
 
     private func applyChromeColors() {
         let appearance = view.effectiveAppearance
         footerDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        avatarView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: appearance)
-        avatarView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
     }
 
     private func updateCollapsedChrome() {
@@ -355,8 +320,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         headerHeight?.constant = stacked ? 88 : 54
         collapseButtonCenterY?.constant = stacked ? 66 : RedesignTheme.sidebarHeaderCenter
         brandLeading?.constant = showsWindowButtons ? 16 + WindowButtonsView.size.width + 12 : 16
-        userLabel.isHidden = collapsed
-        avatarView.isHidden = collapsed
         // The scroller would cover the icons; scrolling itself keeps working.
         scrollView.hasVerticalScroller = !collapsed
 
@@ -365,13 +328,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     private func updateFooter() {
-        let tint = state.openDocument == nil && state.destination == .settings
-            ? RedesignTheme.accentText
-            : RedesignTheme.textSecondary
-        if settingsButton.contentTintColor !== tint {
-            settingsButton.contentTintColor = tint
-        }
-
         // The address of the server is only needed now and then: in the tooltip and in the settings.
         let name: String
         let place: String
@@ -386,28 +342,25 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             place = "Mit keinem Paperless-Server verbunden"
         }
         let parts = name.split(separator: " ")
-        userLabel.setText(name)
+        let initials: String
         if !state.isDemoMode, state.session == nil {
-            avatarLabel.setText("–")
+            initials = "–"
         } else {
-            avatarLabel.setText(parts.count >= 2
+            initials = parts.count >= 2
                 ? String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
-                : String(name.prefix(2)).uppercased())
+                : String(name.prefix(2)).uppercased()
         }
-        let toolTip = "\(name)\n\(place)"
-        guard userLabel.toolTip != toolTip else { return }
-        userLabel.toolTip = toolTip
-        avatarView.toolTip = toolTip
-        userLabel.setAccessibilityLabel(name)
-        userLabel.setAccessibilityHelp(place)
+        userButton.show(SidebarUserButton.Content(
+            initials: initials,
+            name: name,
+            place: place,
+            isActive: state.openDocument == nil && state.destination == .settings,
+            isCollapsed: state.isSidebarCollapsed
+        ))
     }
 
     private func makeRows() -> [RowItem] {
         let collapsed = state.isSidebarCollapsed
-
-        func divider(above section: String) -> RowItem {
-            .divider(above: section, collapsed: collapsed)
-        }
 
         func primary(
             _ destination: SidebarDestination,
@@ -419,11 +372,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             .nav(NavRow(
                 destination: destination,
                 title: title,
-                symbol: .icon(icon, size: 15),
+                symbol: .icon(icon, size: 16),
                 count: count > 0 ? count : nil,
                 isActive: isDestinationActive(destination),
                 isCollapsed: collapsed,
-                isWarning: isWarning
+                isWarning: isWarning,
+                asksForAttention: count > 0
             ))
         }
 
@@ -435,7 +389,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 count: count,
                 isActive: state.destination == destination,
                 isCollapsed: collapsed,
-                isWarning: false
+                isWarning: false,
+                asksForAttention: false
             ))
         }
 
@@ -446,27 +401,26 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         ]
 
         // Studium Section (matching redesign-sidebar.component.html)
-        items.append(divider(above: "Studium"))
+        items.append(.divider(above: "Studium"))
         if !collapsed {
             items.append(.sectionLabel("Studium"))
         }
         items.append(primary(.studiumCalendar, "Kalender", .calendar))
         items.append(primary(.studiumEvents, "Termine", .listBullet))
-        items.append(primary(
-            .studiumProblems, "Probleme", .warning,
-            count: state.studiumProblemCount,
-            isWarning: state.studiumProblemCount > 0
-        ))
+        items.append(primary(.studiumProblems, "Probleme", .warning, count: state.studiumProblemCount))
 
         let views = state.sidebarSavedViews
         let viewsError = collapsed ? nil : state.savedViewsError
         if !views.isEmpty || viewsError != nil {
-            items.append(divider(above: "Favoriten"))
+            items.append(.divider(above: "Favoriten"))
             if !collapsed {
                 items.append(.sectionLabel("Favoriten"))
             }
-            for view in views {
-                items.append(entry(.savedView(view.id), view.name, .icon(.bookmark, size: 14), count: nil))
+            // Without their names the views need something else to be told apart (N1).
+            let initials = collapsed ? SavedViewInitials.labels(for: views.map { $0.name }) : []
+            for (index, view) in views.enumerated() {
+                let symbol: NavRow.Symbol = collapsed ? .initials(initials[index]) : .icon(.bookmark, size: 16)
+                items.append(entry(.savedView(view.id), view.name, symbol, count: state.documentCount(for: view)))
             }
             if let error = viewsError {
                 items.append(.retryHint(
@@ -489,16 +443,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             }
             appendSection(.documentTypes, title: "Dokumenttypen", emptyText: "Keine Dokumenttypen", to: &items) {
                 state.documentTypes.map {
-                    entry(.documentType($0.id), $0.name, .icon(.document, size: 13), count: $0.documentCount)
+                    entry(.documentType($0.id), $0.name, .icon(.document, size: 14), count: $0.documentCount)
                 }
             }
         }
 
-        // System / Management Quick Section
-        items.append(divider(above: "Verwaltung"))
-        if !collapsed {
-            items.append(.sectionLabel("Verwaltung"))
-        }
+        // The narrow sidebar leaves the management to the wide one and to the menu bar (N2).
+        guard !collapsed else { return items }
+        items.append(.divider(above: "Verwaltung"))
+        items.append(.sectionLabel("Verwaltung"))
         items.append(primary(
             .tasks, "Aufgaben", .tasks,
             count: state.taskCounts.needsAttention + state.taskCounts.inProgress,
@@ -517,7 +470,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         entries: () -> [RowItem]
     ) {
         let isOpen = expandedSections.contains(kind)
-        items.append(.divider(above: title, collapsed: false))
+        items.append(.divider(above: title))
         items.append(.collapsibleHeader(kind, title: title, expanded: isOpen))
         guard isOpen else { return }
         let rows = entries()
@@ -592,13 +545,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch rows[row] {
-        case .nav(let nav):
-            switch nav.destination {
-            case .tag, .correspondent, .documentType: return 30
-            default: return 33
-            }
-        case .divider: return 11
-        case .sectionLabel: return 22
+        case .nav(let nav): return nav.isCompact ? SidebarMetrics.compactRowHeight : SidebarMetrics.rowHeight
+        case .divider: return SidebarMetrics.dividerRowHeight
+        case .sectionLabel: return SidebarMetrics.sectionLabelHeight
         case .collapsibleHeader: return 28
         case .emptyHint: return 24
         case .retryHint: return 26
@@ -616,14 +565,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         case .nav: cell = reusableCell("Nav") { SidebarNavCellView() }
         case .divider: cell = reusableCell("Divider") { SidebarDividerCellView() }
         case .sectionLabel: cell = reusableCell("Section") {
-            SidebarTextCellView(font: RedesignTheme.fontSidebarSection, inset: 10)
+            SidebarTextCellView(
+                font: RedesignTheme.fontSidebarSection, centerFromTop: SidebarMetrics.sectionLabelCenter
+            )
         }
         case .emptyHint: cell = reusableCell("Hint") {
-            SidebarTextCellView(font: RedesignTheme.fontMeta, inset: 12)
+            SidebarTextCellView(font: RedesignTheme.fontMeta)
         }
         case .collapsibleHeader: cell = reusableCell("Header") { SidebarHeaderCellView() }
         case .retryHint: cell = reusableCell("Retry") {
-            SidebarTextCellView(font: RedesignTheme.fontMetaMedium, inset: 12, color: RedesignTheme.accentText)
+            SidebarTextCellView(font: RedesignTheme.fontMetaMedium, color: RedesignTheme.accentText)
         }
         }
         configure(cell, with: item)
@@ -646,8 +597,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             let navCell = cell as? SidebarNavCellView
             navCell?.configure(row)
             navCell?.onPress = { [weak self] in self?.activate(item) }
-        case .divider(_, let collapsed):
-            (cell as? SidebarDividerCellView)?.configure(collapsed: collapsed)
+        case .divider:
+            break
         case .sectionLabel(let text), .emptyHint(let text):
             (cell as? SidebarTextCellView)?.configure(text: text)
         case .retryHint(let text, let error):
@@ -672,10 +623,37 @@ private final class SidebarRootView: NSView {
     }
 }
 
+/// Distances of the sidebar (N4, N5). Icons, initials and avatar keep their place when it gets narrow.
+private enum SidebarMetrics {
+    /// Free space beside every row, from the edge of the sidebar.
+    static let inset: CGFloat = 11
+    /// Part of `inset` inside the cells; the rest lies beside the list.
+    static let cellInset: CGFloat = 3
+    static let rowHeight: CGFloat = 36
+    static let rowSpacing: CGFloat = 2
+    static let compactRowHeight: CGFloat = 30
+    /// Square around the 16 pt icon.
+    static let iconField: CGFloat = 28
+    static let iconFieldX: CGFloat = 9
+    /// 68 pt from the edge of the window, like in the web interface.
+    static let textX: CGFloat = 45
+    static let compactTextX: CGFloat = 34
+    /// Centre of the coloured dots and small icons of tags, correspondents and types.
+    static let compactIconCenterX: CGFloat = 17
+    static let countInset: CGFloat = 10
+    /// 14 pt above the line and 10 pt below it, together with the spacing of the rows.
+    static let dividerTop: CGFloat = 14 - rowSpacing
+    static let dividerRowHeight: CGFloat = dividerTop + 1 + 10 - rowSpacing
+    static let sectionLabelHeight: CGFloat = 21
+    static let sectionLabelCenter: CGFloat = 8
+    static let footerHeight: CGFloat = 60
+}
+
 /// Content of a row that leads somewhere.
 private struct NavRow: Equatable {
     enum Symbol: Equatable {
         case icon(VectorIcons.Name, size: CGFloat)
+        case initials(String)
         case dot(hex: String?)
         case correspondent(Int)
     }
@@ -687,33 +665,38 @@ private struct NavRow: Equatable {
     let isActive: Bool
     let isCollapsed: Bool
     let isWarning: Bool
+    /// Its number becomes a dot in the narrow sidebar.
+    let asksForAttention: Bool
+
+    /// Long lists of tags, correspondents and types have lower rows.
+    var isCompact: Bool {
+        switch destination {
+        case .tag, .correspondent, .documentType: return true
+        default: return false
+        }
+    }
 }
 
 private final class SidebarDividerCellView: NSView {
     private let line = NSView()
-    private var insets: [NSLayoutConstraint] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         line.wantsLayer = true
-        line.translatesAutoresizingMaskIntoConstraints = false
         addSubview(line)
-        insets = [
-            line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            trailingAnchor.constraint(equalTo: line.trailingAnchor, constant: 6)
-        ]
-        NSLayoutConstraint.activate(insets + [
-            line.centerYAnchor.constraint(equalTo: centerYAnchor),
-            line.heightAnchor.constraint(equalToConstant: 1)
-        ])
         updateColor()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(collapsed: Bool) {
-        insets.forEach { $0.constant = collapsed ? 14 : 6 }
-        updateColor()
+    override var isFlipped: Bool { true }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        line.frame = NSRect(
+            x: SidebarMetrics.cellInset, y: SidebarMetrics.dividerTop,
+            width: max(0, newSize.width - 2 * SidebarMetrics.cellInset), height: 1
+        )
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -732,7 +715,8 @@ private final class SidebarTextCellView: NSView {
     /// Set only if the text does something.
     var onPress: (() -> Void)?
 
-    init(font: NSFont, inset: CGFloat, color: NSColor = RedesignTheme.textTertiary) {
+    /// - Parameter centerFromTop: Centre of the text; the middle of the row if there is none.
+    init(font: NSFont, color: NSColor = RedesignTheme.textTertiary, centerFromTop: CGFloat? = nil) {
         super.init(frame: .zero)
         label.font = font
         label.textColor = color
@@ -740,9 +724,12 @@ private final class SidebarTextCellView: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+            label.leadingAnchor.constraint(
+                equalTo: leadingAnchor, constant: SidebarMetrics.cellInset + SidebarMetrics.countInset
+            ),
             label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
+            centerFromTop.map { label.centerYAnchor.constraint(equalTo: topAnchor, constant: $0) }
+                ?? label.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }
 
@@ -779,9 +766,13 @@ private final class SidebarHeaderCellView: NSTableCellView {
         addSubview(chevronView)
 
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            titleLabel.leadingAnchor.constraint(
+                equalTo: leadingAnchor, constant: SidebarMetrics.cellInset + SidebarMetrics.countInset
+            ),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            chevronView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            chevronView.trailingAnchor.constraint(
+                equalTo: trailingAnchor, constant: -SidebarMetrics.cellInset - SidebarMetrics.countInset
+            ),
             chevronView.centerYAnchor.constraint(equalTo: centerYAnchor),
             chevronView.widthAnchor.constraint(equalToConstant: 12),
             chevronView.heightAnchor.constraint(equalToConstant: 12)
@@ -807,20 +798,26 @@ private final class SidebarHeaderCellView: NSTableCellView {
         titleLabel.setText(title)
         isExpanded = expanded
         toolTip = expanded ? "\(title) einklappen" : "\(title) ausklappen"
-        chevronView.image = VectorIcons.icon(expanded ? .chevronDown : .chevronRight, size: 11, template: true)
+        chevronView.image = VectorIcons.icon(expanded ? .chevronDown : .chevronRight, size: 12, template: true)
     }
 }
 
+/// Placed by hand: with many tags the list has hundreds of rows, and all of them change their width at once.
 private final class SidebarNavCellView: NSTableCellView {
+    private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+    private static let regularFont = NSFont.systemFont(ofSize: 13, weight: .medium)
+    private static let activeFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static let badgeSize: CGFloat = 9
+
     private let bgView = NSView()
     private let iconView = NSImageView()
     private let dotView = NSView()
     private let label = NSTextField(labelWithString: "")
     private let countLabel = NSTextField(labelWithString: "")
-    /// Replaces the number while the sidebar is collapsed.
+    /// Replaces the icon of views while the sidebar is collapsed (N1); created when it is needed.
+    private var initialsView: SidebarInitialsView?
+    /// Replaces the number while the sidebar is collapsed. Its border sets it off from the icon.
     private let badgeDot = NSView()
-    private var expandedConstraints: [NSLayoutConstraint] = []
-    private var collapsedConstraints: [NSLayoutConstraint] = []
     private var row: NavRow?
     private var isActive = false
     private var isHovered = false
@@ -833,68 +830,73 @@ private final class SidebarNavCellView: NSTableCellView {
 
         bgView.wantsLayer = true
         bgView.layer?.cornerRadius = RedesignTheme.radiusSM
-        bgView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bgView)
 
-        iconView.translatesAutoresizingMaskIntoConstraints = false
         bgView.addSubview(iconView)
 
         dotView.wantsLayer = true
-        dotView.translatesAutoresizingMaskIntoConstraints = false
         bgView.addSubview(dotView)
 
-        label.font = RedesignTheme.fontSidebarItem
+        label.font = Self.regularFont
         label.lineBreakMode = .byTruncatingTail
         label.allowsExpansionToolTips = true
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.translatesAutoresizingMaskIntoConstraints = false
         bgView.addSubview(label)
 
-        countLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        countLabel.font = Self.countFont
         countLabel.alignment = .right
-        countLabel.setContentHuggingPriority(.required, for: .horizontal)
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
         bgView.addSubview(countLabel)
 
         badgeDot.wantsLayer = true
-        badgeDot.layer?.cornerRadius = 3.5
-        badgeDot.translatesAutoresizingMaskIntoConstraints = false
+        badgeDot.layer?.cornerRadius = Self.badgeSize / 2
+        badgeDot.layer?.borderWidth = 1.5
         bgView.addSubview(badgeDot)
-
-        expandedConstraints = [
-            iconView.leadingAnchor.constraint(equalTo: bgView.leadingAnchor, constant: 10),
-            label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 9),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: countLabel.leadingAnchor, constant: -6),
-            countLabel.trailingAnchor.constraint(equalTo: bgView.trailingAnchor, constant: -10)
-        ]
-        collapsedConstraints = [iconView.centerXAnchor.constraint(equalTo: bgView.centerXAnchor)]
-
-        NSLayoutConstraint.activate([
-            bgView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-            bgView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            bgView.topAnchor.constraint(equalTo: topAnchor, constant: 1),
-            bgView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
-
-            badgeDot.centerXAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 1),
-            badgeDot.centerYAnchor.constraint(equalTo: iconView.topAnchor, constant: 1),
-            badgeDot.widthAnchor.constraint(equalToConstant: 7),
-            badgeDot.heightAnchor.constraint(equalToConstant: 7),
-
-            iconView.centerYAnchor.constraint(equalTo: bgView.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 16),
-            iconView.heightAnchor.constraint(equalToConstant: 16),
-
-            dotView.leadingAnchor.constraint(equalTo: bgView.leadingAnchor, constant: 14),
-            dotView.centerYAnchor.constraint(equalTo: bgView.centerYAnchor),
-            dotView.widthAnchor.constraint(equalToConstant: 8),
-            dotView.heightAnchor.constraint(equalToConstant: 8),
-
-            label.centerYAnchor.constraint(equalTo: bgView.centerYAnchor),
-            countLabel.centerYAnchor.constraint(equalTo: bgView.centerYAnchor)
-        ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
+
+    override func layout() {
+        super.layout()
+        guard let row = row else { return }
+        let ground = bounds.insetBy(dx: SidebarMetrics.cellInset, dy: row.isCompact ? 1 : 0)
+        bgView.frame = ground
+        let middle = ground.height / 2
+        func centered(x: CGFloat, width: CGFloat, height: CGFloat) -> NSRect {
+            bgView.roundedToPixels(NSRect(x: x - width / 2, y: middle - height / 2, width: width, height: height))
+        }
+
+        let iconCenter = row.isCompact
+            ? SidebarMetrics.compactIconCenterX
+            : SidebarMetrics.iconFieldX + SidebarMetrics.iconField / 2
+        if let image = iconView.image {
+            iconView.frame = centered(x: iconCenter, width: image.size.width, height: image.size.height)
+        }
+        dotView.frame = centered(x: iconCenter, width: 8, height: 8)
+        initialsView?.frame = centered(
+            x: iconCenter, width: SidebarInitialsView.size.width, height: SidebarInitialsView.size.height
+        )
+        // In the upper right corner of the square around the icon.
+        badgeDot.frame = bgView.roundedToPixels(NSRect(
+            x: iconCenter + 8 - Self.badgeSize / 2, y: middle + 8 - Self.badgeSize / 2,
+            width: Self.badgeSize, height: Self.badgeSize
+        ))
+        guard !row.isCollapsed else { return }
+
+        var right = ground.width - SidebarMetrics.countInset
+        if !countLabel.isHidden {
+            let width = ValueStyle.width(of: countLabel.stringValue, font: Self.countFont)
+            let height = ValueStyle.lineHeight(of: Self.countFont)
+            countLabel.place(NSRect(x: right - width, y: middle - height / 2, width: width, height: height))
+            right -= width + 6
+        }
+        let x = row.isCompact ? SidebarMetrics.compactTextX : SidebarMetrics.textX
+        let height = ValueStyle.lineHeight(of: label.font ?? Self.regularFont)
+        label.place(NSRect(x: x, y: middle - height / 2, width: max(0, right - x), height: height))
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -966,58 +968,60 @@ private final class SidebarNavCellView: NSTableCellView {
         let collapsed = new.isCollapsed
 
         toolTip = collapsed ? (new.count.map { "\(new.title) (\($0))" } ?? new.title) : nil
-        badgeDot.isHidden = !collapsed || new.count == nil
-        if old?.isCollapsed != collapsed {
-            NSLayoutConstraint.deactivate(collapsed ? expandedConstraints : collapsedConstraints)
-            NSLayoutConstraint.activate(collapsed ? collapsedConstraints : expandedConstraints)
-            label.isHidden = collapsed
-        }
+        badgeDot.setIsHidden(!collapsed || !new.asksForAttention)
+        label.setIsHidden(collapsed)
         if old?.symbol != new.symbol {
             show(new.symbol)
         }
         label.setText(new.title)
         if old?.isActive != isActive {
-            label.font = isActive ? SidebarNavCellView.activeFont : SidebarNavCellView.regularFont
+            label.font = isActive ? Self.activeFont : Self.regularFont
         }
         if let count = new.count, !collapsed {
             countLabel.setText(String(count))
-            countLabel.isHidden = false
+            countLabel.setIsHidden(false)
         } else {
-            // Also hidden it would take away the width of its last number from the title.
-            countLabel.setText("")
-            countLabel.isHidden = true
+            countLabel.setIsHidden(true)
         }
+        needsLayout = true
         updateColors()
     }
 
     private func show(_ symbol: NavRow.Symbol) {
+        var image: NSImage?
+        var initials: String?
+        var dot: (color: NSColor, cornerRadius: CGFloat)?
         switch symbol {
-        case .icon(let name, let size):
-            iconView.isHidden = false
-            iconView.image = VectorIcons.icon(name, size: size, template: true)
-            dotView.isHidden = true
-        case .dot(let hex):
-            showDot(NSColor.fromHex(hex) ?? RedesignTheme.textSecondary, cornerRadius: 4)
-        case .correspondent(let id):
-            showDot(RedesignTheme.correspondentColor(for: id), cornerRadius: 2.5)
+        case .icon(let name, let size): image = VectorIcons.icon(name, size: size, template: true)
+        case .initials(let text): initials = text
+        case .dot(let hex): dot = (NSColor.fromHex(hex) ?? RedesignTheme.textSecondary, 4)
+        case .correspondent(let id): dot = (RedesignTheme.correspondentColor(for: id), 2.5)
         }
+        if let image = image { iconView.image = image }
+        iconView.setIsHidden(image == nil)
+        dotView.setIsHidden(dot == nil)
+        if let dot = dot {
+            dotView.layer?.cornerRadius = dot.cornerRadius
+            dotView.layer?.backgroundColor = RedesignTheme.resolveCGColor(dot.color, for: effectiveAppearance)
+        }
+        if let initials = initials {
+            let view = initialsView ?? SidebarInitialsView()
+            if initialsView == nil {
+                initialsView = view
+                bgView.addSubview(view, positioned: .below, relativeTo: badgeDot)
+            }
+            view.show(initials)
+        }
+        initialsView?.setIsHidden(initials == nil)
     }
-
-    private func showDot(_ color: NSColor, cornerRadius: CGFloat) {
-        iconView.isHidden = true
-        dotView.isHidden = false
-        dotView.layer?.cornerRadius = cornerRadius
-        dotView.layer?.backgroundColor = color.cgColor
-    }
-
-    private static let regularFont = NSFont.systemFont(ofSize: 13, weight: .medium)
-    private static let activeFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
 
     private func updateColors() {
         let appearance = effectiveAppearance
         badgeDot.layer?.backgroundColor = RedesignTheme.resolveCGColor(
             isWarningBadge ? RedesignTheme.warning : RedesignTheme.accent, for: appearance
         )
+        badgeDot.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSidebarSolid, for: appearance)
+        initialsView?.isActive = isActive
         if isActive {
             bgView.layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
@@ -1034,5 +1038,45 @@ private final class SidebarNavCellView: NSTableCellView {
             iconView.contentTintColor = RedesignTheme.textSecondary
             countLabel.textColor = isWarningBadge ? RedesignTheme.warning : RedesignTheme.textTertiary
         }
+    }
+}
+
+/// The first letters of a view in a small field.
+private final class SidebarInitialsView: NSView {
+    static let size = NSSize(width: 24, height: 22)
+    private static let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private let label = NSTextField(labelWithString: "")
+
+    var isActive = false {
+        didSet { if isActive != oldValue { updateColors() } }
+    }
+
+    init() {
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
+        wantsLayer = true
+        layer?.cornerRadius = RedesignTheme.radiusXS
+        layer?.borderWidth = 1
+        label.font = Self.font
+        label.alignment = .center
+        addSubview(label)
+        let height = ValueStyle.lineHeight(of: Self.font)
+        label.place(NSRect(x: 0, y: (Self.size.height - height) / 2, width: Self.size.width, height: height))
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ text: String) { label.setText(text) }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        func color(_ color: NSColor) -> CGColor { RedesignTheme.resolveCGColor(color, for: effectiveAppearance) }
+        layer?.backgroundColor = isActive ? NSColor.clear.cgColor : color(RedesignTheme.bgSurfaceSubtle)
+        layer?.borderColor = color(isActive ? RedesignTheme.accent.faded(0.5) : RedesignTheme.borderSubtle)
+        label.textColor = isActive ? RedesignTheme.accentText : RedesignTheme.textSecondary
     }
 }

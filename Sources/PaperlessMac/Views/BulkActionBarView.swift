@@ -25,7 +25,7 @@ final class BulkActionBarView: NSView {
     private let rightDivider = NSView()
 
     private let tagsButton = BulkActionButton(style: .ghost, icon: .tag, title: "Tags")
-    private let correspondentButton = BulkActionButton(style: .ghost, icon: .building, title: "Korrespondent")
+    private let correspondentButton = BulkActionButton(style: .ghost, icon: .person, title: "Korrespondent")
     private let documentTypeButton = BulkActionButton(style: .ghost, icon: .document, title: "Dokumenttyp")
     private let mergeButton = BulkActionButton(style: .primary, icon: .merge, title: "Zusammenführen")
     private let trashButton = BulkActionButton(style: .danger, icon: .trash, title: "Papierkorb")

@@ -233,8 +233,24 @@ final class CardShadowView: NSView {
         super.layout()
         guard bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
-        let radius = min(cornerRadius, bounds.width / 2, bounds.height / 2)
-        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        layer?.shadowPath = outline(of: bounds.size)
+    }
+
+    private func outline(of size: NSSize) -> CGPath {
+        let radius = min(cornerRadius, size.width / 2, size.height / 2)
+        return CGPath(
+            roundedRect: CGRect(origin: .zero, size: size), cornerWidth: radius, cornerHeight: radius, transform: nil
+        )
+    }
+
+    func animateWidth(from oldWidth: CGFloat) {
+        guard !Motion.isReduced, let layer = layer, oldWidth > 0, bounds.width > 0 else { return }
+        let animation = CABasicAnimation(keyPath: "shadowPath")
+        animation.fromValue = outline(of: NSSize(width: oldWidth, height: bounds.height))
+        animation.toValue = outline(of: bounds.size)
+        animation.duration = Motion.duration
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(animation, forKey: "motion.shadowPath")
     }
 }
 

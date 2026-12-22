@@ -320,7 +320,7 @@ final class SettingsViewController: NSViewController {
     private static func icon(for section: ManageSection) -> VectorIcons.Name {
         switch section {
         case .tags: return .tag
-        case .correspondents: return .building
+        case .correspondents: return .person
         case .documentTypes: return .document
         case .storagePaths: return .folder
         case .customFields: return .edit

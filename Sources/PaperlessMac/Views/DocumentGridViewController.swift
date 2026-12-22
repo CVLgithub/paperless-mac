@@ -55,7 +55,7 @@ final class DocumentGridViewController: NSViewController,
         root.wantsLayer = true
         self.view = root
 
-        flowLayout.minimumInteritemSpacing = 18
+        flowLayout.minimumInteritemSpacing = CardGridLayout.spacing
         flowLayout.minimumLineSpacing = 14
         flowLayout.sectionInset = NSEdgeInsets(top: 10, left: 20, bottom: 84, right: 20)
 
@@ -286,27 +286,7 @@ final class DocumentGridViewController: NSViewController,
         lastCalculatedWidth = width
 
         let horizontalInsets = flowLayout.sectionInset.left + flowLayout.sectionInset.right
-        let spacing = flowLayout.minimumInteritemSpacing
-        let available = max(200, width - horizontalInsets)
-
-        let columns: Int
-        if available >= 1120 {
-            columns = 6
-        } else if available >= 880 {
-            columns = 5
-        } else if available >= 680 {
-            columns = 4
-        } else if available >= 480 {
-            columns = 3
-        } else {
-            columns = 2
-        }
-
-        let cardWidth = floor((available - spacing * CGFloat(columns - 1)) / CGFloat(columns))
-        let sheetHeight = floor(cardWidth * 1.32)
-        // R3: Tuned for 2-line title (R1) + 19 pt badges in meta row (R2) + compact wrapped dot row.
-        let cardHeight = sheetHeight + 74
-        let newSize = NSSize(width: cardWidth, height: cardHeight)
+        let newSize = CardGridLayout(available: max(200, width - horizontalInsets)).cardSize
         if flowLayout.itemSize != newSize {
             flowLayout.itemSize = newSize
             flowLayout.invalidateLayout()
@@ -571,8 +551,13 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var cachedTitleMeasure: (title: String, maxWidth: CGFloat, size: NSSize)?
     private var isHovered = false
     private var isSimulatedHover = false
-    private var isBulkChecked: Bool { shown?.isChecked == true }
-    fileprivate var shownDocumentID: Int? { shown?.documentID }
+    private var isBulkChecked: Bool { shown?.isChecked == true && !isOnDashboard }
+    private var isSelecting: Bool { shown?.isSelectionMode == true && !isOnDashboard }
+    var shownDocumentID: Int? { shown?.documentID }
+
+    /// On the dashboard a card belongs to no list (H3): one click opens the document, and it cannot
+    /// be picked for bulk actions. Set it before the view is loaded.
+    var isOnDashboard = false
 
     /// Placed by hand: with hundreds of cards the layout engine is what makes scrolling stutter.
     override func loadView() {
@@ -580,6 +565,10 @@ final class DocumentCardItem: NSCollectionViewItem {
         root.onDoubleClick = { [weak self] in
             // In selection mode the first of the two clicks has already switched the document.
             if self?.state?.isSelectionMode != true { self?.onOpen?() }
+        }
+        if isOnDashboard {
+            root.onClick = { [weak self] in self?.onOpen?() }
+            root.onFocusChanged = { [weak self] in self?.isSelected = $0 }
         }
         root.onHoverChanged = { [weak self] hovered in
             guard let self = self, !self.isSimulatedHover else { return }
@@ -821,9 +810,8 @@ final class DocumentCardItem: NSCollectionViewItem {
     }
 
     private func updateOverlayVisibility(animated: Bool) {
-        let isSelecting = shown?.isSelectionMode == true
         let showEye = isHovered && !isSelecting
-        let showCheck = isHovered || isSelecting || isBulkChecked
+        let showCheck = !isOnDashboard && (isHovered || isSelecting || isBulkChecked)
 
         if showEye {
             let eye = ensurePreviewButton()
@@ -865,9 +853,9 @@ final class DocumentCardItem: NSCollectionViewItem {
             guard let self = self, let button = button else { return }
             let stillHidden: Bool
             if button === self.previewButton {
-                stillHidden = !(self.isHovered && self.shown?.isSelectionMode != true)
+                stillHidden = !(self.isHovered && !self.isSelecting)
             } else {
-                stillHidden = !(self.isHovered || self.shown?.isSelectionMode == true || self.isBulkChecked)
+                stillHidden = !(self.isHovered || self.isSelecting || self.isBulkChecked)
             }
             if stillHidden { button.isHidden = true }
             button.alphaValue = 1
@@ -934,6 +922,7 @@ final class DocumentCardItem: NSCollectionViewItem {
         }
         if model.title != old?.title {
             titleLabel.stringValue = model.title
+            if isOnDashboard { view.setAccessibilityLabel("\(model.title), \(model.date)") }
             needsLayout = true
         }
         if model.date != old?.date {
@@ -1050,7 +1039,7 @@ final class DocumentCardItem: NSCollectionViewItem {
             keyEquivalent: ""
         )
         selectItem.target = self
-        menu.addItem(selectItem)
+        if !isOnDashboard { menu.addItem(selectItem) }
 
         let exportItem = NSMenuItem(title: "Datei exportieren…", action: #selector(ctxExport), keyEquivalent: "")
         exportItem.target = self
@@ -1106,6 +1095,9 @@ final class DocumentCardItem: NSCollectionViewItem {
 
 private final class CardRootView: NSView {
     var onDoubleClick: (() -> Void)?
+    /// Makes the card a button: for mouse, keyboard and VoiceOver.
+    var onClick: (() -> Void)?
+    var onFocusChanged: ((Bool) -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
     var onContextMenu: (() -> NSMenu?)?
     var onAppearanceChanged: (() -> Void)?
@@ -1160,7 +1152,43 @@ private final class CardRootView: NSView {
         if isResized { needsLayout = true }
     }
 
+    override var acceptsFirstResponder: Bool { onClick != nil && NSApp.isFullKeyboardAccessEnabled }
+
+    override func becomeFirstResponder() -> Bool {
+        onFocusChanged?(true)
+        if onClick != nil { scrollToVisible(bounds.insetBy(dx: 0, dy: -12)) }
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        onFocusChanged?(false)
+        return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if let onClick = onClick, event.keyCode == 36 || event.keyCode == 49 { onClick() } else { super.keyDown(with: event) }
+    }
+
+    override func isAccessibilityElement() -> Bool { onClick != nil }
+    override func accessibilityRole() -> NSAccessibility.Role? { onClick == nil ? super.accessibilityRole() : .button }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return onClick != nil
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if onClick != nil { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let onClick = onClick else { return super.mouseUp(with: event) }
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick() }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        if onClick != nil { return }
         if event.clickCount == 2 {
             onDoubleClick?()
             return

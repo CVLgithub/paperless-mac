@@ -788,7 +788,7 @@ public struct DemoDataset {
         }
     }
 
-    private func applyFilterRules(_ rules: [FilterRule], to input: [PaperlessDocument]) -> [PaperlessDocument] {
+    fileprivate func applyFilterRules(_ rules: [FilterRule], to input: [PaperlessDocument]) -> [PaperlessDocument] {
         var result = input
         var anyTagIDs = Set<Int>()
         var anyCorrespondentIDs = Set<Int>()
@@ -1044,13 +1044,19 @@ public final class DemoStore {
 
     /// Counting every character of all documents takes too long for each reload.
     private var cachedStatistics: Statistics?
+    private var cachedViewCounts: [Int: Int] = [:]
     private var _tags: [Tag] { didSet { cachedStatistics = nil } }
     private var _correspondents: [Correspondent] { didSet { cachedStatistics = nil } }
     private var _documentTypes: [DocumentType] { didSet { cachedStatistics = nil } }
     private var _storagePaths: [StoragePath] { didSet { cachedStatistics = nil } }
     private var _customFields: [CustomField]
-    private var _savedViews: [SavedView]
-    private var _documents: [PaperlessDocument] { didSet { cachedStatistics = nil } }
+    private var _savedViews: [SavedView] { didSet { cachedViewCounts = [:] } }
+    private var _documents: [PaperlessDocument] {
+        didSet {
+            cachedStatistics = nil
+            cachedViewCounts = [:]
+        }
+    }
     private var _trashedDocuments: [PaperlessDocument] { didSet { cachedStatistics = nil } }
     private var _tasks: [PaperlessTask]
     private var _shareLinks: [ShareLink]
@@ -1189,6 +1195,14 @@ public final class DemoStore {
             sortReverse: sortReverse,
             advancedFilter: advancedFilter
         )
+    }
+
+    /// Counted once, until documents or views change.
+    public func documentCount(for view: SavedView) -> Int {
+        if let known = synced({ cachedViewCounts[view.id] }) { return known }
+        let count = dataset.applyFilterRules(view.filterRules, to: documents).count
+        synced { cachedViewCounts[view.id] = count }
+        return count
     }
 
     public func statistics() -> Statistics {

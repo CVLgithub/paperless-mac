@@ -363,6 +363,10 @@ final class AppState {
     private var listMemory: [SidebarDestination: (documents: [PaperlessDocument], count: Int)] = [:]
     /// Documents whose study badge was already asked for.
     private var badgeRequestedIDs: Set<Int> = []
+    /// Documents on the dashboard that need not be on the current list.
+    private var previewDocumentIDs: Set<Int> = []
+    private var previewBadgesItem: DispatchWorkItem?
+    private var savedViewCounts = SavedViewCounts()
     private var lastStudiumProblems: [StudiumProblemItem]?
     private let tasksGate = RefreshGate()
     private let versionInboxGate = RefreshGate()
@@ -501,6 +505,14 @@ final class AppState {
     var sidebarSavedViews: [SavedView] {
         savedViewPlaces?.sidebarViews(from: savedViews) ?? []
     }
+
+    /// Number of documents of a view, if it is known without asking the server for it (N7).
+    func documentCount(for view: SavedView) -> Int? {
+        isDemoMode ? demoStore.documentCount(for: view) : savedViewCounts.count(for: view)
+    }
+
+    /// Grows when documents were changed here; previews of views are outdated then.
+    var documentGeneration: Int { savedViewCounts.generation }
 
     var dashboardSavedViews: [SavedView] {
         savedViewPlaces?.dashboardViews(from: savedViews) ?? []
@@ -763,6 +775,10 @@ final class AppState {
         versionInboxError = nil
         listMemory = [:]
         badgeRequestedIDs = []
+        previewDocumentIDs = []
+        previewBadgesItem?.cancel()
+        previewBadgesItem = nil
+        savedViewCounts.removeAll()
         lastStudiumProblems = nil
         rotatedDocumentIDs = []
         loadMoreRetry.reset()
@@ -1529,6 +1545,7 @@ final class AppState {
         let query = buildDocumentQuery()
         let ordering = FilterRules.orderingParam(sortField: sortField.rawValue, sortReverse: sortReverse)
         let basePageSize = destination == .dashboard ? dashboardPageSize : pageSize
+        let countGeneration = savedViewCounts.generation
 
         activeListTask = apiClient.fetchDocuments(
             page: 1,
@@ -1542,6 +1559,9 @@ final class AppState {
                 switch result {
                 case .success(let page):
                     state.showDocuments(page.results, count: page.count)
+                    if case .savedView(let id) = state.destination, !state.hasActiveFilters, let view = state.savedViewByID[id] {
+                        _ = state.savedViewCounts.record(page.count, for: view, generation: countGeneration)
+                    }
                     state.currentPage = max(1, requestedCount / basePageSize)
                     state.hasMorePages = page.next != nil && page.results.count < page.count
                     state.errorMessage = nil
@@ -1674,7 +1694,10 @@ final class AppState {
                 sortField: savedView.sortField ?? "created",
                 sortReverse: savedView.sortReverse
             )
-            DispatchQueue.main.async { completion(Array(docs.prefix(limit))) }
+            DispatchQueue.main.async {
+                self.loadStudiumBadges(forPreviews: Array(docs.prefix(limit)))
+                completion(Array(docs.prefix(limit)))
+            }
             return
         }
         guard session != nil else {
@@ -1682,13 +1705,18 @@ final class AppState {
             return
         }
         let params = FilterRules.savedViewListParams(for: savedView)
+        let countGeneration = savedViewCounts.generation
         _ = apiClient.fetchDocuments(
             page: 1,
             pageSize: limit,
             ordering: params["ordering"] ?? "-created",
             extraQuery: params,
-            completion: deliver(to: { result in
+            completion: deliver(to: { [weak self] result in
                 if case .success(let res) = result {
+                    self?.loadStudiumBadges(forPreviews: res.results)
+                    if self?.savedViewCounts.record(res.count, for: savedView, generation: countGeneration) == true {
+                        self?.notifyChange(.counters)
+                    }
                     completion(res.results)
                 } else {
                     completion([])
@@ -1916,8 +1944,7 @@ final class AppState {
             versionId: versionId,
             completion: deliver(to: completion) { state, updated in
                 state.replaceDocumentInMemory(updated)
-                state.refreshDocuments()
-                state.refreshStatistics()
+                state.documentsDidChange()
             }
         )
     }
@@ -1936,8 +1963,7 @@ final class AppState {
         apiClient.deleteDocument(id: id, completion: deliver(to: completion) { state, _ in
             if state.openDocument?.id == id { state.openDocument = nil }
             state.removeDocumentsInMemory([id])
-            state.refreshDocuments()
-            state.refreshStatistics()
+            state.documentsDidChange()
         })
     }
 
@@ -2785,6 +2811,13 @@ final class AppState {
 
     // MARK: - Tasks & Trash
 
+    /// Loads again what depends on the documents after some of them were changed here.
+    private func documentsDidChange() {
+        savedViewCounts.documentsDidChange()
+        refreshDocuments()
+        refreshStatistics()
+    }
+
     private func refreshStatistics() {
         guard !isDemoMode, session != nil else { return }
         apiClient.fetchStatistics(completion: receive { state, result in
@@ -2921,9 +2954,8 @@ final class AppState {
             rotatedDocumentIDs = []
         }
         refreshTasks()
-        refreshDocuments()
+        documentsDidChange()
         refreshVersionInbox()
-        refreshStatistics()
         guard let openID = openDocument?.id else { return }
         fetchFullDocument(id: openID) { [weak self] result in
             if case .success(let full) = result { self?.adoptFullDocument(full) }
@@ -3121,8 +3153,7 @@ final class AppState {
         apiClient.restoreFromTrash(documentIds: documentIds, completion: deliver(to: completion) { state, _ in
             state.removeFromTrashInMemory(documentIds)
             state.refreshTrash()
-            state.refreshDocuments()
-            state.refreshStatistics()
+            state.documentsDidChange()
         })
     }
 
@@ -3242,7 +3273,9 @@ final class AppState {
 
     /// Asks only for documents whose badge is not known yet.
     func loadStudiumBadgesForCurrentDocuments() {
-        let ids = documents.map { $0.id }.filter { !badgeRequestedIDs.contains($0) }
+        var wanted = documents.map { $0.id }
+        if destination == .dashboard { wanted += previewDocumentIDs.subtracting(wanted) }
+        let ids = wanted.filter { !badgeRequestedIDs.contains($0) }
         guard !ids.isEmpty else { return }
         if isDemoMode {
             badgeRequestedIDs.formUnion(ids)
@@ -3260,6 +3293,17 @@ final class AppState {
                 state.badgeRequestedIDs.subtract(ids)
             }
         })
+    }
+
+    /// The previews of several views arrive one after the other; one request is enough for all of them.
+    private func loadStudiumBadges(forPreviews previews: [PaperlessDocument]) {
+        let ids = previews.map { $0.id }
+        guard !previewDocumentIDs.isSuperset(of: ids) || !badgeRequestedIDs.isSuperset(of: ids) else { return }
+        previewDocumentIDs.formUnion(ids)
+        previewBadgesItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.loadStudiumBadgesForCurrentDocuments() }
+        previewBadgesItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: item)
     }
 
     private func applyBadges(_ badges: [StudiumAssignmentBadge], requested ids: [Int]) {

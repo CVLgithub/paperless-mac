@@ -19,6 +19,12 @@ final class FloatingSurfaceView: NSView {
 
     override var isFlipped: Bool { true }
 
+    /// Lets surface and shadow glide from their former width to the one they already have.
+    func animateWidth(from oldWidth: CGFloat) {
+        shadowView.animateWidth(from: oldWidth)
+        glass.animateWidth(from: oldWidth)
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         for view in [shadowView, glass] as [NSView] where view.frame != bounds { view.frame = bounds }

@@ -25,15 +25,20 @@ final class PillIconButton: NSButton {
     private var tracking: NSTrackingArea?
     private var lastShadowSize: NSSize = .zero
     private var rawTitle: String
+    private let isIconTrailing: Bool
 
+    /// - Parameter isIconTrailing: Puts the icon behind the title, as for arrows that lead on. Such
+    ///   links are quieter than buttons that do something.
     init(
         icon: VectorIcons.Name,
         title: String?,
         style: RedesignTheme.ButtonStyle = .neutral,
         height: CGFloat = 32,
-        iconSize: CGFloat = 14
+        iconSize: CGFloat = 14,
+        isIconTrailing: Bool = false
     ) {
         self.style = style
+        self.isIconTrailing = isIconTrailing
         self.buttonHeight = height
         self.rawTitle = title?.trimmingCharacters(in: .whitespaces) ?? ""
         self.textFont = NSFont.systemFont(
@@ -65,7 +70,7 @@ final class PillIconButton: NSButton {
     }
 
     private func applyTitleLayout() {
-        imagePosition = rawTitle.isEmpty ? .imageOnly : .imageLeading
+        imagePosition = rawTitle.isEmpty ? .imageOnly : (isIconTrailing ? .imageTrailing : .imageLeading)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -150,7 +155,7 @@ final class PillIconButton: NSButton {
             layer?.borderWidth = 1
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
             layer?.shadowOpacity = 0
-            foreground = RedesignTheme.textPrimary
+            foreground = isIconTrailing && !isHovered ? RedesignTheme.textSecondary : RedesignTheme.textPrimary
             titleWeight = .medium
 
         case .surface:
@@ -178,10 +183,11 @@ final class PillIconButton: NSButton {
             }
         } else {
             attributedTitle = NSAttributedString(
-                string: " " + rawTitle,
+                string: isIconTrailing ? rawTitle + " " : " " + rawTitle,
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 12.5, weight: titleWeight),
-                    .foregroundColor: foreground
+                    // On white only the icon is grey, as in the web interface.
+                    .foregroundColor: effectiveStyle == .surface ? RedesignTheme.textPrimary : foreground
                 ]
             )
         }

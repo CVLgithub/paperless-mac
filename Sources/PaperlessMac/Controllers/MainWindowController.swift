@@ -15,6 +15,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private lazy var dashboardVC = DashboardViewController(
         state: state,
         onOpenDocument: { [weak self] doc in self?.state.openDocumentDetail(doc) },
+        onPreviewDocument: { [weak self] doc in self?.openPreviewWindow(for: doc) },
+        onExportDocument: { [weak self] doc in self?.exportDocument(doc) },
         onNavigate: { [weak self] dest in self?.state.selectDestination(dest) }
     )
     private lazy var filterBar = FilterBarView(
@@ -633,6 +635,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         .selection, .listStatus, .badges, .counters, .tasks, .uploads, .trash, .versionInbox
     ]
     private static let otherPagesIgnore: StateChange = [.selection, .badges, .uploads, .versionInbox]
+    /// Its cards show badges.
+    private static let dashboardIgnores: StateChange = [.selection, .uploads]
 
     private func refresh(_ change: StateChange) {
         let formerSidebarWidth = updateSidebarWidth()
@@ -655,7 +659,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .documents:
             if concerns(Self.documentsIgnore) { refreshDocumentsPage() }
         case .dashboard:
-            if concerns(Self.otherPagesIgnore) { dashboardVC.refresh() }
+            if concerns(Self.dashboardIgnores) { dashboardVC.refresh() }
         case .tasks:
             if concerns(Self.otherPagesIgnore) { tasksVC.refresh() }
         case .trash:
@@ -1019,6 +1023,147 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 print("Filter pills: \(arePillsRight ? "ok" : "WRONG")")
                 print("Sidebar rows: \(areRowsRight ? "ok" : "WRONG")")
                 completion(arePillsRight && areRowsRight)
+                return
+            }
+            steps[index]()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { run(index + 1) }
+        }
+        run(0)
+    }
+
+    /// Start page and sidebar of step 6 (H1–H4, N1–N7) in both appearances and in the smallest window.
+    private func checkHome(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window else { return completion(false) }
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+        var failures: [String] = []
+        var cardsBefore: [NSView] = []
+
+        func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
+            if !isRight { failures.append("\(name) \(detail())") }
+        }
+        func composited(_ filename: String) {
+            state.flushPendingChanges()
+            window.layoutIfNeeded()
+            Self.capture(["-o", "-l", String(window.windowNumber)], to: outputDirectory.appendingPathComponent(filename))
+        }
+        func click(_ view: NSView) {
+            let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+            guard let down = mouseEvent(.leftMouseDown, at: point), let up = mouseEvent(.leftMouseUp, at: point) else { return }
+            NSApp.postEvent(up, atStart: false)
+            window.sendEvent(down)
+            // Buttons take the second event themselves; for all others it is still waiting.
+            if let waiting = window.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) {
+                window.sendEvent(waiting)
+            }
+        }
+        func pill(_ kind: DashboardFigure.Kind) -> DashboardFigureButton? {
+            dashboardVC.figures.shownButtons.first { $0.kind == kind }
+        }
+        func checkLayout(_ name: String, width: CGFloat, columns: Int) {
+            state.flushPendingChanges()
+            window.layoutIfNeeded()
+            check("window \(name)", window.contentView?.bounds.width == width, "\(window.contentView?.bounds.width ?? 0)")
+            let pills = dashboardVC.figures.shownButtons
+            check("figures \(name)", pills.count == DashboardFigure.Kind.allCases.count, "\(pills.count)")
+            for (index, pill) in pills.enumerated() {
+                check("figure is cut off \(name)", pill.frame.width >= pill.fullWidth - 1 && pill.frame.maxX <= pill.superview!.bounds.width + 1)
+                check("figures overlap \(name)", !pills.dropFirst(index + 1).contains { $0.frame.intersects(pill.frame) })
+            }
+            var bottom = dashboardVC.figures.frame.maxY
+            for section in dashboardVC.sections {
+                check("order \(name)", section.frame.minY > bottom)
+                bottom = section.frame.maxY
+                guard section.isNearby else { continue }
+                let cards = section.shownCards
+                check("columns \(name)", cards.count == columns, "\(cards.count) instead of \(columns)")
+                let right = cards.last?.view.frame.maxX ?? 0
+                check("row \(name)", right <= section.bounds.width && right > section.bounds.width - 6, "\(right) of \(section.bounds.width)")
+            }
+        }
+
+        let steps: [() -> Void] = [
+            {
+                check("icons", VectorIcons.unreadableNames.isEmpty, "\(VectorIcons.unreadableNames)")
+                window.setContentSize(NSSize(width: 1320, height: 840))
+                window.appearance = light
+                self.state.isSidebarCollapsed = false
+                self.state.selectDestination(.dashboard)
+            },
+            {
+                checkLayout("1320", width: 1320, columns: 5)
+                cardsBefore = self.dashboardVC.sections.flatMap { $0.shownCards.map { $0.view } }
+                self.dashboardVC.sections.first?.setDemoHover(onCardAt: 1)
+                composited("22-home-hover-light-composited.png")
+                window.appearance = dark
+            },
+            {
+                snap("22b-home-hover-dark.png")
+                composited("22c-home-hover-dark-composited.png")
+                self.dashboardVC.sections.first?.setDemoHover(onCardAt: nil)
+                window.appearance = light
+                window.setContentSize(NSSize(width: 960, height: 620))
+            },
+            {
+                checkLayout("960", width: 960, columns: 3)
+                snap("22d-home-960-light.png")
+                self.dashboardVC.scrollToEnd()
+            },
+            {
+                checkLayout("960 end", width: 960, columns: 3)
+                check("all rows have cards", self.dashboardVC.sections.allSatisfy { $0.isNearby })
+                snap("22e-home-960-end-light.png")
+                window.setContentSize(NSSize(width: 1320, height: 840))
+                self.state.isSidebarCollapsed = true
+            },
+            {
+                checkLayout("collapsed", width: 1320, columns: 6)
+                let after = self.dashboardVC.sections.flatMap { $0.shownCards.map { $0.view } }
+                check("cards are reused", !cardsBefore.isEmpty && cardsBefore.allSatisfy { old in after.contains { $0 === old } })
+                let rows = self.sidebarVC.demoRows
+                let initials = rows.compactMap { $0.initials }
+                check("initials", !initials.isEmpty && Set(initials).count == initials.count, "\(initials)")
+                check("no management", !rows.contains { [.tasks, .trash, .manage(.tags)].contains($0.destination) })
+                snap("22f-home-collapsed-light.png")
+                composited("22g-collapsed-light-composited.png")
+                window.appearance = dark
+                if let view = self.state.sidebarSavedViews.first { self.state.selectDestination(.savedView(view.id)) }
+            },
+            {
+                snap("22h-favorite-collapsed-dark.png")
+                composited("22i-favorite-collapsed-dark-composited.png")
+                window.appearance = light
+                click(self.sidebarVC.userButton)
+                check("initials open the settings", self.state.destination == .settings)
+                self.state.isSidebarCollapsed = false
+                self.state.selectDestination(.dashboard)
+            },
+            {
+                if let button = pill(.tags) { click(button) }
+                check("tags pill", self.state.destination == .manage(.tags))
+                self.state.selectDestination(.dashboard)
+            },
+            {
+                if let button = pill(.inbox) { click(button) }
+                check("inbox pill", self.state.destination == .inbox)
+                self.state.selectDestination(.dashboard)
+            },
+            {
+                let card = self.dashboardVC.sections.first?.shownCards.first
+                if let view = card?.view { click(view) }
+                check("a click opens the document", card != nil && self.state.openDocument?.id == card?.shownDocumentID)
+                self.state.closeDocumentDetail()
+                self.state.selectDestination(.allDocuments)
+            }
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                failures.forEach { print("Start page failed: \($0)") }
+                print("Start page: \(failures.isEmpty ? "ok" : "WRONG")")
+                completion(failures.isEmpty)
                 return
             }
             steps[index]()
@@ -1823,15 +1968,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                     print("Clicks at the top edge: \(ok ? "ok" : "BLOCKED")")
                                                     self.checkPartialUpdates(in: [.grid, .list]) { isCurrent in
                                                         print("Partial updates: \(isCurrent ? "ok" : "WRONG")")
-                                                        self.captureFiltersAndSidebar(snap: snap) { areRight in
-                                                            self.captureStep2States(snap: snap) { step2Right in
-                                                                self.captureStep3States(outputDirectory: outputDirectory, snap: snap) { step3Right in
-                                                                    self.checkDetailPage(outputDirectory: outputDirectory, snap: snap) { step5Right in
-                                                                        self.checkPDFEditor(outputDirectory: outputDirectory) { step4Right in
-                                                                            completion(
-                                                                                ok && fits && isCurrent && areRight && step2Right
-                                                                                    && step3Right && step5Right && step4Right
-                                                                            )
+                                                        self.checkHome(outputDirectory: outputDirectory, snap: snap) { isHomeRight in
+                                                            self.captureFiltersAndSidebar(snap: snap) { areRight in
+                                                                self.captureStep2States(snap: snap) { step2Right in
+                                                                    self.captureStep3States(outputDirectory: outputDirectory, snap: snap) { step3Right in
+                                                                        self.checkDetailPage(outputDirectory: outputDirectory, snap: snap) { step5Right in
+                                                                            self.checkPDFEditor(outputDirectory: outputDirectory) { step4Right in
+                                                                                completion(
+                                                                                    ok && fits && isCurrent && isHomeRight && areRight && step2Right
+                                                                                        && step3Right && step5Right && step4Right
+                                                                                )
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
