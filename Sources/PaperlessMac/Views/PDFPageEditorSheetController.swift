@@ -10,7 +10,7 @@ final class PDFPageEditorSheetController: NSWindowController,
 
     private static let pageItemID = NSUserInterfaceItemIdentifier("PDFEditorPageCell")
 
-    private let document: PaperlessDocument
+    private let sourceDocument: PaperlessDocument
     private let state: AppState
     private let onSaved: () -> Void
     private let workingPDF: PDFDocument
@@ -47,7 +47,7 @@ final class PDFPageEditorSheetController: NSWindowController,
         state: AppState,
         onSaved: @escaping () -> Void
     ) {
-        self.document = document
+        self.sourceDocument = document
         self.state = state
         self.onSaved = onSaved
 
@@ -310,7 +310,7 @@ final class PDFPageEditorSheetController: NSWindowController,
 
         let pageWord = count == 1 ? "1 Seite" : "\(count) Seiten"
         let selWord = selected.isEmpty ? "Keine ausgewählt" : "\(selected.count) ausgewählt"
-        headerSubtitleLabel.stringValue = "\(document.displayTitle) · \(pageWord) · \(selWord)"
+        headerSubtitleLabel.stringValue = "\(sourceDocument.displayTitle) · \(pageWord) · \(selWord)"
 
         rotateLeftButton.isEnabled = !isSaving && hasSelection
         rotateRightButton.isEnabled = !isSaving && hasSelection
@@ -432,10 +432,10 @@ final class PDFPageEditorSheetController: NSWindowController,
         setSaving(true, message: "Neue Version wird gespeichert …")
         let trimmedLabel = versionLabelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let labelToSend: String? = trimmedLabel.isEmpty ? "Seiten bearbeitet" : trimmedLabel
-        let fileName = FilenameBuilder.suggestedFilename(for: document)
+        let fileName = FilenameBuilder.suggestedFilename(for: sourceDocument)
 
         state.uploadDocumentVersion(
-            documentId: document.id,
+            documentId: sourceDocument.id,
             data: data,
             fileName: fileName,
             mimeType: "application/pdf",
@@ -467,17 +467,17 @@ final class PDFPageEditorSheetController: NSWindowController,
         setSaving(true, message: "Neues Dokument wird hochgeladen …")
         let trimmedLabel = versionLabelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let suffix = trimmedLabel.isEmpty ? "bearbeitet" : trimmedLabel
-        let newTitle = "\(document.displayTitle) (\(suffix))"
+        let newTitle = "\(sourceDocument.displayTitle) (\(suffix))"
         let baseName = FilenameBuilder.sanitize(newTitle)
         let fileName = baseName.lowercased().hasSuffix(".pdf") ? baseName : "\(baseName).pdf"
 
         let fields = PostDocumentFields(
             title: newTitle,
-            created: document.effectiveCreatedDateString.map { String($0.prefix(10)) },
-            correspondent: document.correspondent,
-            documentType: document.documentType,
-            storagePath: document.storagePath,
-            tags: document.tags
+            created: sourceDocument.effectiveCreatedDateString.map { String($0.prefix(10)) },
+            correspondent: sourceDocument.correspondent,
+            documentType: sourceDocument.documentType,
+            storagePath: sourceDocument.storagePath,
+            tags: sourceDocument.tags
         )
 
         state.uploadFileData(

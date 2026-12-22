@@ -303,42 +303,42 @@ final class SaveViewDialogController: NSWindowController {
             case FilterRuleID.isInInbox:
                 return "Posteingang"
             case FilterRuleID.hasTagsAll, FilterRuleID.hasTagsAny:
-                if let id = rule.value.flatMap { Int($0) }, let tag = state.tag(for: id) {
+                if let id = rule.value.flatMap({ Int($0) }), let tag = state.tag(for: id) {
                     return "Tag: \(tag.name)"
                 }
                 return "Tag"
             case FilterRuleID.doesNotHaveTag:
-                if let id = rule.value.flatMap { Int($0) }, let tag = state.tag(for: id) {
+                if let id = rule.value.flatMap({ Int($0) }), let tag = state.tag(for: id) {
                     return "Ohne Tag: \(tag.name)"
                 }
                 return "Ohne Tag"
             case FilterRuleID.hasCorrespondentAny, FilterRuleID.correspondent:
-                if let id = rule.value.flatMap { Int($0) }, let name = state.correspondentName(for: id) {
+                if let id = rule.value.flatMap({ Int($0) }), let name = state.correspondentName(for: id) {
                     return "Korrespondent: \(name)"
                 }
                 return "Korrespondent"
             case FilterRuleID.doesNotHaveCorrespondent:
-                if let id = rule.value.flatMap { Int($0) }, let name = state.correspondentName(for: id) {
+                if let id = rule.value.flatMap({ Int($0) }), let name = state.correspondentName(for: id) {
                     return "Ohne Korrespondent: \(name)"
                 }
                 return "Ohne Korrespondent"
             case FilterRuleID.hasDocumentTypeAny, FilterRuleID.documentType:
-                if let id = rule.value.flatMap { Int($0) }, let name = state.documentTypeName(for: id) {
+                if let id = rule.value.flatMap({ Int($0) }), let name = state.documentTypeName(for: id) {
                     return "Typ: \(name)"
                 }
                 return "Dokumenttyp"
             case FilterRuleID.doesNotHaveDocumentType:
-                if let id = rule.value.flatMap { Int($0) }, let name = state.documentTypeName(for: id) {
+                if let id = rule.value.flatMap({ Int($0) }), let name = state.documentTypeName(for: id) {
                     return "Ohne Typ: \(name)"
                 }
                 return "Ohne Dokumenttyp"
             case FilterRuleID.hasStoragePathAny, FilterRuleID.storagePath:
-                if let id = rule.value.flatMap { Int($0) }, let name = state.storagePathName(for: id) {
+                if let id = rule.value.flatMap({ Int($0) }), let name = state.storagePathName(for: id) {
                     return "Pfad: \(name)"
                 }
                 return "Speicherpfad"
             case FilterRuleID.doesNotHaveStoragePath:
-                if let id = rule.value.flatMap { Int($0) }, let name = state.storagePathName(for: id) {
+                if let id = rule.value.flatMap({ Int($0) }), let name = state.storagePathName(for: id) {
                     return "Ohne Pfad: \(name)"
                 }
                 return "Ohne Speicherpfad"

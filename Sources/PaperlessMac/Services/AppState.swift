@@ -252,9 +252,9 @@ final class AppState {
         }
 
         self.apiClient = PaperlessAPIClient(
+            readOnlyMode: false,
             sessionProvider: { [weak self] in self?.session },
-            onUnauthorized: unauthorizedHandler,
-            readOnlyMode: false
+            onUnauthorized: unauthorizedHandler
         )
 
         self.studiumClient = StudiumAPIClient(

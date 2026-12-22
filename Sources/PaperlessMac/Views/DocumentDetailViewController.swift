@@ -7,6 +7,7 @@ import PaperlessCore
 /// (Details, Notes, Versions, OCR Content, Info & History + Share Links).
 final class DocumentDetailViewController: NSViewController,
     NSTextFieldDelegate,
+    NSSearchFieldDelegate,
     NSTextViewDelegate {
 
     private enum InspectorTab: Int, CaseIterable {
@@ -2494,7 +2495,11 @@ final class DocumentDetailViewController: NSViewController,
 
     // MARK: - Save / Discard / Trash
 
-    private func buildPatch() -> Result<DocumentPatch, String> {
+    private struct PatchValidationError: Error {
+        let message: String
+    }
+
+    private func buildPatch() -> Result<DocumentPatch, PatchValidationError> {
         guard let orig = originalDraft, let cur = draft else {
             return .success(DocumentPatch())
         }
@@ -2530,7 +2535,7 @@ final class DocumentDetailViewController: NSViewController,
             } else if let intVal = Int(trimmedASN), intVal >= 0 {
                 patch.archiveSerialNumber = .value(intVal)
             } else {
-                return .failure("Ungültige Archiv-Seriennummer (nur positive Ganzzahlen erlaubt).")
+                return .failure(PatchValidationError(message: "Ungültige Archiv-Seriennummer (nur positive Ganzzahlen erlaubt)."))
             }
         }
 
@@ -2571,8 +2576,8 @@ final class DocumentDetailViewController: NSViewController,
         switch patchResult {
         case .success(let p):
             patch = p
-        case .failure(let msg):
-            state.showToast(msg, isError: true)
+        case .failure(let err):
+            state.showToast(err.message, isError: true)
             return
         }
 
