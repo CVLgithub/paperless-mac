@@ -109,11 +109,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         let window = EscHandlingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1320, height: 840),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = "Paperless"
+        window.title = "Paperless" // still used by the Window menu, Dock and Mission Control
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
         window.minSize = NSSize(width: 960, height: 620)
         window.center()
 
@@ -161,6 +163,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
 
         setupLayout()
+        window.hidesSystemButtons = true
         setupGlobalDragIn()
         observeState()
         // The first page follows with the first state change: login, saved session and demo all cause one.
@@ -403,6 +406,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidResize(_ notification: Notification) {
         updateCompactModes()
+    }
+
+    private func setFullScreenChrome(_ fullScreen: Bool) {
+        sidebarVC.showsWindowButtons = !fullScreen
+        (window as? EscHandlingWindow)?.hidesSystemButtons = !fullScreen
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        setFullScreenChrome(true)
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        setFullScreenChrome(false)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        setFullScreenChrome(false)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -653,6 +673,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         alert.beginSheetModal(for: win, completionHandler: nil)
     }
 
+    /// The top bar reaches into the area of the invisible title bar, which must not swallow clicks.
+    private func checkClicksAtTopEdge() -> Bool {
+        guard let window = window else { return false }
+        window.layoutIfNeeded()
+        state.displayMode = .list
+        let button = topBar.gridToggle
+        // 2 pt below the button's upper edge, well inside the title bar
+        let local = NSPoint(x: button.bounds.midX, y: button.isFlipped ? 2 : button.bounds.maxY - 2)
+        let point = button.convert(local, to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            return NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return false }
+        NSApp.postEvent(up, atStart: false)
+        window.sendEvent(down)
+        print("Point \(point), content layout \(window.contentLayoutRect)")
+        return state.displayMode == .grid
+    }
+
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
@@ -671,11 +713,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             state.flushPendingChanges()
             window.layoutIfNeeded()
             rootView.layoutSubtreeIfNeeded()
-            guard let rep = rootView.bitmapImageRepForCachingDisplay(in: rootView.bounds) else { return }
-            rootView.cacheDisplay(in: rootView.bounds, to: rep)
+            // The frame view also contains the window buttons.
+            let target: NSView = rootView.superview ?? rootView
+            guard let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) else { return }
+            target.cacheDisplay(in: target.bounds, to: rep)
             if let png = rep.representation(using: .png, properties: [:]) {
-                let target = outputDirectory.appendingPathComponent(filename)
-                try? png.write(to: target, options: .atomic)
+                let file = outputDirectory.appendingPathComponent(filename)
+                try? png.write(to: file, options: .atomic)
             }
         }
 
@@ -772,6 +816,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                             self.state.selectDestination(.settings)
                                             self.refreshAllUI()
                                             snap("08d-settings-collapsed-dark.png")
+                                            snapComposited("08e-collapsed-composited.png")
                                             window.appearance = NSAppearance(named: .aqua)
                                             self.state.isSidebarCollapsed = false
 
@@ -789,7 +834,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                 }
                                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
                                                     snap("10-detail-minimum-size.png")
-                                                    completion(true)
+                                                    self.state.closeDocumentDetail()
+                                                    let ok = self.checkClicksAtTopEdge()
+                                                    print("Clicks at the top edge: \(ok ? "ok" : "BLOCKED")")
+                                                    completion(ok)
                                                 }
                                             }
                                         }
@@ -935,6 +983,24 @@ private final class EscHandlingWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         return ignoresScreenBounds ? frameRect : super.constrainFrameRect(frameRect, to: screen)
     }
+
+    /// The sidebar shows its own buttons. In full screen the originals slide in with the menu bar.
+    var hidesSystemButtons = false {
+        didSet {
+            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                standardWindowButton(type)?.isHidden = hidesSystemButtons
+            }
+        }
+    }
+
+    // The `perform…` variants simulate a click on the system buttons; don't depend on hidden ones.
+    override func performClose(_ sender: Any?) {
+        guard attachedSheet == nil else { NSSound.beep(); return }
+        if delegate?.windowShouldClose?(self) ?? true { close() }
+    }
+
+    override func performMiniaturize(_ sender: Any?) { miniaturize(sender) }
+    override func performZoom(_ sender: Any?) { zoom(sender) }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, onEscapeKey?() == true {

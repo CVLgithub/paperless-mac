@@ -79,6 +79,13 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    var gridToggle: NSView { return gridButton }
+
+    /// The top bar replaces the title bar, so its empty areas move the window.
+    override func mouseDown(with event: NSEvent) {
+        window?.handleTitleBarMouseDown(event)
+    }
+
     func focusSearch() {
         window?.makeFirstResponder(searchField)
     }
