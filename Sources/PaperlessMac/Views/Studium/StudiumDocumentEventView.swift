@@ -175,7 +175,6 @@ final class StudiumDocumentEventView: NSView {
         unsavedLabel.font = RedesignTheme.fontMeta
         unsavedLabel.textColor = RedesignTheme.textTertiary
         unsavedLabel.isHidden = true
-        rootStack.addArrangedSubview(unsavedLabel)
 
         // Action buttons
         chooseButton.pillHeight = 26
@@ -202,6 +201,7 @@ final class StudiumDocumentEventView: NSView {
         actionsRow.addArrangedSubview(autoButton)
         rootStack.addArrangedSubview(actionsRow)
         rootStack.addArrangedSubview(renameButton)
+        rootStack.addArrangedSubview(unsavedLabel)
 
         // Hints stack
         hintsStack.orientation = .vertical

@@ -226,6 +226,11 @@ final class DocumentViewerView: NSView {
             content.textColor = RedesignTheme.textPrimary
             content.backgroundColor = RedesignTheme.bgSurface
             content.textContainerInset = NSSize(width: 20, height: 20)
+            // A text view made without a size would never grow with its text.
+            content.isVerticallyResizable = true
+            content.isHorizontallyResizable = false
+            content.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            content.textContainer?.widthTracksTextView = true
             content.autoresizingMask = [.width]
             scroll.documentView = content
             scroll.hasVerticalScroller = true
