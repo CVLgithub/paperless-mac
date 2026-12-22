@@ -69,6 +69,18 @@ enum RedesignTheme {
     static let dangerSoft = dynamic(light: hex(0xD93025, alpha: 0.10), dark: hex(0xFF5A5F, alpha: 0.15))
     static let dangerBorder = dynamic(light: hex(0xD93025, alpha: 0.24), dark: hex(0xFF5A5F, alpha: 0.30))
     static let success = dynamic(light: hex(0x16A34A), dark: hex(0x22C55E))
+    static let successSoft = dynamic(light: hex(0x16A34A, alpha: 0.12), dark: hex(0x22C55E, alpha: 0.18))
+    static let successBorder = dynamic(light: hex(0x16A34A, alpha: 0.26), dark: hex(0x22C55E, alpha: 0.32))
+    static let warning = dynamic(light: hex(0xD97706), dark: hex(0xF59E0B))
+    static let warningSoft = dynamic(light: hex(0xD97706, alpha: 0.12), dark: hex(0xF59E0B, alpha: 0.18))
+    static let warningBorder = dynamic(light: hex(0xD97706, alpha: 0.28), dark: hex(0xF59E0B, alpha: 0.34))
+
+    static func studiumColor(hex: String?, fallbackID: Int) -> NSColor {
+        if let h = hex, !h.isEmpty, let c = NSColor.fromHex(h) {
+            return c
+        }
+        return correspondentColor(for: fallbackID)
+    }
 
     static let pageBadgeBg = dynamic(light: hex(0x1C1C20, alpha: 0.80), dark: hex(0x101014, alpha: 0.86))
     static let pageBadgeText = dynamic(light: hex(0xFFFFFF), dark: hex(0xF5F5F7))

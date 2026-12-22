@@ -45,15 +45,34 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         pruneCacheIfNeeded(maxBytes: 150 * 1024 * 1024)
     }
 
-    func cacheURL(for document: PaperlessDocument) -> URL {
+    func cacheURL(for document: PaperlessDocument, original: Bool = false, versionId: Int? = nil) -> URL {
         let filename = FilenameBuilder.suggestedFilename(for: document)
+        let suffix: String
+        if let versionId = versionId {
+            suffix = original ? "\(document.id)_v\(versionId)_orig" : "\(document.id)_v\(versionId)"
+        } else {
+            suffix = original ? "\(document.id)_orig" : String(document.id)
+        }
         return cacheRoot
-            .appendingPathComponent(String(document.id), isDirectory: true)
+            .appendingPathComponent(suffix, isDirectory: true)
             .appendingPathComponent(filename)
     }
 
-    func localFileURLIfCached(for document: PaperlessDocument) -> URL? {
-        let url = cacheURL(for: document)
+    func invalidateCache(for documentId: Int) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: cacheRoot, includingPropertiesForKeys: nil) else { return }
+        let prefixExact = String(documentId)
+        let prefixWithUnderscore = "\(documentId)_"
+        for url in entries {
+            let name = url.lastPathComponent
+            if name == prefixExact || name.hasPrefix(prefixWithUnderscore) {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    func localFileURLIfCached(for document: PaperlessDocument, original: Bool = false, versionId: Int? = nil) -> URL? {
+        let url = cacheURL(for: document, original: original, versionId: versionId)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
            let size = attrs[.size] as? NSNumber,
@@ -66,14 +85,16 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     func ensureLocalFile(
         for document: PaperlessDocument,
         state: AppState,
+        original: Bool = false,
+        versionId: Int? = nil,
         completion: @escaping (Result<URL, PaperlessAPIError>) -> Void
     ) {
-        if let existing = localFileURLIfCached(for: document) {
+        if let existing = localFileURLIfCached(for: document, original: original, versionId: versionId) {
             DispatchQueue.main.async { completion(.success(existing)) }
             return
         }
 
-        let targetURL = cacheURL(for: document)
+        let targetURL = cacheURL(for: document, original: original, versionId: versionId)
         if state.isDemoMode {
             promiseQueue.addOperation {
                 let data = DemoPDFGenerator.shared.pdfData(
@@ -98,7 +119,12 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             return
         }
 
-        _ = state.apiClient.downloadDocument(documentId: document.id, original: false, destinationURL: targetURL) { result in
+        _ = state.apiClient.downloadDocument(
+            documentId: document.id,
+            original: original,
+            versionId: versionId,
+            destinationURL: targetURL
+        ) { result in
             DispatchQueue.main.async {
                 completion(result)
             }

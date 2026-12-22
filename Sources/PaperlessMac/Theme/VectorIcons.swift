@@ -28,6 +28,37 @@ enum VectorIcons {
         case demo
         case lock
         case close
+        // Full-app icons
+        case home
+        case calendar
+        case listBullet
+        case warning
+        case upload
+        case trash
+        case tasks
+        case bell
+        case layers
+        case tag
+        case building
+        case folder
+        case sliders
+        case check
+        case checkCircle
+        case rotateRight
+        case merge
+        case link
+        case print
+        case edit
+        case save
+        case sparkle
+        case clock
+        case restore
+        case filter
+        case eye
+        case copy
+        case more
+        case settings
+        case pages
     }
 
     static func icon(_ name: Name, size: CGFloat = 15, template: Bool = true) -> NSImage {
@@ -136,7 +167,7 @@ enum VectorIcons {
                     strokePath(NSBezierPath(roundedRect: box, xRadius: r, yRadius: r))
                 }
 
-            case .list:
+            case .list, .listBullet:
                 let ys: [CGFloat] = [0.74, 0.50, 0.26]
                 for y in ys {
                     let dot = NSBezierPath(ovalIn: NSRect(x: s * 0.14, y: s * y - s * 0.05, width: s * 0.10, height: s * 0.10))
@@ -204,6 +235,19 @@ enum VectorIcons {
                 p.line(to: NSPoint(x: s * 0.82, y: s * 0.30))
                 strokePath(p)
 
+            case .upload:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.5, y: s * 0.34))
+                p.line(to: NSPoint(x: s * 0.5, y: s * 0.84))
+                p.move(to: NSPoint(x: s * 0.30, y: s * 0.66))
+                p.line(to: NSPoint(x: s * 0.5, y: s * 0.84))
+                p.line(to: NSPoint(x: s * 0.70, y: s * 0.66))
+                p.move(to: NSPoint(x: s * 0.18, y: s * 0.32))
+                p.line(to: NSPoint(x: s * 0.18, y: s * 0.16))
+                p.line(to: NSPoint(x: s * 0.82, y: s * 0.16))
+                p.line(to: NSPoint(x: s * 0.82, y: s * 0.32))
+                strokePath(p)
+
             case .dragFile:
                 let doc = NSBezierPath(roundedRect: NSRect(x: s * 0.16, y: s * 0.14, width: s * 0.48, height: s * 0.68), xRadius: s * 0.08, yRadius: s * 0.08)
                 strokePath(doc)
@@ -251,7 +295,7 @@ enum VectorIcons {
                 strokePath(top)
                 strokePath(bot)
 
-            case .demo:
+            case .demo, .sparkle:
                 let p = NSBezierPath()
                 p.move(to: NSPoint(x: s * 0.5, y: s * 0.86))
                 p.line(to: NSPoint(x: s * 0.60, y: s * 0.60))
@@ -281,6 +325,297 @@ enum VectorIcons {
                 p.move(to: NSPoint(x: s * 0.76, y: s * 0.24))
                 p.line(to: NSPoint(x: s * 0.24, y: s * 0.76))
                 strokePath(p)
+
+            case .home:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.14, y: s * 0.50))
+                p.line(to: NSPoint(x: s * 0.50, y: s * 0.84))
+                p.line(to: NSPoint(x: s * 0.86, y: s * 0.50))
+                p.move(to: NSPoint(x: s * 0.24, y: s * 0.56))
+                p.line(to: NSPoint(x: s * 0.24, y: s * 0.18))
+                p.line(to: NSPoint(x: s * 0.76, y: s * 0.18))
+                p.line(to: NSPoint(x: s * 0.76, y: s * 0.56))
+                strokePath(p)
+
+            case .calendar:
+                let box = NSBezierPath(roundedRect: NSRect(x: s * 0.14, y: s * 0.16, width: s * 0.72, height: s * 0.62), xRadius: s * 0.10, yRadius: s * 0.10)
+                strokePath(box)
+                let lines = NSBezierPath()
+                lines.move(to: NSPoint(x: s * 0.14, y: s * 0.60))
+                lines.line(to: NSPoint(x: s * 0.86, y: s * 0.60))
+                lines.move(to: NSPoint(x: s * 0.34, y: s * 0.78))
+                lines.line(to: NSPoint(x: s * 0.34, y: s * 0.88))
+                lines.move(to: NSPoint(x: s * 0.66, y: s * 0.78))
+                lines.line(to: NSPoint(x: s * 0.66, y: s * 0.88))
+                strokePath(lines)
+
+            case .warning:
+                let tri = NSBezierPath()
+                tri.move(to: NSPoint(x: s * 0.50, y: s * 0.86))
+                tri.line(to: NSPoint(x: s * 0.86, y: s * 0.18))
+                tri.line(to: NSPoint(x: s * 0.14, y: s * 0.18))
+                tri.close()
+                strokePath(tri)
+                let bang = NSBezierPath()
+                bang.move(to: NSPoint(x: s * 0.50, y: s * 0.62))
+                bang.line(to: NSPoint(x: s * 0.50, y: s * 0.40))
+                strokePath(bang)
+                let dot = NSBezierPath(ovalIn: NSRect(x: s * 0.46, y: s * 0.25, width: s * 0.08, height: s * 0.08))
+                dot.fill()
+
+            case .trash:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.18, y: s * 0.74))
+                p.line(to: NSPoint(x: s * 0.82, y: s * 0.74))
+                p.move(to: NSPoint(x: s * 0.38, y: s * 0.74))
+                p.line(to: NSPoint(x: s * 0.38, y: s * 0.84))
+                p.line(to: NSPoint(x: s * 0.62, y: s * 0.84))
+                p.line(to: NSPoint(x: s * 0.62, y: s * 0.74))
+                p.move(to: NSPoint(x: s * 0.26, y: s * 0.74))
+                p.line(to: NSPoint(x: s * 0.30, y: s * 0.16))
+                p.line(to: NSPoint(x: s * 0.70, y: s * 0.16))
+                p.line(to: NSPoint(x: s * 0.74, y: s * 0.74))
+                p.move(to: NSPoint(x: s * 0.43, y: s * 0.58))
+                p.line(to: NSPoint(x: s * 0.43, y: s * 0.30))
+                p.move(to: NSPoint(x: s * 0.57, y: s * 0.58))
+                p.line(to: NSPoint(x: s * 0.57, y: s * 0.30))
+                strokePath(p)
+
+            case .tasks:
+                let p = NSBezierPath()
+                // check 1
+                p.move(to: NSPoint(x: s * 0.16, y: s * 0.70))
+                p.line(to: NSPoint(x: s * 0.24, y: s * 0.62))
+                p.line(to: NSPoint(x: s * 0.36, y: s * 0.78))
+                p.move(to: NSPoint(x: s * 0.46, y: s * 0.70))
+                p.line(to: NSPoint(x: s * 0.84, y: s * 0.70))
+                // check 2
+                p.move(to: NSPoint(x: s * 0.16, y: s * 0.36))
+                p.line(to: NSPoint(x: s * 0.24, y: s * 0.28))
+                p.line(to: NSPoint(x: s * 0.36, y: s * 0.44))
+                p.move(to: NSPoint(x: s * 0.46, y: s * 0.36))
+                p.line(to: NSPoint(x: s * 0.84, y: s * 0.36))
+                strokePath(p)
+
+            case .bell:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.20, y: s * 0.32))
+                p.line(to: NSPoint(x: s * 0.80, y: s * 0.32))
+                p.move(to: NSPoint(x: s * 0.26, y: s * 0.32))
+                p.line(to: NSPoint(x: s * 0.28, y: s * 0.62))
+                p.appendArc(withCenter: NSPoint(x: s * 0.50, y: s * 0.62), radius: s * 0.22, startAngle: 180, endAngle: 0, clockwise: true)
+                p.line(to: NSPoint(x: s * 0.74, y: s * 0.32))
+                strokePath(p)
+                let clapper = NSBezierPath()
+                clapper.appendArc(withCenter: NSPoint(x: s * 0.50, y: s * 0.24), radius: s * 0.08, startAngle: 180, endAngle: 360, clockwise: false)
+                strokePath(clapper)
+
+            case .layers:
+                let top = NSBezierPath()
+                top.move(to: NSPoint(x: s * 0.50, y: s * 0.84))
+                top.line(to: NSPoint(x: s * 0.84, y: s * 0.66))
+                top.line(to: NSPoint(x: s * 0.50, y: s * 0.48))
+                top.line(to: NSPoint(x: s * 0.16, y: s * 0.66))
+                top.close()
+                strokePath(top)
+                let mid = NSBezierPath()
+                mid.move(to: NSPoint(x: s * 0.16, y: s * 0.48))
+                mid.line(to: NSPoint(x: s * 0.50, y: s * 0.30))
+                mid.line(to: NSPoint(x: s * 0.84, y: s * 0.48))
+                mid.move(to: NSPoint(x: s * 0.16, y: s * 0.32))
+                mid.line(to: NSPoint(x: s * 0.50, y: s * 0.14))
+                mid.line(to: NSPoint(x: s * 0.84, y: s * 0.32))
+                strokePath(mid)
+
+            case .tag:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.18, y: s * 0.82))
+                p.line(to: NSPoint(x: s * 0.52, y: s * 0.82))
+                p.line(to: NSPoint(x: s * 0.84, y: s * 0.50))
+                p.line(to: NSPoint(x: s * 0.50, y: s * 0.16))
+                p.line(to: NSPoint(x: s * 0.18, y: s * 0.48))
+                p.close()
+                strokePath(p)
+                let hole = NSBezierPath(ovalIn: NSRect(x: s * 0.30, y: s * 0.62, width: s * 0.10, height: s * 0.10))
+                hole.fill()
+
+            case .building:
+                let box = NSBezierPath(roundedRect: NSRect(x: s * 0.22, y: s * 0.14, width: s * 0.56, height: s * 0.72), xRadius: s * 0.06, yRadius: s * 0.06)
+                strokePath(box)
+                for row in [0.66, 0.46] as [CGFloat] {
+                    for col in [0.34, 0.56] as [CGFloat] {
+                        let win = NSBezierPath(rect: NSRect(x: s * col, y: s * row, width: s * 0.10, height: s * 0.10))
+                        win.fill()
+                    }
+                }
+                let door = NSBezierPath(rect: NSRect(x: s * 0.44, y: s * 0.14, width: s * 0.12, height: s * 0.18))
+                strokePath(door)
+
+            case .folder:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.14, y: s * 0.20))
+                p.line(to: NSPoint(x: s * 0.86, y: s * 0.20))
+                p.line(to: NSPoint(x: s * 0.86, y: s * 0.68))
+                p.line(to: NSPoint(x: s * 0.48, y: s * 0.68))
+                p.line(to: NSPoint(x: s * 0.40, y: s * 0.80))
+                p.line(to: NSPoint(x: s * 0.14, y: s * 0.80))
+                p.close()
+                strokePath(p)
+
+            case .sliders:
+                let lines = NSBezierPath()
+                lines.move(to: NSPoint(x: s * 0.16, y: s * 0.72))
+                lines.line(to: NSPoint(x: s * 0.84, y: s * 0.72))
+                lines.move(to: NSPoint(x: s * 0.16, y: s * 0.50))
+                lines.line(to: NSPoint(x: s * 0.84, y: s * 0.50))
+                lines.move(to: NSPoint(x: s * 0.16, y: s * 0.28))
+                lines.line(to: NSPoint(x: s * 0.84, y: s * 0.28))
+                strokePath(lines)
+                for (x, y) in [(0.36, 0.72), (0.64, 0.50), (0.42, 0.28)] as [(CGFloat, CGFloat)] {
+                    let knob = NSBezierPath(ovalIn: NSRect(x: s * x - s * 0.08, y: s * y - s * 0.08, width: s * 0.16, height: s * 0.16))
+                    knob.fill()
+                }
+
+            case .check:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.20, y: s * 0.50))
+                p.line(to: NSPoint(x: s * 0.42, y: s * 0.28))
+                p.line(to: NSPoint(x: s * 0.82, y: s * 0.72))
+                strokePath(p)
+
+            case .checkCircle:
+                let c = NSBezierPath(ovalIn: NSRect(x: s * 0.14, y: s * 0.14, width: s * 0.72, height: s * 0.72))
+                strokePath(c)
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.32, y: s * 0.50))
+                p.line(to: NSPoint(x: s * 0.46, y: s * 0.36))
+                p.line(to: NSPoint(x: s * 0.70, y: s * 0.64))
+                strokePath(p)
+
+            case .rotateRight:
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter: NSPoint(x: s * 0.50, y: s * 0.48), radius: s * 0.30, startAngle: 90, endAngle: 350, clockwise: false)
+                strokePath(arc)
+                let head = NSBezierPath()
+                head.move(to: NSPoint(x: s * 0.50, y: s * 0.86))
+                head.line(to: NSPoint(x: s * 0.66, y: s * 0.76))
+                head.line(to: NSPoint(x: s * 0.50, y: s * 0.66))
+                strokePath(head)
+
+            case .merge:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.26, y: s * 0.82))
+                p.line(to: NSPoint(x: s * 0.26, y: s * 0.52))
+                p.line(to: NSPoint(x: s * 0.50, y: s * 0.34))
+                p.line(to: NSPoint(x: s * 0.50, y: s * 0.16))
+                p.move(to: NSPoint(x: s * 0.74, y: s * 0.82))
+                p.line(to: NSPoint(x: s * 0.74, y: s * 0.52))
+                p.line(to: NSPoint(x: s * 0.50, y: s * 0.34))
+                strokePath(p)
+
+            case .link:
+                let p1 = NSBezierPath(roundedRect: NSRect(x: s * 0.14, y: s * 0.38, width: s * 0.42, height: s * 0.24), xRadius: s * 0.12, yRadius: s * 0.12)
+                let p2 = NSBezierPath(roundedRect: NSRect(x: s * 0.44, y: s * 0.38, width: s * 0.42, height: s * 0.24), xRadius: s * 0.12, yRadius: s * 0.12)
+                strokePath(p1)
+                strokePath(p2)
+
+            case .print:
+                let body = NSBezierPath(roundedRect: NSRect(x: s * 0.16, y: s * 0.34, width: s * 0.68, height: s * 0.32), xRadius: s * 0.08, yRadius: s * 0.08)
+                strokePath(body)
+                let topPaper = NSBezierPath(rect: NSRect(x: s * 0.30, y: s * 0.66, width: s * 0.40, height: s * 0.18))
+                let botPaper = NSBezierPath(rect: NSRect(x: s * 0.30, y: s * 0.16, width: s * 0.40, height: s * 0.26))
+                strokePath(topPaper)
+                strokePath(botPaper)
+
+            case .edit:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.20, y: s * 0.20))
+                p.line(to: NSPoint(x: s * 0.38, y: s * 0.24))
+                p.line(to: NSPoint(x: s * 0.80, y: s * 0.66))
+                p.line(to: NSPoint(x: s * 0.66, y: s * 0.80))
+                p.line(to: NSPoint(x: s * 0.24, y: s * 0.38))
+                p.close()
+                strokePath(p)
+
+            case .save:
+                let box = NSBezierPath(roundedRect: NSRect(x: s * 0.18, y: s * 0.16, width: s * 0.64, height: s * 0.68), xRadius: s * 0.08, yRadius: s * 0.08)
+                strokePath(box)
+                let topSlot = NSBezierPath(rect: NSRect(x: s * 0.32, y: s * 0.60, width: s * 0.32, height: s * 0.24))
+                let botLabel = NSBezierPath(rect: NSRect(x: s * 0.30, y: s * 0.16, width: s * 0.40, height: s * 0.28))
+                strokePath(topSlot)
+                strokePath(botLabel)
+
+            case .clock:
+                let c = NSBezierPath(ovalIn: NSRect(x: s * 0.14, y: s * 0.14, width: s * 0.72, height: s * 0.72))
+                strokePath(c)
+                let hands = NSBezierPath()
+                hands.move(to: NSPoint(x: s * 0.50, y: s * 0.70))
+                hands.line(to: NSPoint(x: s * 0.50, y: s * 0.50))
+                hands.line(to: NSPoint(x: s * 0.66, y: s * 0.42))
+                strokePath(hands)
+
+            case .restore:
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter: NSPoint(x: s * 0.52, y: s * 0.50), radius: s * 0.30, startAngle: 140, endAngle: 430, clockwise: false)
+                strokePath(arc)
+                let head = NSBezierPath()
+                head.move(to: NSPoint(x: s * 0.18, y: s * 0.72))
+                head.line(to: NSPoint(x: s * 0.26, y: s * 0.54))
+                head.line(to: NSPoint(x: s * 0.44, y: s * 0.62))
+                strokePath(head)
+
+            case .filter:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.16, y: s * 0.78))
+                p.line(to: NSPoint(x: s * 0.84, y: s * 0.78))
+                p.line(to: NSPoint(x: s * 0.58, y: s * 0.48))
+                p.line(to: NSPoint(x: s * 0.58, y: s * 0.20))
+                p.line(to: NSPoint(x: s * 0.42, y: s * 0.28))
+                p.line(to: NSPoint(x: s * 0.42, y: s * 0.48))
+                p.close()
+                strokePath(p)
+
+            case .eye:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.12, y: s * 0.50))
+                p.curve(to: NSPoint(x: s * 0.88, y: s * 0.50), controlPoint1: NSPoint(x: s * 0.32, y: s * 0.80), controlPoint2: NSPoint(x: s * 0.68, y: s * 0.80))
+                p.curve(to: NSPoint(x: s * 0.12, y: s * 0.50), controlPoint1: NSPoint(x: s * 0.68, y: s * 0.20), controlPoint2: NSPoint(x: s * 0.32, y: s * 0.20))
+                strokePath(p)
+                let pupil = NSBezierPath(ovalIn: NSRect(x: s * 0.40, y: s * 0.40, width: s * 0.20, height: s * 0.20))
+                strokePath(pupil)
+
+            case .copy:
+                let back = NSBezierPath(roundedRect: NSRect(x: s * 0.32, y: s * 0.30, width: s * 0.50, height: s * 0.54), xRadius: s * 0.08, yRadius: s * 0.08)
+                strokePath(back)
+                let front = NSBezierPath()
+                front.move(to: NSPoint(x: s * 0.20, y: s * 0.68))
+                front.line(to: NSPoint(x: s * 0.20, y: s * 0.18))
+                front.line(to: NSPoint(x: s * 0.66, y: s * 0.18))
+                strokePath(front)
+
+            case .more:
+                for x in [0.24, 0.50, 0.76] as [CGFloat] {
+                    let d = NSBezierPath(ovalIn: NSRect(x: s * x - s * 0.07, y: s * 0.43, width: s * 0.14, height: s * 0.14))
+                    d.fill()
+                }
+
+            case .settings:
+                let outer = NSBezierPath(ovalIn: NSRect(x: s * 0.22, y: s * 0.22, width: s * 0.56, height: s * 0.56))
+                strokePath(outer)
+                let inner = NSBezierPath(ovalIn: NSRect(x: s * 0.38, y: s * 0.38, width: s * 0.24, height: s * 0.24))
+                strokePath(inner)
+                let spokes = NSBezierPath()
+                spokes.move(to: NSPoint(x: s * 0.50, y: s * 0.88)); spokes.line(to: NSPoint(x: s * 0.50, y: s * 0.78))
+                spokes.move(to: NSPoint(x: s * 0.50, y: s * 0.22)); spokes.line(to: NSPoint(x: s * 0.50, y: s * 0.12))
+                spokes.move(to: NSPoint(x: s * 0.12, y: s * 0.50)); spokes.line(to: NSPoint(x: s * 0.22, y: s * 0.50))
+                spokes.move(to: NSPoint(x: s * 0.78, y: s * 0.50)); spokes.line(to: NSPoint(x: s * 0.88, y: s * 0.50))
+                strokePath(spokes)
+
+            case .pages:
+                let left = NSBezierPath(roundedRect: NSRect(x: s * 0.14, y: s * 0.20, width: s * 0.32, height: s * 0.60), xRadius: s * 0.06, yRadius: s * 0.06)
+                let right = NSBezierPath(roundedRect: NSRect(x: s * 0.54, y: s * 0.20, width: s * 0.32, height: s * 0.60), xRadius: s * 0.06, yRadius: s * 0.06)
+                strokePath(left)
+                strokePath(right)
             }
             return true
         }
