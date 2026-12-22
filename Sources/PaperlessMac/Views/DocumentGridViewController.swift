@@ -1,5 +1,6 @@
 import AppKit
 import PaperlessCore
+import QuartzCore
 
 final class DocumentGridViewController: NSViewController,
     NSCollectionViewDataSource,
@@ -11,6 +12,7 @@ final class DocumentGridViewController: NSViewController,
 
     private let state: AppState
     private let onOpenDocument: (PaperlessDocument) -> Void
+    private let onPreviewDocument: (PaperlessDocument) -> Void
     private let onExportDocument: (PaperlessDocument) -> Void
 
     private let scrollView = OverlayScrollView()
@@ -27,6 +29,7 @@ final class DocumentGridViewController: NSViewController,
     private var topContentInset: CGFloat = 0
     private var hasScrolledToInitialTop = false
     private var emptyStateCenterYConstraint: NSLayoutConstraint?
+    private var simulatedHoverDocID: Int?
 
     var contentScrollView: NSScrollView { scrollView }
     var onScrollOffsetChanged: ((CGFloat) -> Void)?
@@ -35,10 +38,12 @@ final class DocumentGridViewController: NSViewController,
     init(
         state: AppState,
         onOpenDocument: @escaping (PaperlessDocument) -> Void,
+        onPreviewDocument: @escaping (PaperlessDocument) -> Void,
         onExportDocument: @escaping (PaperlessDocument) -> Void
     ) {
         self.state = state
         self.onOpenDocument = onOpenDocument
+        self.onPreviewDocument = onPreviewDocument
         self.onExportDocument = onExportDocument
         super.init(nibName: nil, bundle: nil)
     }
@@ -51,7 +56,7 @@ final class DocumentGridViewController: NSViewController,
         self.view = root
 
         flowLayout.minimumInteritemSpacing = 18
-        flowLayout.minimumLineSpacing = 22
+        flowLayout.minimumLineSpacing = 14
         flowLayout.sectionInset = NSEdgeInsets(top: 10, left: 20, bottom: 84, right: 20)
 
         collectionView.collectionViewLayout = flowLayout
@@ -230,14 +235,28 @@ final class DocumentGridViewController: NSViewController,
         }
     }
 
+    /// Headless CI helper to render hover state on a specific card without moving the OS cursor.
+    func setDemoHover(documentID: Int?) {
+        simulatedHoverDocID = documentID
+        for indexPath in collectionView.indexPathsForVisibleItems() {
+            guard let card = collectionView.item(at: indexPath) as? DocumentCardItem else { continue }
+            let hovered = (documentID != nil && card.shownDocumentID == documentID)
+            card.setSimulatedHover(hovered)
+        }
+    }
+
     private func configure(_ card: DocumentCardItem, with doc: PaperlessDocument) {
         card.configure(
             document: doc,
             state: state,
             onOpen: { [weak self] in self?.onOpenDocument(doc) },
+            onPreview: { [weak self] in self?.onPreviewDocument(doc) },
             onExport: { [weak self] in self?.onExportDocument(doc) },
             onToggleSelect: { [weak self] in self?.state.toggleDocumentSelection(doc.id) }
         )
+        if let hoverID = simulatedHoverDocID {
+            card.setSimulatedHover(doc.id == hoverID)
+        }
     }
 
     func scrollToTop() {
@@ -285,7 +304,8 @@ final class DocumentGridViewController: NSViewController,
 
         let cardWidth = floor((available - spacing * CGFloat(columns - 1)) / CGFloat(columns))
         let sheetHeight = floor(cardWidth * 1.32)
-        let cardHeight = sheetHeight + 66
+        // R3: Tuned for 2-line title (R1) + 19 pt badges in meta row (R2) + compact wrapped dot row.
+        let cardHeight = sheetHeight + 74
         let newSize = NSSize(width: cardWidth, height: cardHeight)
         if flowLayout.itemSize != newSize {
             flowLayout.itemSize = newSize
@@ -313,6 +333,11 @@ final class DocumentGridViewController: NSViewController,
 
     @objc private func scrollBoundsDidChange(_ notification: Notification) {
         onScrollOffsetChanged?(currentScrollOffset)
+        if simulatedHoverDocID == nil {
+            for indexPath in collectionView.indexPathsForVisibleItems() {
+                (collectionView.item(at: indexPath) as? DocumentCardItem)?.syncHoverWithMouse()
+            }
+        }
         let clip = scrollView.contentView
         let docHeight = collectionView.bounds.height
         let visibleBottom = clip.bounds.origin.y + clip.bounds.height
@@ -389,7 +414,7 @@ final class DocumentGridViewController: NSViewController,
         referenceSizeForHeaderInSection section: Int
     ) -> NSSize {
         let label = groups[section].label
-        return label.isEmpty ? .zero : NSSize(width: collectionView.bounds.width, height: 32)
+        return label.isEmpty ? .zero : NSSize(width: collectionView.bounds.width, height: 30)
     }
 
     func collectionView(
@@ -399,7 +424,7 @@ final class DocumentGridViewController: NSViewController,
     ) -> NSEdgeInsets {
         // Only the last section leaves room for the floating bulk bar.
         var insets = flowLayout.sectionInset
-        insets.bottom = (section == groups.count - 1) ? 84 : 14
+        insets.bottom = (section == groups.count - 1) ? 84 : 8
         return insets
     }
 
@@ -475,8 +500,6 @@ final class GroupSectionHeaderView: NSView, NSCollectionViewElement {
 
 final class DocumentCardItem: NSCollectionViewItem {
     private static let thumbnailSize: CGFloat = 360
-    private static let uncheckedFill = NSColor(white: 0.1, alpha: 0.45).cgColor
-    private static let uncheckedBorder = NSColor.white.withAlphaComponent(0.9).cgColor
     private static let white = NSColor.white.cgColor
     private static let dateFont = NSFont.systemFont(ofSize: 11.5, weight: .regular)
     private static let microSizingLabel: NSTextField = {
@@ -512,14 +535,18 @@ final class DocumentCardItem: NSCollectionViewItem {
         return w
     }
 
+    /// 5 pt soft-blue outer ring behind the sheet when selected (R5); created lazily.
+    private var selectionRingView: NSView?
     private let sheetShadowWrapper = CardShadowView(cornerRadius: RedesignTheme.radiusMD)
     private let sheetView = NSView()
     private let thumbImageView = AspectFillTopImageView(cornerRadius: RedesignTheme.radiusMD)
 
-    private let checkCircle = NSView()
-    private let checkIcon = NSImageView()
-    /// Most documents have none, so it is made when first needed.
+    /// Created lazily on first hover or selection so idle/scrolling cards pay zero extra view cost.
+    private var previewButton: CircularEyeButton?
+    private var checkButton: CircularCheckboxButton?
+    /// Placed in the meta row below the title (R2, R7); created lazily when present.
     private var studiumBadge: StudiumBadgeView?
+    private var versionBadge: VersionBadgeView?
 
     private let typeBadge = NSView()
     private let typeBadgeLabel = NSTextField(labelWithString: "")
@@ -538,9 +565,12 @@ final class DocumentCardItem: NSCollectionViewItem {
         self?.applySheetColor()
     }
     private var onOpen: (() -> Void)?
+    private var onPreview: (() -> Void)?
     private var onExport: (() -> Void)?
     private var onToggleSelect: (() -> Void)?
     private var cachedTitleMeasure: (title: String, maxWidth: CGFloat, size: NSSize)?
+    private var isHovered = false
+    private var isSimulatedHover = false
     private var isBulkChecked: Bool { shown?.isChecked == true }
     fileprivate var shownDocumentID: Int? { shown?.documentID }
 
@@ -550,6 +580,10 @@ final class DocumentCardItem: NSCollectionViewItem {
         root.onDoubleClick = { [weak self] in
             // In selection mode the first of the two clicks has already switched the document.
             if self?.state?.isSelectionMode != true { self?.onOpen?() }
+        }
+        root.onHoverChanged = { [weak self] hovered in
+            guard let self = self, !self.isSimulatedHover else { return }
+            self.setHovered(hovered, animated: true)
         }
         root.onContextMenu = { [weak self] in self?.buildContextMenu() }
         root.onAppearanceChanged = { [weak self] in self?.applyColors() }
@@ -564,18 +598,6 @@ final class DocumentCardItem: NSCollectionViewItem {
         sheetShadowWrapper.addSubview(sheetView)
         sheetView.addSubview(thumbImageView)
 
-        // Bulk selection circle (top-left)
-        checkCircle.wantsLayer = true
-        checkCircle.layer?.cornerRadius = 11
-        checkCircle.layer?.borderWidth = 1.5
-        checkCircle.isHidden = true
-        sheetView.addSubview(checkCircle)
-
-        checkIcon.image = VectorIcons.icon(.check, size: 12, template: true)
-        checkIcon.contentTintColor = .white
-        checkIcon.isHidden = true
-        checkCircle.addSubview(checkIcon)
-
         // Type badge (bottom-left) and page count badge (bottom-right)
         for (badge, label) in [(typeBadge, typeBadgeLabel), (pageBadge, pageBadgeLabel)] {
             badge.wantsLayer = true
@@ -588,7 +610,7 @@ final class DocumentCardItem: NSCollectionViewItem {
         }
         typeBadgeLabel.lineBreakMode = .byTruncatingTail
 
-        // Info area below sheet
+        // Info area below sheet (R1, R2, R7)
         titleLabel.font = RedesignTheme.fontCardTitle
         titleLabel.textColor = RedesignTheme.textPrimary
         titleLabel.maximumNumberOfLines = 2
@@ -604,26 +626,64 @@ final class DocumentCardItem: NSCollectionViewItem {
         applyColors()
     }
 
+    private func ensureSelectionRing() -> NSView {
+        if let existing = selectionRingView { return existing }
+        let ring = NSView()
+        ring.wantsLayer = true
+        ring.layer?.cornerRadius = RedesignTheme.radiusMD + 5
+        ring.isHidden = true
+        view.addSubview(ring, positioned: .below, relativeTo: sheetShadowWrapper)
+        selectionRingView = ring
+        return ring
+    }
+
+    private func ensurePreviewButton() -> CircularEyeButton {
+        if let existing = previewButton { return existing }
+        let btn = CircularEyeButton(style: .cardOverlay)
+        btn.target = self
+        btn.action = #selector(previewButtonClicked)
+        btn.isHidden = true
+        sheetView.addSubview(btn)
+        previewButton = btn
+        placeOverlayButtons(sheetSize: sheetView.bounds.size)
+        return btn
+    }
+
+    private func ensureCheckButton() -> CircularCheckboxButton {
+        if let existing = checkButton { return existing }
+        let btn = CircularCheckboxButton(surfaceStyle: .onDocumentSheet)
+        btn.target = self
+        btn.action = #selector(checkButtonClicked)
+        btn.isHidden = true
+        sheetView.addSubview(btn)
+        checkButton = btn
+        placeOverlayButtons(sheetSize: sheetView.bounds.size)
+        return btn
+    }
+
+    private func placeOverlayButtons(sheetSize: NSSize) {
+        guard sheetSize.width > 0, sheetSize.height > 0 else { return }
+        if let eye = previewButton {
+            // 26 pt visual disc centered in 36×36 hitbox -> disc sits 8 pt from top-left edges.
+            eye.frame = NSRect(x: 3, y: sheetSize.height - 39, width: 36, height: 36)
+        }
+        if let check = checkButton {
+            // 20 pt visual circle centered in 36×36 hitbox -> circle sits 8 pt from top-right edges.
+            check.frame = NSRect(x: sheetSize.width - 36, y: sheetSize.height - 36, width: 36, height: 36)
+        }
+    }
+
     private func placeSubviews() {
         let bounds = view.bounds
         let sheetHeight = (bounds.width * 1.32).rounded()
         let sheetFrame = NSRect(x: 0, y: bounds.height - sheetHeight, width: bounds.width, height: sheetHeight)
+        if let ring = selectionRingView {
+            ring.frame = sheetFrame.insetBy(dx: -5, dy: -5)
+        }
         sheetShadowWrapper.frame = sheetFrame
         sheetView.frame = sheetShadowWrapper.bounds
         thumbImageView.frame = sheetView.bounds
-
-        checkCircle.frame = NSRect(x: 8, y: sheetHeight - 30, width: 22, height: 22)
-        checkIcon.frame = NSRect(x: 5, y: 5, width: 12, height: 12)
-        if let badge = studiumBadge, !badge.isHidden {
-            let size = badge.fittingSize
-            let width = min(size.width, bounds.width - 16 - 28)
-            badge.frame = NSRect(
-                x: bounds.width - 8 - width,
-                y: sheetHeight - 8 - size.height,
-                width: width,
-                height: size.height
-            )
-        }
+        placeOverlayButtons(sheetSize: sheetView.bounds.size)
 
         var typeLimit = bounds.width - 16
         if !pageBadge.isHidden, let pages = shown?.pages {
@@ -655,17 +715,57 @@ final class DocumentCardItem: NSCollectionViewItem {
         let titleY = sheetFrame.minY - 8 - titleSize.height
         titleLabel.place(NSRect(x: 2, y: titleY, width: min(titleSize.width, titleWidth), height: titleSize.height))
 
+        // R2 + R7: Meta row below title: Date · Studium Badge · Version Badge · Tag Dots (wrapping cleanly).
+        let showStudium = (studiumBadge?.isHidden == false)
+        let showVersion = (versionBadge?.isHidden == false)
+        let badgeH = StudiumBadgeView.badgeHeight
+        let row1Height: CGFloat = (showStudium || showVersion) ? badgeH : Self.dateTextHeight
+        var rowBottom = titleY - 4 - row1Height
+        var currentRowHeight = row1Height
+        let maxRight = bounds.width - 2
+
         let dateText = shown?.date ?? ""
         let dateWidth = Self.cachedDateWidth(dateText)
-        let dateY = titleY - 3 - Self.dateTextHeight
+        let dateY = rowBottom + (currentRowHeight - Self.dateTextHeight) / 2
         dateLabel.place(NSRect(x: 2, y: dateY, width: dateWidth, height: Self.dateTextHeight))
+        var x = 2 + dateWidth + 6
 
-        var x = 2 + dateWidth + 7
-        for dot in tagDots where !dot.isHidden {
-            dot.frame = view.roundedToPixels(
-                NSRect(x: x, y: dateY + (Self.dateTextHeight - 6.5) / 2, width: 6.5, height: 6.5)
-            )
-            x += 6.5 + 4
+        if showStudium, let badge = studiumBadge {
+            let w = min(badge.measuredWidth, max(0, maxRight - 2))
+            if x + w > maxRight && x > 2 {
+                rowBottom -= badgeH + 3
+                currentRowHeight = badgeH
+                x = 2
+            }
+            badge.frame = view.roundedToPixels(NSRect(x: x, y: rowBottom + (currentRowHeight - badgeH) / 2, width: w, height: badgeH))
+            x += w + 5
+        }
+
+        if showVersion, let vBadge = versionBadge {
+            let w = min(vBadge.measuredWidth, max(0, maxRight - 2))
+            if x + w > maxRight && x > 2 {
+                rowBottom -= badgeH + 3
+                currentRowHeight = badgeH
+                x = 2
+            }
+            vBadge.frame = view.roundedToPixels(NSRect(x: x, y: rowBottom + (currentRowHeight - badgeH) / 2, width: w, height: badgeH))
+            x += w + 5
+        }
+
+        let visibleDots = tagDots.filter { !$0.isHidden }
+        if !visibleDots.isEmpty {
+            let dotsWidth = CGFloat(visibleDots.count) * 6.5 + CGFloat(max(0, visibleDots.count - 1)) * 4
+            let dotY: CGFloat
+            if x + dotsWidth > maxRight && x > 2 {
+                x = 2
+                dotY = rowBottom - 3.5 - 6.5
+            } else {
+                dotY = rowBottom + (currentRowHeight - 6.5) / 2
+            }
+            for dot in visibleDots {
+                dot.frame = view.roundedToPixels(NSRect(x: x, y: dotY, width: 6.5, height: 6.5))
+                x += 6.5 + 4
+            }
         }
     }
 
@@ -678,6 +778,108 @@ final class DocumentCardItem: NSCollectionViewItem {
     override func prepareForReuse() {
         super.prepareForReuse()
         thumbnail.cancel()
+        isSimulatedHover = false
+        setHovered(false, animated: false)
+        previewButton?.resetHover()
+        checkButton?.resetHover()
+    }
+
+    /// Resets hover if the card scrolled away from under the cursor (R4).
+    func syncHoverWithMouse() {
+        guard isHovered, !isSimulatedHover, !view.isUnderMouse else { return }
+        setHovered(false, animated: false)
+    }
+
+    func setSimulatedHover(_ hovered: Bool) {
+        isSimulatedHover = hovered
+        setHovered(hovered, animated: false)
+    }
+
+    private func setHovered(_ hovered: Bool, animated: Bool) {
+        guard hovered != isHovered else { return }
+        isHovered = hovered
+        applyHoverTransform(animated: animated)
+        sheetShadowWrapper.setShadowStyle(hovered ? RedesignTheme.Shadow.cardHover : RedesignTheme.Shadow.card, animated: animated)
+        updateOverlayVisibility(animated: animated)
+    }
+
+    private func applyHoverTransform(animated: Bool) {
+        let targetY: CGFloat = isHovered ? 2 : 0
+        let target = CATransform3DMakeTranslation(0, targetY, 0)
+        for targetView in [sheetShadowWrapper, selectionRingView].compactMap({ $0 }) {
+            guard let layer = targetView.layer else { continue }
+            if animated, !Motion.isReduced, targetView.window != nil {
+                let currentY = (layer.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat)
+                    ?? (isHovered ? 0 : 2)
+                Motion.animate(layer, "transform.translation.y", from: currentY, to: targetY)
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = target
+            CATransaction.commit()
+        }
+    }
+
+    private func updateOverlayVisibility(animated: Bool) {
+        let isSelecting = shown?.isSelectionMode == true
+        let showEye = isHovered && !isSelecting
+        let showCheck = isHovered || isSelecting || isBulkChecked
+
+        if showEye {
+            let eye = ensurePreviewButton()
+            setOverlayButton(eye, visible: true, animated: animated)
+        } else if let eye = previewButton {
+            setOverlayButton(eye, visible: false, animated: animated)
+        }
+
+        if showCheck {
+            let check = ensureCheckButton()
+            check.isChecked = isBulkChecked
+            setOverlayButton(check, visible: true, animated: animated)
+        } else if let check = checkButton {
+            check.isChecked = false
+            setOverlayButton(check, visible: false, animated: animated)
+        }
+    }
+
+    private func setOverlayButton(_ button: NSView, visible: Bool, animated: Bool) {
+        if visible {
+            let wasHidden = button.isHidden
+            button.isHidden = false
+            button.alphaValue = 1
+            if wasHidden, animated, !Motion.isReduced, button.window != nil {
+                Motion.fadeIn(button)
+            }
+            return
+        }
+        guard !button.isHidden else { return }
+        guard animated, !Motion.isReduced, button.window != nil else {
+            button.isHidden = true
+            button.alphaValue = 1
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = Motion.duration
+            button.animator().alphaValue = 0
+        }, completionHandler: { [weak self, weak button] in
+            guard let self = self, let button = button else { return }
+            let stillHidden: Bool
+            if button === self.previewButton {
+                stillHidden = !(self.isHovered && self.shown?.isSelectionMode != true)
+            } else {
+                stillHidden = !(self.isHovered || self.shown?.isSelectionMode == true || self.isBulkChecked)
+            }
+            if stillHidden { button.isHidden = true }
+            button.alphaValue = 1
+        })
+    }
+
+    @objc private func previewButtonClicked() {
+        onPreview?()
+    }
+
+    @objc private func checkButtonClicked() {
+        onToggleSelect?()
     }
 
     /// Out of sight: cards wait in a pool and would keep their pictures in graphics memory.
@@ -690,12 +892,14 @@ final class DocumentCardItem: NSCollectionViewItem {
         document: PaperlessDocument,
         state: AppState,
         onOpen: @escaping () -> Void,
+        onPreview: @escaping () -> Void,
         onExport: @escaping () -> Void,
         onToggleSelect: @escaping () -> Void
     ) {
         self.document = document
         self.state = state
         self.onOpen = onOpen
+        self.onPreview = onPreview
         self.onExport = onExport
         self.onToggleSelect = onToggleSelect
 
@@ -714,15 +918,18 @@ final class DocumentCardItem: NSCollectionViewItem {
     }
 
     private func show(_ model: DocumentCardModel, insteadOf old: DocumentCardModel?) {
-        if model.isSelectionMode != old?.isSelectionMode { checkCircle.isHidden = !model.isSelectionMode }
-        if model.isChecked != old?.isChecked {
-            checkIcon.isHidden = !model.isChecked
+        if model.isSelectionMode != old?.isSelectionMode || model.isChecked != old?.isChecked {
+            updateOverlayVisibility(animated: false)
             applySelectionColors()
         }
 
         var needsLayout = false
         if model.badge != old?.badge {
             showBadge(model.badge)
+            needsLayout = true
+        }
+        if model.versionBadge != old?.versionBadge {
+            showVersionBadge(model.versionBadge)
             needsLayout = true
         }
         if model.title != old?.title {
@@ -755,9 +962,19 @@ final class DocumentCardItem: NSCollectionViewItem {
         let badgeView = studiumBadge ?? StudiumBadgeView()
         if studiumBadge == nil {
             studiumBadge = badgeView
-            sheetView.addSubview(badgeView)
+            view.addSubview(badgeView)
         }
         badgeView.configure(badge: badge)
+    }
+
+    private func showVersionBadge(_ badge: DocumentVersionBadge?) {
+        guard badge != nil || versionBadge != nil else { return }
+        let badgeView = versionBadge ?? VersionBadgeView()
+        if versionBadge == nil {
+            versionBadge = badgeView
+            view.addSubview(badgeView)
+        }
+        badgeView.configure(badge)
     }
 
     private func showTagDots(_ tags: [DocumentCardModel.TagDot]) {
@@ -798,12 +1015,21 @@ final class DocumentCardItem: NSCollectionViewItem {
         let appearance = view.effectiveAppearance
         let accent = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
         let isMarked = isSelected || isBulkChecked
-        sheetView.layer?.borderWidth = isMarked ? 2.5 : 1
+        sheetView.layer?.borderWidth = isMarked ? 2 : 1
         sheetView.layer?.borderColor = isMarked
             ? accent
             : RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        checkCircle.layer?.backgroundColor = isBulkChecked ? accent : Self.uncheckedFill
-        checkCircle.layer?.borderColor = isBulkChecked ? Self.white : Self.uncheckedBorder
+
+        if isMarked {
+            let ring = ensureSelectionRing()
+            ring.frame = sheetShadowWrapper.frame.insetBy(dx: -5, dy: -5)
+            ring.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentRing, for: appearance)
+            ring.isHidden = false
+            applyHoverTransform(animated: false)
+        } else {
+            selectionRingView?.isHidden = true
+        }
+        checkButton?.isChecked = isBulkChecked
     }
 
     private func buildContextMenu() -> NSMenu? {
@@ -813,6 +1039,10 @@ final class DocumentCardItem: NSCollectionViewItem {
         let openItem = NSMenuItem(title: "PDF öffnen", action: #selector(ctxOpen), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
+
+        let previewItem = NSMenuItem(title: "In eigenem Fenster öffnen", action: #selector(ctxPreview), keyEquivalent: "")
+        previewItem.target = self
+        menu.addItem(previewItem)
 
         let selectItem = NSMenuItem(
             title: isBulkChecked ? "Auswahl aufheben" : "Für Massenaktion auswählen",
@@ -845,6 +1075,7 @@ final class DocumentCardItem: NSCollectionViewItem {
     }
 
     @objc private func ctxOpen() { onOpen?() }
+    @objc private func ctxPreview() { onPreview?() }
     @objc private func ctxToggleSelect() { onToggleSelect?() }
     @objc private func ctxExport() { onExport?() }
 
@@ -875,11 +1106,42 @@ final class DocumentCardItem: NSCollectionViewItem {
 
 private final class CardRootView: NSView {
     var onDoubleClick: (() -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
     var onContextMenu: (() -> NSMenu?)?
     var onAppearanceChanged: (() -> Void)?
     var onLayout: (() -> Void)?
 
     private var laidOutScale: CGFloat = 0
+    private var tracking: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChanged?(false)
+    }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
