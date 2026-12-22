@@ -35,7 +35,7 @@ final class WriteEndpointsTests: XCTestCase {
     func testPatchDocumentDistinguishesNullUnchangedAndValues() {
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "PATCH")
-            XCTAssertEqual(request.url?.path, "/api/documents/42/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/42/")
             XCTAssertEqual(request.url?.query, "version=99")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json; version=10")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Token unit-test-token")
@@ -88,7 +88,7 @@ final class WriteEndpointsTests: XCTestCase {
         // 1. DELETE /api/documents/15/
         CountingMockURLProtocol.handler = { request in
             XCTAssertEqual(request.httpMethod, "DELETE")
-            XCTAssertEqual(request.url?.path, "/api/documents/15/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/15/")
             let resp = HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!
             return (resp, Data())
         }
@@ -102,7 +102,7 @@ final class WriteEndpointsTests: XCTestCase {
         // 2. GET /api/documents/next_asn/ (primitive JSON int fragment!)
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "GET")
-            XCTAssertEqual(request.url?.path, "/api/documents/next_asn/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/next_asn/")
             return jsonResponse(for: request, body: "414")
         }
         let asnExp = expectation(description: "GET next_asn")
@@ -118,7 +118,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         // 3. GET /api/documents/15/history/
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/documents/15/history/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/15/history/")
             return jsonResponse(
                 for: request,
                 body: #"[{"id":1,"timestamp":"2026-12-20T10:00:00Z","action":"update","changes":{"title":["Alt","Neu"]},"actor":{"id":1,"username":"alice"}}]"#
@@ -139,7 +139,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         // 4. GET /api/documents/15/suggestions/
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/documents/15/suggestions/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/15/suggestions/")
             return jsonResponse(
                 for: request,
                 body: #"{"title":"Vorschlag","tags":[2,3],"correspondents":[1],"document_types":[1],"storage_paths":[2],"dates":["2026-12-01"]}"#
@@ -167,7 +167,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/documents/post_document/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/post_document/")
             let contentType = request.value(forHTTPHeaderField: "Content-Type") ?? ""
             XCTAssertTrue(contentType.hasPrefix("multipart/form-data; boundary="))
 
@@ -241,7 +241,7 @@ final class WriteEndpointsTests: XCTestCase {
     func testNotesAddAndDelete() {
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/documents/7/notes/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/7/notes/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["note"] as? String, "Bitte prüfen")
             return jsonResponse(for: request, body: #"[{"id":99,"note":"Bitte prüfen","created":"2026-12-22T10:00:00Z"}]"#)
@@ -261,7 +261,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "DELETE")
-            XCTAssertEqual(request.url?.path, "/api/documents/7/notes/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/7/notes/")
             XCTAssertEqual(request.url?.query, "id=99")
             return jsonResponse(for: request, body: "[]")
         }
@@ -284,7 +284,7 @@ final class WriteEndpointsTests: XCTestCase {
         // 1. uploadDocumentVersion
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/documents/10/update_version/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/10/update_version/")
             let bodyString = String(data: CountingMockURLProtocol.bodyData(from: request), encoding: .utf8) ?? ""
             XCTAssertTrue(bodyString.contains("name=\"version_label\"\r\n\r\nNachtrag v2\r\n"))
             XCTAssertTrue(bodyString.contains("filename=\"v2.pdf\""))
@@ -309,7 +309,7 @@ final class WriteEndpointsTests: XCTestCase {
         // 2. renameDocumentVersion (including nil -> JSON null)
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "PATCH")
-            XCTAssertEqual(request.url?.path, "/api/documents/10/versions/22/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/10/versions/22/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertTrue(body["version_label"] is NSNull)
             return jsonResponse(for: request, body: #"{"id":22,"version_label":null,"is_root":false}"#)
@@ -329,7 +329,7 @@ final class WriteEndpointsTests: XCTestCase {
         // 3. deleteDocumentVersion
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "DELETE")
-            XCTAssertEqual(request.url?.path, "/api/documents/10/versions/22/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/10/versions/22/")
             return jsonResponse(for: request, body: #"{"result":"OK","current_version_id":10}"#)
         }
         let delExp = expectation(description: "Delete version")
@@ -346,7 +346,7 @@ final class WriteEndpointsTests: XCTestCase {
         // 4. mergeDocumentsAsVersions
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/documents/merge_as_versions/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/merge_as_versions/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["documents"] as? [Int], [10, 11])
             XCTAssertEqual(body["root_document_id"] as? Int, 10)
@@ -371,7 +371,7 @@ final class WriteEndpointsTests: XCTestCase {
     func testBulkEditDeleteRotateReprocessMergeAndSelectionData() {
         // bulkEdit
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/documents/bulk_edit/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/bulk_edit/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["documents"] as? [Int], [1, 2])
             XCTAssertEqual(body["method"] as? String, "modify_tags")
@@ -395,7 +395,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         // bulkDelete
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/documents/delete/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/delete/")
             return jsonResponse(for: request, body: #"{"result":"OK"}"#)
         }
         let delExp = expectation(description: "bulkDelete")
@@ -407,7 +407,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         // bulkRotate
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/documents/rotate/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/rotate/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["degrees"] as? Int, 90)
             XCTAssertEqual(body["source_mode"] as? String, "latest_version")
@@ -422,7 +422,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         // bulkReprocess
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/documents/reprocess/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/reprocess/")
             return jsonResponse(for: request, body: #"{"result":"OK"}"#)
         }
         let repExp = expectation(description: "bulkReprocess")
@@ -434,7 +434,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         // bulkMerge
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/documents/merge/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/merge/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["documents"] as? [Int], [1, 2])
             XCTAssertEqual(body["metadata_document_id"] as? Int, 1)
@@ -453,7 +453,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         // selection_data
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/documents/selection_data/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/selection_data/")
             return jsonResponse(
                 for: request,
                 body: #"{"selected_storage_paths":[{"id":1,"document_count":2}],"selected_correspondents":[],"selected_tags":[{"id":2,"document_count":1}],"selected_document_types":[],"selected_custom_fields":[]}"#
@@ -477,7 +477,7 @@ final class WriteEndpointsTests: XCTestCase {
     func testTrashRestoreAndEmpty() {
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/trash/")
+            XCTAssertEqual(request.url?.rawPath, "/api/trash/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["action"] as? String, "restore")
             XCTAssertEqual(body["documents"] as? [Int], [1091])
@@ -512,7 +512,7 @@ final class WriteEndpointsTests: XCTestCase {
         // Create Tag
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/tags/")
+            XCTAssertEqual(request.url?.rawPath, "/api/tags/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["name"] as? String, "Archiv")
             XCTAssertEqual(body["color"] as? String, "#123456")
@@ -533,7 +533,7 @@ final class WriteEndpointsTests: XCTestCase {
         // Update StoragePath
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "PATCH")
-            XCTAssertEqual(request.url?.path, "/api/storage_paths/3/")
+            XCTAssertEqual(request.url?.rawPath, "/api/storage_paths/3/")
             return jsonResponse(for: request, body: #"{"id":3,"name":"Steuern","path":"Steuern/{{ title }}"}"#)
         }
         let spExp = expectation(description: "update storage path")
@@ -550,7 +550,7 @@ final class WriteEndpointsTests: XCTestCase {
         // Create CustomField
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/custom_fields/")
+            XCTAssertEqual(request.url?.rawPath, "/api/custom_fields/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["data_type"] as? String, "monetary")
             return jsonResponse(for: request, statusCode: 201, body: #"{"id":9,"name":"Betrag","data_type":"monetary"}"#)
@@ -569,7 +569,7 @@ final class WriteEndpointsTests: XCTestCase {
         // SavedView Create + Update + Delete
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/saved_views/")
+            XCTAssertEqual(request.url?.rawPath, "/api/saved_views/")
             return jsonResponse(
                 for: request,
                 statusCode: 201,
@@ -599,7 +599,7 @@ final class WriteEndpointsTests: XCTestCase {
     func testTasksSearchAndShareLinksEndpoints() {
         // Task status_counts
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/tasks/status_counts/")
+            XCTAssertEqual(request.url?.rawPath, "/api/tasks/status_counts/")
             return jsonResponse(for: request, body: #"{"all":10,"needs_attention":1,"in_progress":2,"completed":7}"#)
         }
         let countsExp = expectation(description: "task status_counts")
@@ -617,7 +617,7 @@ final class WriteEndpointsTests: XCTestCase {
         // Acknowledge tasks
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/tasks/acknowledge/")
+            XCTAssertEqual(request.url?.rawPath, "/api/tasks/acknowledge/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["tasks"] as? [Int], [501, 503])
             return jsonResponse(for: request, body: #"{"result":2}"#)
@@ -635,7 +635,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         // Global search & autocomplete
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/search/autocomplete/")
+            XCTAssertEqual(request.url?.rawPath, "/api/search/autocomplete/")
             return jsonResponse(for: request, body: #"["Stadtwerke","Strom"]"#)
         }
         let autoExp = expectation(description: "autocomplete")
@@ -650,7 +650,7 @@ final class WriteEndpointsTests: XCTestCase {
         wait(for: [autoExp], timeout: 2.0)
 
         CountingMockURLProtocol.handler = { [self] request in
-            XCTAssertEqual(request.url?.path, "/api/search/")
+            XCTAssertEqual(request.url?.rawPath, "/api/search/")
             XCTAssertTrue(request.url?.query?.contains("query=Strom") == true)
             return jsonResponse(
                 for: request,
@@ -673,7 +673,7 @@ final class WriteEndpointsTests: XCTestCase {
         // ShareLinks GET / POST / DELETE
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "GET")
-            XCTAssertEqual(request.url?.path, "/api/documents/42/share_links/")
+            XCTAssertEqual(request.url?.rawPath, "/api/documents/42/share_links/")
             return jsonResponse(
                 for: request,
                 body: #"[{"id":5,"created":"2026-12-20T10:00:00Z","expiration":null,"slug":"abc123","document":42,"file_version":"archive"}]"#
@@ -693,7 +693,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/share_links/")
+            XCTAssertEqual(request.url?.rawPath, "/api/share_links/")
             let body = decodeJSONDict(CountingMockURLProtocol.bodyData(from: request))
             XCTAssertEqual(body["document"] as? Int, 42)
             XCTAssertEqual(body["file_version"] as? String, "original")
@@ -717,7 +717,7 @@ final class WriteEndpointsTests: XCTestCase {
 
         CountingMockURLProtocol.handler = { request in
             XCTAssertEqual(request.httpMethod, "DELETE")
-            XCTAssertEqual(request.url?.path, "/api/share_links/6/")
+            XCTAssertEqual(request.url?.rawPath, "/api/share_links/6/")
             let resp = HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!
             return (resp, Data())
         }
@@ -843,5 +843,11 @@ final class WriteEndpointsTests: XCTestCase {
             XCTAssertGreaterThan(doc.archiveSerialNumber ?? 0, 400)
             XCTAssertTrue((doc.customFields ?? []).contains(where: { $0.field == 2 }))
         }
+    }
+}
+
+private extension URL {
+    var rawPath: String {
+        URLComponents(url: self, resolvingAgainstBaseURL: false)?.path ?? path
     }
 }

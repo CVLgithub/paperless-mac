@@ -160,7 +160,7 @@ final class StudiumTests: XCTestCase {
         wait(for: [expPreviewPeriod, expManual, expDismissed, expSetDismissed], timeout: 2.0)
 
         let recorded = StudiumMockURLProtocol.recordedRequests()
-        let nonMeta = recorded.filter { !$0.url.path.hasSuffix("/meta/") }
+        let nonMeta = recorded.filter { !$0.url.rawPath.hasSuffix("/meta/") }
         XCTAssertTrue(nonMeta.isEmpty, "Level-2 endpoints must never be called on outdated servers")
         XCTAssertEqual(recorded.count, 1, "meta/ should only be queried once while cached as outdated")
         XCTAssertEqual(client.apiState, StudiumApiState(status: .outdated, apiLevel: 1))
@@ -194,7 +194,7 @@ final class StudiumTests: XCTestCase {
 
         let recorded = StudiumMockURLProtocol.recordedRequests()
         XCTAssertEqual(recorded.count, 1)
-        XCTAssertTrue(recorded[0].url.path.hasSuffix("/api/studium/meta/"))
+        XCTAssertTrue(recorded[0].url.rawPath.hasSuffix("/api/studium/meta/"))
         XCTAssertEqual(client.apiState, .unknown)
     }
 
@@ -208,7 +208,7 @@ final class StudiumTests: XCTestCase {
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Token studium-unit-test-token")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), PaperlessAPIClient.acceptHeader)
 
-            let path = request.url?.path ?? ""
+            let path = request.url?.rawPath ?? ""
             let body: String
             if path.hasSuffix("/api/studium/meta/") {
                 body = #"{"api_level":2}"#
@@ -273,16 +273,16 @@ final class StudiumTests: XCTestCase {
         wait(for: [exp2, exp3, exp4], timeout: 2.0)
 
         let recorded = StudiumMockURLProtocol.recordedRequests()
-        let metaCalls = recorded.filter { $0.url.path == "/api/studium/meta/" }
+        let metaCalls = recorded.filter { $0.url.rawPath == "/api/studium/meta/" }
         XCTAssertEqual(metaCalls.count, 1)
 
-        let dryRunCall = recorded.first { $0.url.path == "/api/studium/series/3/" }
+        let dryRunCall = recorded.first { $0.url.rawPath == "/api/studium/series/3/" }
         XCTAssertEqual(dryRunCall?.method, "PATCH")
         XCTAssertTrue(dryRunCall?.url.query?.contains("dry_run=1") == true)
 
-        XCTAssertTrue(recorded.contains { $0.url.path == "/api/studium/assignments/manual/" && $0.method == "GET" })
+        XCTAssertTrue(recorded.contains { $0.url.rawPath == "/api/studium/assignments/manual/" && $0.method == "GET" })
         XCTAssertTrue(recorded.contains {
-            $0.url.path == "/api/studium/problems/" && $0.url.query?.contains("dismissed=1") == true
+            $0.url.rawPath == "/api/studium/problems/" && $0.url.query?.contains("dismissed=1") == true
         })
 
         // resetApiState forces a fresh meta/ query next time
@@ -296,7 +296,7 @@ final class StudiumTests: XCTestCase {
         }
         wait(for: [expReload], timeout: 2.0)
 
-        let metaCallsAfterReset = StudiumMockURLProtocol.recordedRequests().filter { $0.url.path == "/api/studium/meta/" }
+        let metaCallsAfterReset = StudiumMockURLProtocol.recordedRequests().filter { $0.url.rawPath == "/api/studium/meta/" }
         XCTAssertEqual(metaCallsAfterReset.count, 2)
     }
 
@@ -307,7 +307,7 @@ final class StudiumTests: XCTestCase {
         )
 
         StudiumMockURLProtocol.handler = { request in
-            let path = request.url?.path ?? ""
+            let path = request.url?.rawPath ?? ""
             let body = path.hasSuffix("/meta/") ? #"{"api_level":2}"# : "{}"
             let response = HTTPURLResponse(
                 url: request.url!,
@@ -356,7 +356,7 @@ final class StudiumTests: XCTestCase {
         }
         wait(for: expectations, timeout: 3.0)
 
-        let metaCalls = StudiumMockURLProtocol.recordedRequests().filter { $0.url.path == "/api/studium/meta/" }
+        let metaCalls = StudiumMockURLProtocol.recordedRequests().filter { $0.url.rawPath == "/api/studium/meta/" }
         XCTAssertEqual(metaCalls.count, 1)
     }
 
@@ -452,7 +452,7 @@ final class StudiumTests: XCTestCase {
         )
 
         StudiumMockURLProtocol.handler = { request in
-            let path = request.url?.path ?? ""
+            let path = request.url?.rawPath ?? ""
             let body: String
             if path.hasSuffix("/sync/") {
                 XCTAssertEqual(request.timeoutInterval, StudiumConstants.syncTimeoutSeconds, accuracy: 0.1)
@@ -494,7 +494,7 @@ final class StudiumTests: XCTestCase {
 
         wait(for: [expSet, expSync], timeout: 2.0)
 
-        let setCall = StudiumMockURLProtocol.recordedRequests().first { $0.url.path == "/api/studium/documents/42/assignment/" }
+        let setCall = StudiumMockURLProtocol.recordedRequests().first { $0.url.rawPath == "/api/studium/documents/42/assignment/" }
         XCTAssertEqual(setCall?.method, "PUT")
         if let bodyData = setCall?.body,
            let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] {
@@ -886,5 +886,11 @@ private final class StudiumMockURLProtocol: URLProtocol {
             }
         }
         return data.isEmpty ? nil : data
+    }
+}
+
+private extension URL {
+    var rawPath: String {
+        URLComponents(url: self, resolvingAgainstBaseURL: false)?.path ?? path
     }
 }
