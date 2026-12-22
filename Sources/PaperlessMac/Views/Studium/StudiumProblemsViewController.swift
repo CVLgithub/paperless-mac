@@ -217,8 +217,7 @@ final class StudiumProblemsViewController: NSViewController {
         rootStack.addArrangedSubview(headerRow)
         headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        titleLabel.font = RedesignTheme.fontPageTitle
-        titleLabel.textColor = RedesignTheme.textPrimary
+        titleLabel.setPageTitle("Studium · Probleme")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(titleLabel)
 
@@ -452,9 +451,8 @@ final class StudiumProblemsViewController: NSViewController {
         row.alignment = .centerY
         row.spacing = 6
 
-        let label = NSTextField(labelWithString: title)
-        label.font = RedesignTheme.fontSectionTitle
-        label.textColor = RedesignTheme.textPrimary
+        let label = NSTextField(labelWithString: "")
+        label.setSectionTitle(title)
 
         let countChip = StudiumChipView(text: "\(count)", tone: .neutral)
         row.addArrangedSubview(label)
@@ -466,9 +464,8 @@ final class StudiumProblemsViewController: NSViewController {
         let card = StudiumCardView(background: RedesignTheme.bgSurface, border: RedesignTheme.borderSubtle, cornerRadius: RedesignTheme.radiusMD)
         card.translatesAutoresizingMaskIntoConstraints = false
 
-        let tLbl = NSTextField(labelWithString: title)
-        tLbl.font = RedesignTheme.fontSectionTitle
-        tLbl.textColor = RedesignTheme.textPrimary
+        let tLbl = NSTextField(labelWithString: "")
+        tLbl.setSectionTitle(title)
 
         let sLbl = NSTextField(wrappingLabelWithString: subtitle)
         sLbl.font = RedesignTheme.fontMeta

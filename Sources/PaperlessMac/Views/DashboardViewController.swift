@@ -124,9 +124,7 @@ final class DashboardViewController: NSViewController {
         contentStack.addArrangedSubview(headerRow)
         headerRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
 
-        titleLabel.font = RedesignTheme.fontPageTitle
-        titleLabel.textColor = RedesignTheme.textPrimary
-        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setPageTitle("Startseite")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(titleLabel)
 
@@ -536,8 +534,7 @@ private final class DashboardInboxBannerCard: NSView {
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconBadge.addSubview(iconView)
 
-        titleLabel.font = RedesignTheme.fontSectionTitle
-        titleLabel.textColor = RedesignTheme.textPrimary
+        titleLabel.setSectionTitle("Posteingang")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)
 
@@ -883,7 +880,7 @@ private final class DashboardSavedViewSectionView: NSView {
     }
 
     func configure(savedView: SavedView, documents: [PaperlessDocument], state: AppState, isLoading: Bool) {
-        titleLabel.setText(savedView.name)
+        titleLabel.setSectionTitle(savedView.name)
         let message = isLoading
             ? "Vorschau wird geladen …"
             : (documents.isEmpty ? "Keine Dokumente in dieser Ansicht." : nil)
@@ -953,8 +950,7 @@ private final class DashboardRecentSectionView: NSView {
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconBadge.addSubview(iconView)
 
-        titleLabel.font = RedesignTheme.fontSectionTitle
-        titleLabel.textColor = RedesignTheme.textPrimary
+        titleLabel.setSectionTitle("Zuletzt hinzugefügt")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(titleLabel)
 

@@ -418,8 +418,8 @@ final class GroupSectionHeaderView: NSView, NSCollectionViewElement {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(title: String, count: Int) {
-        titleLabel.stringValue = title
-        countLabel.stringValue = String(count)
+        titleLabel.setSectionTitle(title)
+        countLabel.setText(String(count))
     }
 }
 
@@ -688,7 +688,7 @@ final class DocumentCardItem: NSCollectionViewItem {
 
     private func applyColors() {
         let appearance = view.effectiveAppearance
-        sheetShadowWrapper.layer?.shadowOpacity = RedesignTheme.isDark(appearance) ? 0.34 : 0.08
+        sheetShadowWrapper.applyShadow(for: appearance)
         let badgeBg = RedesignTheme.resolveCGColor(RedesignTheme.pageBadgeBg, for: appearance)
         typeBadge.layer?.backgroundColor = badgeBg
         pageBadge.layer?.backgroundColor = badgeBg

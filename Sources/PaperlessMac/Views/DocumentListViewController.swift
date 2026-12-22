@@ -427,8 +427,8 @@ private final class DocumentListSectionCellView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(title: String, count: Int) {
-        titleLabel.stringValue = title
-        countLabel.stringValue = String(count)
+        titleLabel.setSectionTitle(title)
+        countLabel.setText(String(count))
     }
 }
 

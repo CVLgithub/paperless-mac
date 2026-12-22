@@ -219,9 +219,8 @@ final class SettingsViewController: NSViewController {
     // MARK: - Layout
 
     private func setupPage() {
-        let titleLabel = NSTextField(labelWithString: "Einstellungen")
-        titleLabel.font = RedesignTheme.fontPageTitle
-        titleLabel.textColor = RedesignTheme.textPrimary
+        let titleLabel = NSTextField(labelWithString: "")
+        titleLabel.setPageTitle("Einstellungen")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(titleLabel)
 
@@ -283,9 +282,8 @@ final class SettingsViewController: NSViewController {
     }
 
     private func addSection(_ title: String, rows: [SettingsRowView], footer: NSView? = nil) {
-        let heading = NSTextField(labelWithString: title)
-        heading.font = RedesignTheme.fontSectionTitle
-        heading.textColor = RedesignTheme.textPrimary
+        let heading = NSTextField(labelWithString: "")
+        heading.setSectionTitle(title)
         sectionsStack.addArrangedSubview(heading)
 
         let card = StudiumCardView()

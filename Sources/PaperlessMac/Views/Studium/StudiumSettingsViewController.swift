@@ -188,8 +188,7 @@ final class StudiumSettingsViewController: NSViewController {
         rootStack.addArrangedSubview(headerRow)
         headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        titleLabel.font = RedesignTheme.fontPageTitle
-        titleLabel.textColor = RedesignTheme.textPrimary
+        titleLabel.setPageTitle("Studium · Einstellungen")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(titleLabel)
 
@@ -272,9 +271,8 @@ final class StudiumSettingsViewController: NSViewController {
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        let heading = NSTextField(labelWithString: "1. Kalender-Synchronisation")
-        heading.font = RedesignTheme.fontSectionTitle
-        heading.textColor = RedesignTheme.textPrimary
+        let heading = NSTextField(labelWithString: "")
+        heading.setSectionTitle("1. Kalender-Synchronisation")
         heading.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(heading)
 
@@ -352,9 +350,8 @@ final class StudiumSettingsViewController: NSViewController {
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        let heading = NSTextField(labelWithString: "2. Serien (Veranstaltungsreihen)")
-        heading.font = RedesignTheme.fontSectionTitle
-        heading.textColor = RedesignTheme.textPrimary
+        let heading = NSTextField(labelWithString: "")
+        heading.setSectionTitle("2. Serien (Veranstaltungsreihen)")
         heading.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(heading)
 
@@ -404,9 +401,8 @@ final class StudiumSettingsViewController: NSViewController {
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        let heading = NSTextField(labelWithString: "3. Vorlesungsfreie Zeiten")
-        heading.font = RedesignTheme.fontSectionTitle
-        heading.textColor = RedesignTheme.textPrimary
+        let heading = NSTextField(labelWithString: "")
+        heading.setSectionTitle("3. Vorlesungsfreie Zeiten")
         heading.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(heading)
 

@@ -101,7 +101,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
             loadShareLinks(force: false)
         }
 
-        titleLabel.setText(section.title)
+        titleLabel.setPageTitle(section.title)
         for (pillSection, pill) in sectionPills { pill.isActivePill = pillSection == section }
 
         let isShareLinks = (section == .shareLinks)
@@ -129,9 +129,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
 
     private func setupLayout() {
         // Header: Title + Subtitle
-        titleLabel.font = RedesignTheme.fontPageTitle
-        titleLabel.textColor = RedesignTheme.textPrimary
-        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setPageTitle("Verwaltung")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(titleLabel)
 

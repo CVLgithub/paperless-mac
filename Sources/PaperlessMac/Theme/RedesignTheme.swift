@@ -11,7 +11,8 @@ enum RedesignTheme {
     /// Vertical centre of the sidebar's first line (window buttons, title), from the sidebar's top.
     static let sidebarHeaderCenter: CGFloat = 27
     static let topbarHeight: CGFloat = 56
-    static let inspectorWidth: CGFloat = 308
+    static let topbarControlHeight: CGFloat = 34
+    static let inspectorWidth: CGFloat = 332
 
     static let radiusXS: CGFloat = 6
     static let radiusSM: CGFloat = 10
@@ -38,7 +39,8 @@ enum RedesignTheme {
 
     // MARK: - Dynamic Palette
     static let bgCanvas = dynamic(light: hex(0xFEFEFE), dark: hex(0x151517))
-    static let bgSidebarGlassTint = dynamic(light: hex(0xF2F2F5, alpha: 0.72), dark: hex(0x222226, alpha: 0.74))
+    static let bgTopbarGlassTint = dynamic(light: hex(0xFEFEFE, alpha: 0.82), dark: hex(0x151517, alpha: 0.82))
+    static let bgSidebarGlassTint = dynamic(light: hex(0xF2F2F5, alpha: 0.92), dark: hex(0x222226, alpha: 0.92))
     static let bgSidebarSolid = dynamic(light: hex(0xF2F2F5), dark: hex(0x222226))
     static let bgViewerCanvas = dynamic(light: hex(0xEDEEF1), dark: hex(0x0D0D0F))
     static let bgInspectorSolid = dynamic(light: hex(0xF4F4F7), dark: hex(0x222226))
@@ -71,6 +73,7 @@ enum RedesignTheme {
     static let accentHover = dynamic(light: hex(0x0560C4), dark: hex(0x2D8AF5))
     static let accentSoft = dynamic(light: hex(0x0671E3, alpha: 0.14), dark: hex(0x1076EB, alpha: 0.24))
     static let accentSoftHover = dynamic(light: hex(0x0671E3, alpha: 0.20), dark: hex(0x1076EB, alpha: 0.34))
+    static let accentRing = dynamic(light: hex(0x0671E3, alpha: 0.30), dark: hex(0x1076EB, alpha: 0.42))
 
     static let danger = dynamic(light: hex(0xD93025), dark: hex(0xFF5A5F))
     static let dangerSoft = dynamic(light: hex(0xD93025, alpha: 0.10), dark: hex(0xFF5A5F, alpha: 0.15))
@@ -92,9 +95,66 @@ enum RedesignTheme {
     static let pageBadgeBg = dynamic(light: hex(0x1C1C20, alpha: 0.80), dark: hex(0x101014, alpha: 0.86))
     static let pageBadgeText = dynamic(light: hex(0xFFFFFF), dark: hex(0xF5F5F7))
 
+    // MARK: - Button Styles (G4)
+
+    enum ButtonStyle: Equatable {
+        /// Blue primary call-to-action (white text & icon).
+        case primary
+        /// Soft blue active / highlighted control.
+        case accentSoft
+        /// Subtle neutral pill with text.
+        case neutral
+        /// Opaque white/surface control with pill shadow for icons & icon groups (Catalina-safe, no per-button blur).
+        case surface
+    }
+
+    // MARK: - Shadow Tokens (G1)
+
+    /// Fixed elevation tokens matching `redesign-theme.scss`. Always paired with an explicit `shadowPath`.
+    struct ShadowSpec: Equatable {
+        let lightOpacity: Float
+        let darkOpacity: Float
+        let radius: CGFloat
+        /// Downward vertical offset in points.
+        let offsetY: CGFloat
+
+        func opacity(for appearance: NSAppearance) -> Float {
+            RedesignTheme.isDark(appearance) ? darkOpacity : lightOpacity
+        }
+
+        func apply(to layer: CALayer?, appearance: NSAppearance, path: CGPath? = nil) {
+            guard let layer = layer else { return }
+            let sign: CGFloat = layer.isGeometryFlipped ? 1 : -1
+            layer.shadowColor = NSColor.black.cgColor
+            layer.shadowOpacity = opacity(for: appearance)
+            layer.shadowRadius = radius
+            layer.shadowOffset = CGSize(width: 0, height: sign * offsetY)
+            if let path = path { layer.shadowPath = path }
+        }
+    }
+
+    enum Shadow {
+        /// White icon pills, search pill, pill groups.
+        static let pill = ShadowSpec(lightOpacity: 0.08, darkOpacity: 0.32, radius: 4, offsetY: 2)
+        /// Subtle shadow for segmented control active thumb.
+        static let segment = ShadowSpec(lightOpacity: 0.08, darkOpacity: 0.28, radius: 2, offsetY: 1)
+        /// Grid cards, list group cards, dashboard cards.
+        static let card = ShadowSpec(lightOpacity: 0.07, darkOpacity: 0.28, radius: 5, offsetY: 2)
+        /// Elevated card on hover.
+        static let cardHover = ShadowSpec(lightOpacity: 0.13, darkOpacity: 0.46, radius: 11, offsetY: 7)
+        /// Large panels: sidebar, inspector.
+        static let panel = ShadowSpec(lightOpacity: 0.08, darkOpacity: 0.35, radius: 12, offsetY: 6)
+        /// Floating bars & popovers: bulk bar, viewer pill.
+        static let floating = ShadowSpec(lightOpacity: 0.15, darkOpacity: 0.52, radius: 15, offsetY: 8)
+        /// PDF document sheet.
+        static let paper = ShadowSpec(lightOpacity: 0.09, darkOpacity: 0.36, radius: 13, offsetY: 7)
+    }
+
     // MARK: - Typography
-    static let fontPageTitle = NSFont.systemFont(ofSize: 26, weight: .bold)
+    static let fontPageTitle = NSFont.systemFont(ofSize: 28, weight: .bold)
     static let fontSectionTitle = NSFont.systemFont(ofSize: 15, weight: .bold)
+    static let kernPageTitle: CGFloat = -0.8
+    static let kernSectionTitle: CGFloat = -0.2
     static let fontBody = NSFont.systemFont(ofSize: 13.5, weight: .regular)
     static let fontCardTitle = NSFont.systemFont(ofSize: 13, weight: .semibold)
     static let fontRowTitle = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
@@ -103,6 +163,32 @@ enum RedesignTheme {
     static let fontMicro = NSFont.systemFont(ofSize: 11, weight: .semibold)
     static let fontSidebarItem = NSFont.systemFont(ofSize: 13, weight: .medium)
     static let fontSidebarSection = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+
+    private static let truncatingParagraphStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        return style
+    }()
+
+    /// Tightly tracked 28 pt bold page heading (G2).
+    static func pageTitleString(_ text: String, color: NSColor = textPrimary) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [
+            .font: fontPageTitle,
+            .kern: kernPageTitle,
+            .foregroundColor: color,
+            .paragraphStyle: truncatingParagraphStyle
+        ])
+    }
+
+    /// Tightly tracked 15 pt bold section / group heading (G2).
+    static func sectionTitleString(_ text: String, color: NSColor = textPrimary) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [
+            .font: fontSectionTitle,
+            .kern: kernSectionTitle,
+            .foregroundColor: color,
+            .paragraphStyle: truncatingParagraphStyle
+        ])
+    }
 
     // MARK: - Helpers
     private static func hex(_ value: UInt32, alpha: CGFloat = 1.0) -> NSColor {

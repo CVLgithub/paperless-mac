@@ -200,6 +200,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         collapseButton.image = VectorIcons.icon(.sidebarToggle, size: 15, template: true)
         collapseButton.contentTintColor = RedesignTheme.textSecondary
         collapseButton.toolTip = "Seitenleiste ein-/ausblenden"
+        collapseButton.setAccessibilityLabel("Seitenleiste ein-/ausblenden")
         collapseButton.target = self
         collapseButton.action = #selector(toggleCollapseClicked)
         collapseButton.translatesAutoresizingMaskIntoConstraints = false
@@ -302,6 +303,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         settingsButton.image = VectorIcons.icon(.settings, size: 16, template: true)
         settingsButton.contentTintColor = RedesignTheme.textSecondary
         settingsButton.toolTip = "Einstellungen (⌘,)"
+        settingsButton.setAccessibilityLabel("Einstellungen")
         settingsButton.target = self
         settingsButton.action = #selector(settingsClicked)
         settingsButton.translatesAutoresizingMaskIntoConstraints = false
@@ -364,7 +366,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     private func updateFooter() {
         let tint = state.openDocument == nil && state.destination == .settings
-            ? RedesignTheme.accent
+            ? RedesignTheme.accentText
             : RedesignTheme.textSecondary
         if settingsButton.contentTintColor !== tint {
             settingsButton.contentTintColor = tint

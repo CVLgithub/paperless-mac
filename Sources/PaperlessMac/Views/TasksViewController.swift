@@ -73,8 +73,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(headerRow)
 
-        titleLabel.font = RedesignTheme.fontPageTitle
-        titleLabel.textColor = RedesignTheme.textPrimary
+        titleLabel.setPageTitle("Aufgaben")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(titleLabel)
 

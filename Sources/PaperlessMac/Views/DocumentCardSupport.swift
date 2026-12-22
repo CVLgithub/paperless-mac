@@ -150,21 +150,37 @@ final class AspectFillTopImageView: NSView {
     }
 }
 
-/// Soft card shadow with a fixed outline, so it is never derived from the contents.
+/// Soft elevation shadow with a fixed outline, so it is never derived from the contents.
 final class CardShadowView: NSView {
     private let cornerRadius: CGFloat
+    private var lastShadowSize: NSSize = .zero
 
-    init(cornerRadius: CGFloat) {
+    var shadowStyle: RedesignTheme.ShadowSpec {
+        didSet {
+            if shadowStyle != oldValue { applyShadow(for: effectiveAppearance) }
+        }
+    }
+
+    init(cornerRadius: CGFloat, style: RedesignTheme.ShadowSpec = RedesignTheme.Shadow.card) {
         self.cornerRadius = cornerRadius
+        self.shadowStyle = style
         super.init(frame: .zero)
         wantsLayer = true
         shadow = NSShadow()
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOffset = CGSize(width: 0, height: -2)
-        layer?.shadowRadius = 6
+        layer?.masksToBounds = false
+        applyShadow(for: effectiveAppearance)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func applyShadow(for appearance: NSAppearance) {
+        shadowStyle.apply(to: layer, appearance: appearance)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyShadow(for: effectiveAppearance)
+    }
 
     override func setFrameSize(_ newSize: NSSize) {
         if newSize != frame.size { needsLayout = true }
@@ -173,6 +189,8 @@ final class CardShadowView: NSView {
 
     override func layout() {
         super.layout()
+        guard bounds.size != lastShadowSize else { return }
+        lastShadowSize = bounds.size
         let radius = min(cornerRadius, bounds.width / 2, bounds.height / 2)
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }

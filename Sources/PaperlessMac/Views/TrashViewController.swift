@@ -60,8 +60,7 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(headerRow)
 
-        titleLabel.font = RedesignTheme.fontPageTitle
-        titleLabel.textColor = RedesignTheme.textPrimary
+        titleLabel.setPageTitle("Papierkorb")
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(titleLabel)
 

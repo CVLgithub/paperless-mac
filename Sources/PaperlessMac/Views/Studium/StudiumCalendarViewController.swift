@@ -209,8 +209,7 @@ final class StudiumCalendarViewController: NSViewController {
         rootStack.addArrangedSubview(headerRow)
         headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        pageTitleLabel.font = RedesignTheme.fontPageTitle
-        pageTitleLabel.textColor = RedesignTheme.textPrimary
+        pageTitleLabel.setPageTitle("Studium · Kalender")
         pageTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(pageTitleLabel)
 

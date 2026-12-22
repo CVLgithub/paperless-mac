@@ -12,6 +12,7 @@ enum VectorIcons {
         case chevronRight
         case chevronLeft
         case chevronDown
+        case chevronUp
         case grid
         case list
         case refresh
@@ -174,6 +175,13 @@ enum VectorIcons {
                 p.move(to: NSPoint(x: s * 0.22, y: s * 0.64))
                 p.line(to: NSPoint(x: s * 0.50, y: s * 0.36))
                 p.line(to: NSPoint(x: s * 0.78, y: s * 0.64))
+                strokePath(p)
+
+            case .chevronUp:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.22, y: s * 0.36))
+                p.line(to: NSPoint(x: s * 0.50, y: s * 0.64))
+                p.line(to: NSPoint(x: s * 0.78, y: s * 0.36))
                 strokePath(p)
 
             case .grid:

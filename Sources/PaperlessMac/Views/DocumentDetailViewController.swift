@@ -100,7 +100,7 @@ final class DocumentDetailViewController: NSViewController,
 
     private static let viewerQueue = DispatchQueue(label: "de.cvl.paperless-mac.viewer", qos: .userInitiated)
 
-    private let detailInspectorWidth: CGFloat = 340
+    private let detailInspectorWidth: CGFloat = RedesignTheme.inspectorWidth
 
     private let state: AppState
     private let onExportDocument: () -> Void
@@ -219,7 +219,7 @@ final class DocumentDetailViewController: NSViewController,
         glassTint: RedesignTheme.bgSidebarGlassTint,
         solidFallback: RedesignTheme.bgInspectorSolid,
         borderColor: RedesignTheme.borderSubtle,
-        cornerRadius: RedesignTheme.radiusLG,
+        cornerRadius: RedesignTheme.radiusXL,
         showsBorder: true
     )
     private var inspectorWidthConstraint: NSLayoutConstraint?

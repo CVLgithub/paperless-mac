@@ -75,6 +75,26 @@ extension NSTextField {
     func setText(_ text: String) {
         if stringValue != text { stringValue = text }
     }
+
+    /// Applies the shared tracked page title style (28 pt bold, −0.8 pt kern) without redundant updates.
+    func setPageTitle(_ text: String, color: NSColor = RedesignTheme.textPrimary) {
+        if stringValue == text,
+           attributedStringValue.length > 0,
+           (attributedStringValue.attribute(.kern, at: 0, effectiveRange: nil) as? CGFloat) == RedesignTheme.kernPageTitle {
+            return
+        }
+        attributedStringValue = RedesignTheme.pageTitleString(text, color: color)
+    }
+
+    /// Applies the shared tracked section/group title style (15 pt bold, −0.2 pt kern) without redundant updates.
+    func setSectionTitle(_ text: String, color: NSColor = RedesignTheme.textPrimary) {
+        if stringValue == text,
+           attributedStringValue.length > 0,
+           (attributedStringValue.attribute(.kern, at: 0, effectiveRange: nil) as? CGFloat) == RedesignTheme.kernSectionTitle {
+            return
+        }
+        attributedStringValue = RedesignTheme.sectionTitleString(text, color: color)
+    }
 }
 
 extension NSView {
