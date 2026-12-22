@@ -81,7 +81,8 @@ final class DocumentThumbnailLoader {
 }
 
 /// Top-aligned aspect-fill image view matching CSS `object-fit: cover; object-position: top center;`.
-/// The picture is the content of a layer, so the GPU scales it.
+/// The picture is the content of a layer, so the GPU scales it. That layer rounds its own
+/// corners: masking a whole view with its subviews costs an extra drawing pass per card.
 final class AspectFillTopImageView: NSView {
     private let imageLayer = CALayer()
 
@@ -96,10 +97,11 @@ final class AspectFillTopImageView: NSView {
         }
     }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(cornerRadius: CGFloat) {
+        super.init(frame: .zero)
         wantsLayer = true
-        layer?.masksToBounds = true
+        imageLayer.cornerRadius = cornerRadius
+        imageLayer.masksToBounds = true
         imageLayer.minificationFilter = .trilinear
         layer?.addSublayer(imageLayer)
     }
@@ -129,13 +131,14 @@ final class AspectFillTopImageView: NSView {
             return
         }
         let scale = max(bounds.width / size.width, bounds.height / size.height)
-        let width = size.width * scale
-        let height = size.height * scale
-        imageLayer.frame = CGRect(
-            x: (bounds.width - width) * 0.5,
-            y: bounds.height - height,
-            width: width,
-            height: height
+        let visibleWidth = min(1, bounds.width / (size.width * scale))
+        let visibleHeight = min(1, bounds.height / (size.height * scale))
+        imageLayer.frame = bounds
+        imageLayer.contentsRect = CGRect(
+            x: (1 - visibleWidth) * 0.5,
+            y: 1 - visibleHeight,
+            width: visibleWidth,
+            height: visibleHeight
         )
     }
 }

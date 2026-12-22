@@ -74,7 +74,6 @@ final class DashboardViewController: NSViewController {
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(scrollView)
@@ -1072,7 +1071,7 @@ private final class DashboardCardStackView: NSStackView {
 /// Compact document preview card for Dashboard shelves (zero NSVisualEffectView).
 private final class DashboardDocumentPreviewCard: NSView {
     private let sheetView = NSView()
-    private let thumbView = AspectFillTopImageView()
+    private let thumbView = AspectFillTopImageView(cornerRadius: RedesignTheme.radiusMD)
     private let pageBadge = NSView()
     private let pageLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
@@ -1102,7 +1101,6 @@ private final class DashboardDocumentPreviewCard: NSView {
 
         sheetView.wantsLayer = true
         sheetView.layer?.cornerRadius = RedesignTheme.radiusMD
-        sheetView.layer?.masksToBounds = true
         sheetView.layer?.borderWidth = 1
         sheetView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(sheetView)

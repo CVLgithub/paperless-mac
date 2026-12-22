@@ -696,6 +696,57 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.displayMode == .grid
     }
 
+    /// Removes and brings back invented documents, so that rows, cards and whole groups come and go.
+    private func checkPartialUpdates(in modes: [DisplayMode], completion: @escaping (Bool) -> Void) {
+        guard let mode = modes.first else {
+            completion(true)
+            return
+        }
+        let state = self.state
+        state.displayMode = mode
+        state.flushPendingChanges()
+        let before = state.documents.map { $0.id }
+        let firstGroup = state.groupedDocuments.first?.documents.map { $0.id } ?? []
+        let single = state.groupedDocuments.last?.documents.dropFirst().first?.id
+
+        func isCurrent(_ step: String, _ expected: [Int]) -> Bool {
+            state.flushPendingChanges()
+            window?.layoutIfNeeded()
+            let shows = mode == .grid ? gridVC.showsCurrentDocuments : listVC.showsCurrentDocuments
+            let ok = shows && state.documents.map { $0.id }.sorted() == expected.sorted()
+            if !ok { print("Partial update failed: \(mode.rawValue), \(step)") }
+            return ok
+        }
+        func wait(_ next: @escaping () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: next)
+        }
+
+        guard let removed = single, !firstGroup.isEmpty, isCurrent("start", before) else {
+            completion(false)
+            return
+        }
+        state.deleteDocument(id: removed) { _ in }
+        wait {
+            let oneLess = isCurrent("one document less", before.filter { $0 != removed })
+            firstGroup.forEach { state.deleteDocument(id: $0) { _ in } }
+            wait {
+                let groupLess = isCurrent(
+                    "first group gone",
+                    before.filter { $0 != removed && !firstGroup.contains($0) }
+                )
+                state.restoreFromTrash(documentIds: firstGroup + [removed]) { _ in }
+                wait {
+                    let restored = isCurrent("all back", before)
+                    guard oneLess, groupLess, restored else {
+                        completion(false)
+                        return
+                    }
+                    self.checkPartialUpdates(in: Array(modes.dropFirst()), completion: completion)
+                }
+            }
+        }
+    }
+
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
@@ -838,7 +889,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                     self.state.closeDocumentDetail()
                                                     let ok = self.checkClicksAtTopEdge()
                                                     print("Clicks at the top edge: \(ok ? "ok" : "BLOCKED")")
-                                                    completion(ok)
+                                                    self.checkPartialUpdates(in: [.grid, .list]) { isCurrent in
+                                                        print("Partial updates: \(isCurrent ? "ok" : "WRONG")")
+                                                        completion(ok && isCurrent)
+                                                    }
                                                 }
                                             }
                                         }

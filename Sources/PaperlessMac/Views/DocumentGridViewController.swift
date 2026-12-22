@@ -68,12 +68,20 @@ final class DocumentGridViewController: NSViewController,
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.contentView.postsFrameChangedNotifications = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(scrollView)
 
+        // The width also changes without a layout pass of this view, for example when
+        // plugging in a mouse makes the system show classic scroll bars.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(visibleWidthDidChange),
+            name: NSView.frameDidChangeNotification,
+            object: scrollView.contentView
+        )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(scrollBoundsDidChange(_:)),
@@ -156,6 +164,22 @@ final class DocumentGridViewController: NSViewController,
         }, completionHandler: nil)
     }
 
+    /// For the check in CI: does the grid show exactly what the state holds?
+    var showsCurrentDocuments: Bool {
+        collectionView.layoutSubtreeIfNeeded()
+        let expected = state.groupedDocuments
+        guard groups == expected,
+              collectionView.numberOfSections == expected.count,
+              expected.indices.allSatisfy({
+                  collectionView.numberOfItems(inSection: $0) == expected[$0].documents.count
+              }) else { return false }
+        let visible = collectionView.indexPathsForVisibleItems()
+        return visible.isEmpty == expected.isEmpty && visible.allSatisfy { indexPath in
+            let card = collectionView.item(at: indexPath) as? DocumentCardItem
+            return card?.shownDocumentID == expected[indexPath.section].documents[indexPath.item].id
+        }
+    }
+
     private func updateVisibleItems() {
         for indexPath in collectionView.indexPathsForVisibleItems() {
             guard let card = collectionView.item(at: indexPath) as? DocumentCardItem,
@@ -195,6 +219,10 @@ final class DocumentGridViewController: NSViewController,
 
     override func viewDidLayout() {
         super.viewDidLayout()
+        updateItemSize(force: false)
+    }
+
+    @objc private func visibleWidthDidChange() {
         updateItemSize(force: false)
     }
 
@@ -418,7 +446,7 @@ final class DocumentCardItem: NSCollectionViewItem {
 
     private let sheetShadowWrapper = CardShadowView(cornerRadius: RedesignTheme.radiusMD)
     private let sheetView = NSView()
-    private let thumbImageView = AspectFillTopImageView()
+    private let thumbImageView = AspectFillTopImageView(cornerRadius: RedesignTheme.radiusMD)
 
     private let checkCircle = NSView()
     private let checkIcon = NSImageView()
@@ -445,6 +473,7 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var onExport: (() -> Void)?
     private var onToggleSelect: (() -> Void)?
     private var isBulkChecked: Bool { shown?.isChecked == true }
+    fileprivate var shownDocumentID: Int? { shown?.documentID }
 
     /// Placed by hand: with hundreds of cards the layout engine is what makes scrolling stutter.
     override func loadView() {
@@ -462,7 +491,6 @@ final class DocumentCardItem: NSCollectionViewItem {
 
         sheetView.wantsLayer = true
         sheetView.layer?.cornerRadius = RedesignTheme.radiusMD
-        sheetView.layer?.masksToBounds = true
         sheetView.layer?.borderWidth = 1
         sheetShadowWrapper.addSubview(sheetView)
         sheetView.addSubview(thumbImageView)

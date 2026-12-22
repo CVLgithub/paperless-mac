@@ -76,7 +76,6 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -172,6 +171,28 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         } else {
             tableView.deselectAll(nil)
         }
+    }
+
+    /// For the check in CI: does the list show exactly what the state holds?
+    var showsCurrentDocuments: Bool {
+        tableView.layoutSubtreeIfNeeded()
+        var visibleCount = 0
+        var isCurrent = groups == state.groupedDocuments && tableView.numberOfRows == rows.count
+        tableView.enumerateAvailableRowViews { rowView, row in
+            visibleCount += 1
+            guard rows.indices.contains(row) else {
+                isCurrent = false
+                return
+            }
+            let cell = rowView.view(atColumn: 0)
+            switch rows[row] {
+            case .section:
+                if !(cell is DocumentListSectionCellView) { isCurrent = false }
+            case .document(let document):
+                if (cell as? DocumentListRowCellView)?.shownDocumentID != document.id { isCurrent = false }
+            }
+        }
+        return isCurrent && (visibleCount == 0) == rows.isEmpty
     }
 
     /// Rows on screen and those prepared ahead of scrolling.
@@ -420,7 +441,7 @@ private final class DocumentListRowCellView: NSTableCellView {
     private let cardView = NSView()
     private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let thumbWrap = NSView()
-    private let thumbView = AspectFillTopImageView()
+    private let thumbView = AspectFillTopImageView(cornerRadius: RedesignTheme.radiusXS)
     private let titleLabel = NSTextField(labelWithString: "")
     private let correspondentLabel = NSTextField(labelWithString: "")
     /// Most documents have none, so it is made when first needed.
@@ -432,6 +453,7 @@ private final class DocumentListRowCellView: NSTableCellView {
     private let dateLabel = NSTextField(labelWithString: "")
 
     private var shown: DocumentCardModel?
+    fileprivate var shownDocumentID: Int? { shown?.documentID }
     private var isHighlighted = false
     private var onToggleCheck: (() -> Void)?
     private lazy var thumbnail = DocumentThumbnailLoader(
@@ -458,7 +480,6 @@ private final class DocumentListRowCellView: NSTableCellView {
 
         thumbWrap.wantsLayer = true
         thumbWrap.layer?.cornerRadius = RedesignTheme.radiusXS
-        thumbWrap.layer?.masksToBounds = true
         thumbWrap.layer?.borderWidth = 1
         cardView.addSubview(thumbWrap)
         thumbWrap.addSubview(thumbView)

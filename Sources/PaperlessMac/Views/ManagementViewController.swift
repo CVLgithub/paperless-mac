@@ -228,7 +228,6 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         tableScroll.drawsBackground = false
         tableScroll.hasVerticalScroller = true
         tableScroll.autohidesScrollers = true
-        tableScroll.scrollerStyle = .overlay
         tableScroll.borderType = .noBorder
         tableScroll.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(tableScroll)

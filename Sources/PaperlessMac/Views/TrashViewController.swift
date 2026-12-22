@@ -137,7 +137,6 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(scrollView)
@@ -596,7 +595,7 @@ private final class TrashRowCellView: NSTableCellView {
     private let cardView = NSView()
     private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let thumbWrap = NSView()
-    private let thumbView = AspectFillTopImageView()
+    private let thumbView = AspectFillTopImageView(cornerRadius: RedesignTheme.radiusXS)
 
     private let titleRowStack = NSStackView()
     private let titleLabel = NSTextField(labelWithString: "")
@@ -638,7 +637,6 @@ private final class TrashRowCellView: NSTableCellView {
 
         thumbWrap.wantsLayer = true
         thumbWrap.layer?.cornerRadius = RedesignTheme.radiusXS
-        thumbWrap.layer?.masksToBounds = true
         thumbWrap.layer?.borderWidth = 1
         thumbWrap.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(thumbWrap)

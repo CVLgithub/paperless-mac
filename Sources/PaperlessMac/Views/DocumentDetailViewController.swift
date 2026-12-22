@@ -1178,7 +1178,6 @@ final class DocumentDetailViewController: NSViewController,
         ocrScroll.documentView = ocrTextView
         ocrScroll.hasVerticalScroller = true
         ocrScroll.autohidesScrollers = true
-        ocrScroll.scrollerStyle = .overlay
         ocrScroll.borderType = .noBorder
         ocrScroll.wantsLayer = true
         ocrScroll.layer?.cornerRadius = RedesignTheme.radiusSM
@@ -1305,7 +1304,6 @@ final class DocumentDetailViewController: NSViewController,
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
         scroll.borderType = .noBorder
         scroll.isHidden = true
         scroll.translatesAutoresizingMaskIntoConstraints = false

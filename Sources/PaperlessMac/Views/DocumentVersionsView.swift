@@ -358,39 +358,48 @@ final class DocumentVersionsView: NSView {
     }
 
     private func uploadVersionFile(_ fileURL: URL, for doc: PaperlessDocument, versionLabel: String?) {
-        guard let data = try? Data(contentsOf: fileURL) else {
-            uploadErrorMessage = "Datei konnte nicht gelesen werden."
-            updateStatusBanner()
-            return
-        }
-
         isUploadingVersion = true
         uploadErrorMessage = nil
         updateStatusBanner()
 
-        let fileName = fileURL.lastPathComponent
-        let mime = mimeTypeForFileExtension(fileURL.pathExtension)
-
-        state.uploadDocumentVersion(
-            documentId: doc.id,
-            data: data,
-            fileName: fileName,
-            mimeType: mime,
-            versionLabel: versionLabel
-        ) { [weak self] result in
-            guard let self = self, self.document?.id == doc.id else { return }
-            self.isUploadingVersion = false
-            switch result {
-            case .success:
-                self.uploadErrorMessage = nil
-                self.updateStatusBanner()
-                self.state.showToast("Neue Version hochgeladen.")
-                self.reloadVersions(for: doc, selectLatest: true)
-            case .failure(let error):
-                self.uploadErrorMessage = error.userMessage
-                self.updateStatusBanner()
-                self.state.showToast(error.userMessage, isError: true)
+        let state = self.state
+        // A large scan on a network drive would otherwise block the window.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let data = try? Data(contentsOf: fileURL)
+            DispatchQueue.main.async {
+                guard let data = data else {
+                    guard let self = self, self.document?.id == doc.id else { return }
+                    self.isUploadingVersion = false
+                    self.uploadErrorMessage = "Datei konnte nicht gelesen werden."
+                    self.updateStatusBanner()
+                    return
+                }
+                state.uploadDocumentVersion(
+                    documentId: doc.id,
+                    data: data,
+                    fileName: fileURL.lastPathComponent,
+                    mimeType: mimeTypeForFileExtension(fileURL.pathExtension),
+                    versionLabel: versionLabel
+                ) { [weak self] result in
+                    self?.finishVersionUpload(result.map { _ in () }, for: doc)
+                }
             }
+        }
+    }
+
+    private func finishVersionUpload(_ result: Result<Void, PaperlessAPIError>, for doc: PaperlessDocument) {
+        guard document?.id == doc.id else { return }
+        isUploadingVersion = false
+        switch result {
+        case .success:
+            uploadErrorMessage = nil
+            updateStatusBanner()
+            state.showToast("Neue Version hochgeladen.")
+            reloadVersions(for: doc, selectLatest: true)
+        case .failure(let error):
+            uploadErrorMessage = error.userMessage
+            updateStatusBanner()
+            state.showToast(error.userMessage, isError: true)
         }
     }
 
