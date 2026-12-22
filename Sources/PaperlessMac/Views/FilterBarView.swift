@@ -621,6 +621,9 @@ private final class FilterPillButton: NSView {
         super.hitTest(point) == nil ? nil : self
     }
 
+    /// Like the buttons next to it, also if the window was in the background.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     // Both presses end here. Passed on, they would search for a context menu or move the window,
     // and the release that filters might never arrive.
     override func mouseDown(with event: NSEvent) {}

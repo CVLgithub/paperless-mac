@@ -71,6 +71,8 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Demo UI screenshots
+        # Also if a check in the demo failed: the pictures show why.
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: demo-screenshots
