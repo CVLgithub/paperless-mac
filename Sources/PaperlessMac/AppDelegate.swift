@@ -85,13 +85,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let mainOK = mainWindowController?.confirmDiscardingChanges() ?? true
-        let previewOK = PreviewWindowManager.shared.confirmDiscardingChanges()
-        return (mainOK && previewOK) ? .terminateNow : .terminateCancel
+        var reply: NSApplication.TerminateReply?
+        var isWaiting = false
+        // The PDF windows come first: saving there takes a moment, and only the form of the main
+        // window forgets its changes as soon as they are discarded.
+        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
+            let mayQuit = isResolved && (self?.mainWindowController?.confirmDiscardingChanges() ?? true)
+            if isWaiting {
+                sender.reply(toApplicationShouldTerminate: mayQuit)
+            } else {
+                reply = mayQuit ? .terminateNow : .terminateCancel
+            }
+        }
+        if let reply = reply { return reply }
+        isWaiting = true
+        return .terminateLater
     }
 
+    /// Also while a dialog of the PDF window is open.
     private var activePreviewController: PreviewWindowController? {
-        NSApp.keyWindow?.windowController as? PreviewWindowController
+        let window = NSApp.keyWindow
+        return (window?.sheetParent ?? window)?.windowController as? PreviewWindowController
     }
 
     private func screenshotOutputArgument() -> String? {
@@ -139,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "Ablage")
         fileMenu.addItem(withTitle: "Dokumente hochladen…", action: #selector(uploadDocuments), keyEquivalent: "u")
+        fileMenu.addItem(withTitle: "Sichern", action: #selector(saveCurrentDocument), keyEquivalent: "s")
         fileMenu.addItem(withTitle: "PDF exportieren…", action: #selector(exportCurrentDocument), keyEquivalent: "e")
         fileMenu.addItem(withTitle: "Drucken…", action: #selector(printCurrentDocument), keyEquivalent: "p")
         fileMenu.addItem(.separator())
@@ -258,6 +273,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let isBlocked = mainWindowController?.window?.attachedSheet != nil
 
         switch menuItem.action {
+        case #selector(saveCurrentDocument):
+            if let preview = activePreviewController { return preview.canSave }
+            return hasOpenDocument && (mainWindowController?.canSaveCurrentDocument == true) && !isBlocked
         case #selector(exportCurrentDocument):
             return hasOpenDocument && !isBlocked
         case #selector(printCurrentDocument):
@@ -306,9 +324,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func openLogin() { mainWindowController?.presentLoginSheet(showsCancel: true) }
-    @objc private func openDemoMode() { state.activateDemoMode() }
+    @objc private func openDemoMode() {
+        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
+            if isResolved { self?.state.activateDemoMode() }
+        }
+    }
     @objc private func logout() { mainWindowController?.handleLogout() }
     @objc private func uploadDocuments() { mainWindowController?.presentUploadDialog(initialURLs: []) }
+    @objc private func saveCurrentDocument() {
+        if let preview = activePreviewController {
+            preview.saveDocumentAction()
+            return
+        }
+        mainWindowController?.saveCurrentDocument()
+    }
     @objc private func printCurrentDocument() {
         if let preview = activePreviewController {
             preview.printDocument()

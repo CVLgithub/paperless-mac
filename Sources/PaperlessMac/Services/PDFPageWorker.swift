@@ -2,9 +2,152 @@ import AppKit
 import PDFKit
 import PaperlessCore
 
-/// Own copy of a PDF that is only touched in the background, one task after the other: PDFKit
-/// objects must not be used by two threads at once.
+/// Shared builder converting pure `PDFAnnotationRecord` models into PDFKit `PDFAnnotation` objects.
+/// Used both for live WYSIWYG rendering in `PreviewWindowController` and background export in `PDFPageWorker`.
+enum PDFAnnotationBuilder {
+    /// Kinds of annotations of a file that can be selected and deleted. Links, form fields and
+    /// the like stay as they are.
+    private static let deletableTypes: Set<String> = [
+        "FreeText", "Highlight", "Underline", "StrikeOut", "Ink", "Square", "Circle", "Line", "Text", "Stamp"
+    ]
+
+    static func isDeletable(_ annotation: PDFAnnotation) -> Bool {
+        deletableTypes.contains((annotation.type ?? "").replacingOccurrences(of: "/", with: ""))
+    }
+
+    /// A text note of the file as a record, so that it can be edited like a new one.
+    static func textRecord(from annotation: PDFAnnotation, id: UUID, pageID: Int) -> PDFAnnotationRecord? {
+        guard annotation.type?.hasSuffix("FreeText") == true else { return nil }
+        let bounds = annotation.bounds
+        let color = annotation.fontColor?.usingColorSpace(.sRGB)
+        return PDFAnnotationRecord(
+            id: id,
+            pageID: pageID,
+            bounds: PDFRect(
+                x: Double(bounds.minX), y: Double(bounds.minY), width: Double(bounds.width), height: Double(bounds.height)
+            ),
+            color: PDFAnnotationColor.nearest(
+                red: Double(color?.redComponent ?? 0),
+                green: Double(color?.greenComponent ?? 0),
+                blue: Double(color?.blueComponent ?? 0)
+            ),
+            kind: .freeText(text: annotation.contents ?? "", fontSize: Double(annotation.font?.pointSize ?? 13))
+        )
+    }
+
+    /// Brings a fresh copy of a page to what the user made of it.
+    static func apply(_ content: PDFPageContent, to page: PDFPage) {
+        page.rotation = content.page.rotation
+        if !content.removedOriginals.isEmpty {
+            for (index, annotation) in page.annotations.enumerated() where content.removedOriginals.contains(index) {
+                page.removeAnnotation(annotation)
+            }
+        }
+        for record in content.annotations {
+            page.addAnnotation(makePDFAnnotation(from: record))
+        }
+    }
+
+    static func nsColor(for color: PDFAnnotationColor) -> NSColor {
+        let c = color.components
+        return NSColor(srgbRed: CGFloat(c.red), green: CGFloat(c.green), blue: CGFloat(c.blue), alpha: 1)
+    }
+
+    static func makePDFAnnotation(from record: PDFAnnotationRecord) -> PDFAnnotation {
+        let bounds = NSRect(
+            x: record.bounds.x,
+            y: record.bounds.y,
+            width: max(1, record.bounds.width),
+            height: max(1, record.bounds.height)
+        )
+        let baseColor = nsColor(for: record.color)
+        let annotation: PDFAnnotation
+
+        switch record.kind {
+        case .freeText(let text, let fontSize):
+            annotation = PDFAnnotation(bounds: bounds, forType: .freeText, withProperties: nil)
+            annotation.contents = text
+            annotation.font = NSFont.systemFont(ofSize: CGFloat(fontSize), weight: .medium)
+            annotation.fontColor = baseColor
+            annotation.color = NSColor.white.withAlphaComponent(0.90)
+            let border = PDFBorder()
+            border.lineWidth = 1.0
+            annotation.border = border
+
+        case .highlight(let quadRects):
+            annotation = PDFAnnotation(bounds: bounds, forType: .highlight, withProperties: nil)
+            annotation.color = baseColor.withAlphaComponent(0.38)
+            if !quadRects.isEmpty {
+                annotation.quadrilateralPoints = makeQuadPoints(quadRects, relativeTo: bounds.origin)
+            }
+
+        case .underline(let quadRects):
+            annotation = PDFAnnotation(bounds: bounds, forType: .underline, withProperties: nil)
+            annotation.color = baseColor
+            if !quadRects.isEmpty {
+                annotation.quadrilateralPoints = makeQuadPoints(quadRects, relativeTo: bounds.origin)
+            }
+
+        case .ink(let strokes, let lineWidth):
+            annotation = PDFAnnotation(bounds: bounds, forType: .ink, withProperties: nil)
+            annotation.color = baseColor
+            let border = PDFBorder()
+            border.lineWidth = CGFloat(max(1.0, lineWidth))
+            annotation.border = border
+            for stroke in strokes where !stroke.isEmpty {
+                let path = NSBezierPath()
+                let first = NSPoint(x: stroke[0].x - Double(bounds.minX), y: stroke[0].y - Double(bounds.minY))
+                path.move(to: first)
+                if stroke.count == 1 {
+                    path.line(to: NSPoint(x: first.x + 1.5, y: first.y + 0.5))
+                } else {
+                    for pt in stroke.dropFirst() {
+                        path.line(to: NSPoint(x: pt.x - Double(bounds.minX), y: pt.y - Double(bounds.minY)))
+                    }
+                }
+                annotation.add(path)
+            }
+
+        case .square(let lineWidth):
+            annotation = PDFAnnotation(bounds: bounds, forType: .square, withProperties: nil)
+            annotation.color = baseColor
+            annotation.interiorColor = baseColor.withAlphaComponent(0.08)
+            let border = PDFBorder()
+            border.lineWidth = CGFloat(max(1.0, lineWidth))
+            annotation.border = border
+        }
+
+        return annotation
+    }
+
+    /// Z-pattern quad points (`topLeft, topRight, bottomLeft, bottomRight`) in annotation-local coordinates.
+    private static func makeQuadPoints(_ rects: [PDFRect], relativeTo origin: NSPoint) -> [NSValue] {
+        var values: [NSValue] = []
+        values.reserveCapacity(rects.count * 4)
+        for r in rects {
+            let x0 = CGFloat(r.minX) - origin.x
+            let x1 = CGFloat(r.maxX) - origin.x
+            let y0 = CGFloat(r.minY) - origin.y
+            let y1 = CGFloat(r.maxY) - origin.y
+            values.append(NSValue(point: NSPoint(x: x0, y: y1)))
+            values.append(NSValue(point: NSPoint(x: x1, y: y1)))
+            values.append(NSValue(point: NSPoint(x: x0, y: y0)))
+            values.append(NSValue(point: NSPoint(x: x1, y: y0)))
+        }
+        return values
+    }
+}
+
+/// Own copy of a PDF that is only touched on its own background queue: PDFKit objects must not be
+/// used by several threads at once. The copy is never changed, so previews and repeated saves
+/// always start from the opened file.
 final class PDFPageWorker {
+    /// Where the opened document comes from. It is read again here, never taken from the viewer.
+    enum Source {
+        case file(URL)
+        case data(Data)
+    }
+
     private let queue: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -13,26 +156,18 @@ final class PDFPageWorker {
     }()
 
     // Used on `queue` only.
-    private var document: PDFDocument?
-    /// Original page numbers in the order the copy has at the moment.
-    private var order: [Int] = []
+    private var sourceDocument: PDFDocument?
 
-    /// Call on the main thread; the original stays with the viewer.
-    init(copying original: PDFDocument) {
-        let pageCount = original.pageCount
-        // The file is the quick way. It is missing for images, and a protected file would be
-        // locked again.
-        let fileURL = original.isEncrypted ? nil : original.documentURL
-        let copy = fileURL == nil ? Self.copy(of: original) : nil
-
+    /// - Parameter pageCount: Pages the viewer shows. If the file has others by now, nothing is written.
+    init(source: Source, pageCount: Int) {
         queue.addOperation { [weak self] in
-            var document = copy
-            if let url = fileURL, let data = try? Data(contentsOf: url) { document = PDFDocument(data: data) }
-            if document?.pageCount != pageCount {
-                document = DispatchQueue.main.sync { Self.copy(of: original) }
+            let document: PDFDocument?
+            switch source {
+            case .file(let url): document = (try? Data(contentsOf: url)).flatMap { PDFDocument(data: $0) }
+            case .data(let data): document = PDFDocument(data: data)
             }
-            self?.document = document
-            self?.order = Array(0..<pageCount)
+            guard let opened = document, !opened.isLocked, opened.pageCount == pageCount else { return }
+            self?.sourceDocument = opened
         }
     }
 
@@ -42,14 +177,14 @@ final class PDFPageWorker {
 
     /// `completion` runs on the main thread, unless the returned operation was cancelled.
     func renderThumbnail(
-        of page: PageArrangement.Page,
+        of content: PDFPageContent,
         size: NSSize,
         completion: @escaping (NSImage?) -> Void
     ) -> Operation {
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak self, weak operation] in
             guard let self = self, let operation = operation, !operation.isCancelled else { return }
-            let image = self.thumbnail(of: page, size: size)
+            let image = self.editedPage(content)?.thumbnail(of: size, for: .cropBox)
             DispatchQueue.main.async {
                 if !operation.isCancelled { completion(image) }
             }
@@ -58,55 +193,38 @@ final class PDFPageWorker {
         return operation
     }
 
-    /// Writes the pages in their new order. `completion` runs on the main thread.
-    func makeData(for arrangement: PageArrangement, completion: @escaping (Data?) -> Void) {
+    /// Writes one PDF per part (`arrangement.splitParts()`), so exactly one without splits.
+    /// `completion` runs on the main thread; it gets nothing if any part failed.
+    func makeData(for snapshot: PDFEditorSnapshot, completion: @escaping ([Data]?) -> Void) {
         let operation = BlockOperation { [weak self] in
-            let data = self?.data(for: arrangement)
-            DispatchQueue.main.async { completion(data) }
+            let parts = snapshot.arrangement.splitParts()
+            var files: [Data] = []
+            for pages in parts {
+                guard let data = self?.data(of: pages.map(snapshot.content(of:))) else { break }
+                files.append(data)
+            }
+            let isComplete = !parts.isEmpty && files.count == parts.count
+            DispatchQueue.main.async { completion(isComplete ? files : nil) }
         }
         operation.queuePriority = .veryHigh
         queue.addOperation(operation)
     }
 
-    private func thumbnail(of page: PageArrangement.Page, size: NSSize) -> NSImage? {
-        guard let index = order.firstIndex(of: page.id), let pdfPage = document?.page(at: index) else { return nil }
-        if pdfPage.rotation != page.rotation { pdfPage.rotation = page.rotation }
-        return pdfPage.thumbnail(of: size, for: .mediaBox)
+    private func editedPage(_ content: PDFPageContent) -> PDFPage? {
+        guard let page = sourceDocument?.page(at: content.page.id)?.copy() as? PDFPage else { return nil }
+        PDFAnnotationBuilder.apply(content, to: page)
+        return page
     }
 
-    private func data(for arrangement: PageArrangement) -> Data? {
-        guard let document = document else { return nil }
-        let wanted = Set(arrangement.pages.map { $0.id })
-        for index in order.indices.reversed() where !wanted.contains(order[index]) {
-            document.removePage(at: index)
-            order.remove(at: index)
+    private func data(of contents: [PDFPageContent]) -> Data? {
+        let output = PDFDocument()
+        for content in contents {
+            guard let page = editedPage(content) else { return nil }
+            output.insert(page, at: output.pageCount)
         }
-        for (index, page) in arrangement.pages.enumerated() {
-            if order.indices.contains(index), order[index] != page.id,
-               let former = order.firstIndex(of: page.id), let pdfPage = document.page(at: former) {
-                document.removePage(at: former)
-                document.insert(pdfPage, at: index)
-                order.remove(at: former)
-                order.insert(page.id, at: index)
-            }
-            if let pdfPage = document.page(at: index), pdfPage.rotation != page.rotation {
-                pdfPage.rotation = page.rotation
-            }
+        guard output.pageCount == contents.count, let data = output.dataRepresentation(), !data.isEmpty else {
+            return nil
         }
-        guard document.pageCount == arrangement.pages.count,
-              let data = document.dataRepresentation(), !data.isEmpty else { return nil }
         return data
-    }
-
-    private static func copy(of original: PDFDocument) -> PDFDocument {
-        if let data = original.dataRepresentation(), let copy = PDFDocument(data: data),
-           !copy.isLocked, copy.pageCount == original.pageCount {
-            return copy
-        }
-        let copy = PDFDocument()
-        for index in 0..<original.pageCount {
-            if let page = original.page(at: index)?.copy() as? PDFPage { copy.insert(page, at: copy.pageCount) }
-        }
-        return copy
     }
 }

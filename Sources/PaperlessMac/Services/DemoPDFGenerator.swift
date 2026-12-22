@@ -16,12 +16,35 @@ final class DemoPDFGenerator {
         return cache
     }()
 
+    /// Edited or newly saved PDFs in Demo mode so reopening/refreshing reflects editor changes.
+    private let customLock = NSLock()
+    private var customPDFDataByDocID: [Int: Data] = [:]
+
+    func setCustomPDFData(_ data: Data, forDocumentID documentID: Int) {
+        customLock.lock()
+        customPDFDataByDocID[documentID] = data
+        customLock.unlock()
+        pdfDataCache.removeAllObjects()
+    }
+
+    func clearCustomData() {
+        customLock.lock()
+        customPDFDataByDocID.removeAll()
+        customLock.unlock()
+        pdfDataCache.removeAllObjects()
+    }
+
     func pdfData(
         for document: PaperlessDocument,
         correspondentName: String?,
         documentTypeName: String?,
         tagNames: [String]
     ) -> Data {
+        customLock.lock()
+        let custom = customPDFDataByDocID[document.id]
+        customLock.unlock()
+        if let custom = custom { return custom }
+
         let key = "\(document.id)|\(document.modified ?? "")|\(document.displayTitle)" as NSString
         if let existing = pdfDataCache.object(forKey: key) { return existing as Data }
 

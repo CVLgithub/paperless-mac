@@ -142,6 +142,7 @@ extension Notification.Name {
     /// Login, logout or change to the demo: nothing shown before may stay.
     static let paperlessSessionDidChange = Notification.Name("de.cvl.paperless-mac.sessionDidChange")
     static let paperlessStudiumDidChange = Notification.Name("de.cvl.paperless-mac.studiumDidChange")
+    static let paperlessDocumentFileDidChange = Notification.Name("de.cvl.paperless-mac.documentFileDidChange")
 }
 
 extension Notification {
@@ -687,6 +688,7 @@ final class AppState {
         isDemoMode = true
         session = nil
         DragFileManager.shared.setCacheNamespace("demo")
+        DemoPDFGenerator.shared.clearCustomData()
         ThumbnailCache.shared.setServer(nil)
         demoStore = dataset.map { DemoStore(seed: $0) } ?? DemoStore()
         studiumDemoStore = StudiumDemoStore()
@@ -721,6 +723,7 @@ final class AppState {
         navigationHistory.reset()
         DragFileManager.shared.setCacheNamespace("")
         DragFileManager.shared.clearCache()
+        DemoPDFGenerator.shared.clearCustomData()
         ThumbnailCache.shared.clearAll()
         URLCache.shared.removeAllCachedResponses()
         removeSnapshots()
@@ -1724,9 +1727,12 @@ final class AppState {
         fileName: String,
         mimeType: String? = nil,
         fields: PostDocumentFields = PostDocumentFields(),
+        pageCount: Int? = nil,
         completion: ((Result<String, PaperlessAPIError>) -> Void)? = nil
     ) {
-        upload(.data(data), fileName: fileName, mimeType: mimeType, fields: fields) { completion?($0) }
+        upload(.data(data), fileName: fileName, mimeType: mimeType, fields: fields, pageCount: pageCount) {
+            completion?($0)
+        }
     }
 
     private enum UploadSource {
@@ -1741,6 +1747,7 @@ final class AppState {
         fileName: String,
         mimeType: String?,
         fields: PostDocumentFields,
+        pageCount: Int? = nil,
         completion: @escaping (Result<String, PaperlessAPIError>) -> Void
     ) {
         let uploadId = UUID()
@@ -1755,7 +1762,17 @@ final class AppState {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                     guard let self = self else { return }
                     let resolvedMime = mimeType ?? mimeTypeForFileExtension((fileName as NSString).pathExtension)
-                    let outcome = self.demoStore.uploadDocument(fileName: fileName, mimeType: resolvedMime, fields: fields)
+                    let outcome = self.demoStore.uploadDocument(
+                        fileName: fileName,
+                        mimeType: resolvedMime,
+                        fields: fields,
+                        pageCount: pageCount
+                    )
+                    if case .data(let rawData) = source, resolvedMime == "application/pdf", !rawData.isEmpty {
+                        DemoPDFGenerator.shared.setCustomPDFData(rawData, forDocumentID: outcome.document.id)
+                        DragFileManager.shared.invalidateCache(for: outcome.document.id)
+                        ThumbnailCache.shared.invalidate(documentIDs: [outcome.document.id])
+                    }
                     self.updateUploadItem(id: uploadId, progress: 1.0, status: .succeeded, taskId: outcome.task.taskId)
                     self.refreshDocuments()
                     completion(.success(outcome.task.taskId))
@@ -2032,18 +2049,21 @@ final class AppState {
         fileName: String,
         mimeType: String? = nil,
         versionLabel: String? = nil,
+        pageCount: Int? = nil,
         onProgress: ((UploadProgress) -> Void)? = nil,
         completion: @escaping (Result<String, PaperlessAPIError>) -> Void
     ) {
         if isDemoMode {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self = self else { return }
-                _ = self.demoStore.addVersion(documentId: documentId, versionLabel: versionLabel)
-                DragFileManager.shared.invalidateCache(for: documentId)
+                if !data.isEmpty {
+                    DemoPDFGenerator.shared.setCustomPDFData(data, forDocumentID: documentId)
+                }
+                _ = self.demoStore.addVersion(documentId: documentId, versionLabel: versionLabel, pageCount: pageCount)
                 if let updated = self.demoStore.document(id: documentId) {
                     self.replaceDocumentInMemory(updated)
                 }
-                self.refreshVersionInbox()
+                self.documentFileDidChange(documentId)
                 completion(.success("demo-version-\(UUID().uuidString.prefix(8))"))
             }
             return
@@ -2055,10 +2075,17 @@ final class AppState {
             mimeType: mimeType,
             versionLabel: versionLabel,
             onProgress: onProgress,
-            completion: deliver(to: completion) { state, _ in
-                DragFileManager.shared.invalidateCache(for: documentId)
-                state.refreshVersionInbox()
+            completion: deliver(to: completion) { state, taskId in
                 state.trackServerTasks()
+                // The old file stays the current one until the server has processed the new one.
+                state.waitForServerTasks([taskId]) { [weak state] result in
+                    guard let state = state else { return }
+                    if case .failure(let error) = result, error != .cancelled {
+                        state.showToast("Neue Version wurde nicht übernommen: \(error.userMessage)", isError: true)
+                        return
+                    }
+                    state.documentFileDidChange(documentId)
+                }
             }
         )
     }
@@ -2732,6 +2759,84 @@ final class AppState {
             state.scheduleSnapshotSave()
             state.notifyChange(.counters)
         })
+    }
+
+    /// The file of a document is another one now: nothing made from the old one may be shown again.
+    private func documentFileDidChange(_ documentId: Int) {
+        DragFileManager.shared.invalidateCache(for: documentId)
+        ThumbnailCache.shared.invalidate(documentIDs: [documentId])
+        refreshDocuments()
+        refreshVersionInbox()
+        NotificationCenter.default.post(
+            name: .paperlessDocumentFileDidChange,
+            object: self,
+            userInfo: ["documentId": documentId]
+        )
+    }
+
+    /// Calls back once the server has processed all these uploads, or as soon as one failed.
+    /// An accepted upload may still be turned down, so nothing may be deleted before.
+    func waitForServerTasks(_ taskIds: [String], completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
+        if isDemoMode {
+            completion(.success(()))
+            return
+        }
+        pollServerTasks(ServerTaskWait(taskIds: taskIds), attempt: 0, epoch: sessionEpoch.current, completion: completion)
+    }
+
+    private func pollServerTasks(
+        _ wait: ServerTaskWait,
+        attempt: Int,
+        epoch: SessionEpoch.Ticket,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) {
+        guard sessionEpoch.isCurrent(epoch) else {
+            completion(.failure(.cancelled))
+            return
+        }
+        switch wait.outcome {
+        case .succeeded:
+            completion(.success(()))
+            return
+        case .failed(let task):
+            completion(.failure(.http(status: 422, message: TaskPresentation.message(for: task) ?? "Verarbeitung fehlgeschlagen.")))
+            return
+        case .waiting:
+            break
+        }
+        // About half an hour; text recognition of a long scan takes its time.
+        guard attempt < 450, let next = wait.open.first else {
+            completion(.failure(.http(status: 408, message: "Der Server ist mit der Verarbeitung noch nicht fertig.")))
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt < 5 ? 1.5 : 4)) { [weak self] in
+            guard let self = self, self.sessionEpoch.isCurrent(epoch) else {
+                completion(.failure(.cancelled))
+                return
+            }
+            self.apiClient.fetchTasks(pageSize: 100, taskId: next, completion: self.receiveAlways { state, result in
+                guard let state = state else {
+                    completion(.failure(.cancelled))
+                    return
+                }
+                var updated = wait
+                if case .success(let list) = result { updated.update(with: list.results) }
+                // Go on at once with the next part if this one is through.
+                let isNext = updated.open.first != next
+                state.pollServerTasks(updated, attempt: isNext ? 0 : attempt + 1, epoch: epoch, completion: completion)
+            })
+        }
+    }
+
+    /// Moves the original to the trash, but only after the server has made documents out of all uploads.
+    func deleteOriginal(id: Int, after taskIds: [String], completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
+        waitForServerTasks(taskIds) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success: self.deleteDocument(id: id, completion: completion)
+            case .failure(let error): completion(.failure(error))
+            }
+        }
     }
 
     /// Follows server-side processing (consume, OCR, merge …) until it is done and then reloads the

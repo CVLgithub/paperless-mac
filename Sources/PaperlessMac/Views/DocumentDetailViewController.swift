@@ -111,7 +111,6 @@ final class DocumentDetailViewController: NSViewController,
         didSet { DragFileManager.shared.viewedFile = loadedLocalFileURL }
     }
     private var lockedPDFDocument: PDFDocument?
-    private var activePageEditor: PDFPageEditorSheetController?
 
     // Version & file variant state
     private var documentVersions: [DocumentVersionInfo] = []
@@ -207,7 +206,6 @@ final class DocumentDetailViewController: NSViewController,
     private let zoomFitBtn = NSButton()
     private let variantSegment = NSSegmentedControl()
     private let printBtn = NSButton()
-    private let editPagesBtn = NSButton()
     private let similarDocsBtn = NSButton()
     private var pillDividers: [NSView] = []
 
@@ -367,6 +365,12 @@ final class DocumentDetailViewController: NSViewController,
             name: .PDFViewScaleChanged,
             object: pdfView
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(documentFileDidChange(_:)),
+            name: .paperlessDocumentFileDidChange,
+            object: state
+        )
     }
 
     deinit {
@@ -434,6 +438,24 @@ final class DocumentDetailViewController: NSViewController,
             }
         }
         showDraft()
+    }
+
+    var canSaveCurrentDocument: Bool {
+        currentDocument != nil && hasUnsavedChanges && !isSavingDocument
+    }
+
+    func saveCurrentDocument() {
+        saveChanges(openNextAfter: false)
+    }
+
+    @objc private func documentFileDidChange(_ notification: Notification) {
+        guard let changedID = notification.userInfo?["documentId"] as? Int,
+              let current = currentDocument,
+              current.id == changedID else { return }
+        DragFileManager.shared.invalidateCache(for: current.id)
+        fetchRemoteDocumentDetails(for: current)
+        loadViewerFile(for: current)
+        reloadInfo()
     }
 
     func printCurrentDocument() {
@@ -664,7 +686,6 @@ final class DocumentDetailViewController: NSViewController,
         configureSmallPillButton(zoomInBtn, icon: .plus, tooltip: "Vergrößern", action: #selector(zoomIn))
         configureSmallPillButton(zoomFitBtn, icon: .fitPage, tooltip: "An Fenster anpassen", action: #selector(zoomFit))
         configureSmallPillButton(printBtn, icon: .print, tooltip: "Drucken (⌘P)", action: #selector(printClicked))
-        configureSmallPillButton(editPagesBtn, icon: .pages, tooltip: "PDF-Seiten bearbeiten", action: #selector(editPDFPagesClicked))
         configureSmallPillButton(similarDocsBtn, icon: .sparkle, tooltip: "Ähnliche Dokumente anzeigen", action: #selector(similarDocsClicked))
 
         pageStatusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
@@ -697,7 +718,7 @@ final class DocumentDetailViewController: NSViewController,
             div2,
             variantSegment,
             div3,
-            printBtn, editPagesBtn, similarDocsBtn
+            printBtn, similarDocsBtn
         ])
         pillStack.orientation = .horizontal
         pillStack.alignment = .centerY
@@ -1497,7 +1518,6 @@ final class DocumentDetailViewController: NSViewController,
         case .image(let document):
             loadingLabel.isHidden = true
             displayUnlockedPDF(document)
-            editPagesBtn.isEnabled = false
         case .text(let text):
             loadingLabel.isHidden = true
             pdfView.isHidden = true
@@ -1544,7 +1564,6 @@ final class DocumentDetailViewController: NSViewController,
         zoomInBtn.isEnabled = true
         zoomFitBtn.isEnabled = true
         printBtn.isEnabled = true
-        editPagesBtn.isEnabled = true
         let showThumbs = pdfDoc.pageCount > 1
         thumbnailStripWidthConstraint?.constant = showThumbs ? 80 : 0
         thumbnailStrip.isHidden = !showThumbs
@@ -1561,7 +1580,6 @@ final class DocumentDetailViewController: NSViewController,
         zoomInBtn.isEnabled = false
         zoomFitBtn.isEnabled = false
         printBtn.isEnabled = false
-        editPagesBtn.isEnabled = false
     }
 
     private func fetchRemoteDocumentDetails(for document: PaperlessDocument) {
@@ -2794,35 +2812,6 @@ final class DocumentDetailViewController: NSViewController,
 
     @objc private func printClicked() {
         printCurrentDocument()
-    }
-
-    @objc private func editPDFPagesClicked() {
-        guard let doc = currentDocument,
-              let pdfDoc = pdfView.document,
-              !pdfDoc.isLocked,
-              let parentWindow = view.window else {
-            state.showToast("Kein bearbeitbares PDF geöffnet.", isError: true)
-            return
-        }
-
-        let editor = PDFPageEditorSheetController(
-            document: doc,
-            pdfDocument: pdfDoc,
-            state: state,
-            onSaved: { [weak self] in
-                guard let self = self, let current = self.currentDocument else { return }
-                DragFileManager.shared.invalidateCache(for: current.id)
-                self.fetchRemoteDocumentDetails(for: current)
-                self.loadViewerFile(for: current)
-                self.reloadInfo()
-            }
-        )
-        activePageEditor = editor
-        if let sheetWindow = editor.window {
-            parentWindow.beginSheet(sheetWindow) { [weak self] _ in
-                self?.activePageEditor = nil
-            }
-        }
     }
 
     @objc private func similarDocsClicked() {

@@ -536,6 +536,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
 
+    var canSaveCurrentDocument: Bool {
+        state.openDocument != nil && pageViews[.detail] != nil && detailVC.canSaveCurrentDocument
+    }
+
+    func saveCurrentDocument() {
+        guard state.openDocument != nil, pageViews[.detail] != nil else { return }
+        detailVC.saveCurrentDocument()
+    }
+
     func openPreviewWindow(for document: PaperlessDocument) {
         PreviewWindowManager.shared.open(document: document, state: state)
     }
@@ -744,8 +753,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func handleLogout() {
-        state.logout()
-        presentLoginSheet(showsCancel: false)
+        // All PDF windows close with the session.
+        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
+            guard isResolved, let self = self else { return }
+            self.state.logout()
+            self.presentLoginSheet(showsCancel: false)
+        }
     }
 
     func exportDocument(_ document: PaperlessDocument) {
@@ -1259,6 +1272,179 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         run(0)
     }
 
+    /// The PDF editor (X6) from opening to splitting, with invented documents: tools and ⌫ with real
+    /// mouse and key events, undo through the window, page order in viewer and previews, saving.
+    private func checkPDFEditor(outputDirectory: URL, completion: @escaping (Bool) -> Void) {
+        guard let document = state.documents.first(where: { (3...5).contains($0.pageCount ?? 0) }) else {
+            print("PDF editor: WRONG (no document with three pages)")
+            completion(false)
+            return
+        }
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+        let documentsBefore = state.documents.count
+        let versionsBefore = document.versions?.count ?? 0
+        var controller: PreviewWindowController?
+        var failures: [String] = []
+        var savedAnnotations = 0
+
+        func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
+            if !isRight { failures.append("\(name) \(detail())") }
+        }
+        func checkOrder(_ name: String, _ expected: [Int]) {
+            guard let orders = controller?.demoPageOrders else { return }
+            check(name, orders.model == expected && orders.viewer == expected
+                    && !orders.previews.isEmpty && orders.previews == Array(expected.prefix(orders.previews.count)),
+                  "expected \(expected), got \(orders)")
+        }
+        func captureComposited(_ window: NSWindow, filename: String) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = [
+                "-x", "-o", "-l", String(window.windowNumber), outputDirectory.appendingPathComponent(filename).path
+            ]
+            guard (try? process.run()) != nil else { return }
+            let deadline = Date().addingTimeInterval(10)
+            while process.isRunning && Date() < deadline { usleep(50_000) }
+            if process.isRunning { process.terminate() }
+        }
+
+        let steps: [(delay: TimeInterval, action: () -> Void)] = [
+            (0.9, {
+                controller = PreviewWindowManager.shared.open(document: document, state: self.state)
+                controller?.window?.appearance = light
+                check("starts reading", controller?.isInEditMode == false && controller?.isEditButtonEnabled == false)
+            }),
+            (0.9, {
+                guard let editor = controller else { return }
+                check("can edit", editor.isEditButtonEnabled)
+                editor.enterEditModeForDemo()
+                check("enters clean", editor.isInEditMode && !editor.hasUnsavedChanges && editor.window?.isDocumentEdited == false)
+                check("toolbar fits", editor.demoToolbarFits)
+            }),
+            (0.4, {
+                guard let editor = controller else { return }
+                // Real events: draw, then select and delete the drawing with the keyboard.
+                editor.setDemoEditorTool(.ink, color: .green)
+                editor.dragForDemo(along: [NSPoint(x: 420, y: 560), NSPoint(x: 440, y: 540), NSPoint(x: 480, y: 590)], onPage: 0)
+                check("ink by mouse", editor.editorAnnotationCount == 1, "\(editor.editorAnnotationCount)")
+                editor.deleteAnnotationForDemo(at: NSPoint(x: 440, y: 560), onPage: 0)
+                check("delete by key", editor.editorAnnotationCount == 0, "\(editor.editorAnnotationCount)")
+                editor.undoForDemo()
+                check("undo delete", editor.editorAnnotationCount == 1)
+                editor.setDemoEditorTool(.square, color: .red)
+                editor.dragForDemo(along: [NSPoint(x: 342, y: 744), NSPoint(x: 450, y: 700), NSPoint(x: 546, y: 662)], onPage: 0)
+                editor.setDemoEditorTool(.highlight, color: .yellow)
+                editor.dragForDemo(along: [NSPoint(x: 50, y: 629), NSPoint(x: 200, y: 629), NSPoint(x: 330, y: 629)], onPage: 0)
+                editor.setDemoEditorTool(.underline, color: .blue)
+                editor.dragForDemo(along: [NSPoint(x: 50, y: 556), NSPoint(x: 150, y: 556), NSPoint(x: 300, y: 556)], onPage: 0)
+                check("tools by mouse", editor.editorAnnotationCount == 4, "\(editor.editorAnnotationCount)")
+                editor.addAnnotationForDemo(PDFAnnotationRecord(
+                    pageID: 0, bounds: PDFRect(x: 342, y: 622, width: 190, height: 26), color: .blue,
+                    kind: .freeText(text: "Geprüft, Betrag stimmt", fontSize: 13)
+                ))
+                editor.setDemoEditorTool(.highlight, color: .yellow)
+
+                editor.selectPagesForDemo([1])
+                editor.performDemoPageAction(.rotateRight)
+                editor.selectPagesForDemo([0])
+                editor.performDemoPageAction(.toggleSplit)
+                check("edited", editor.hasUnsavedChanges && editor.window?.isDocumentEdited == true)
+                check("two parts", editor.editorSplitPartCount == 2)
+            }),
+            (0.9, {
+                guard let editor = controller, let window = editor.window else { return }
+                editor.captureSnapshot(to: outputDirectory.appendingPathComponent("21-pdf-editor-light.png"))
+                captureComposited(window, filename: "21b-pdf-editor-composited.png")
+                window.appearance = dark
+            }),
+            (0.5, {
+                guard let editor = controller, let window = editor.window else { return }
+                editor.captureSnapshot(to: outputDirectory.appendingPathComponent("21c-pdf-editor-dark.png"))
+                captureComposited(window, filename: "21d-pdf-editor-composited-dark.png")
+                window.appearance = light
+
+                editor.undoForDemo()
+                check("undo split", editor.editorSplitPartCount == 1)
+                editor.undoForDemo()
+                editor.undoForDemo()
+                check("undo note", editor.editorAnnotationCount == 4)
+                editor.redoForDemo()
+                check("redo note", editor.editorAnnotationCount == 5)
+
+                let pages = Array(0..<editor.editorPageCount)
+                editor.performDemoPageAction(.selectAll)
+                check("select all", editor.demoSelectedPages == pages, "\(editor.demoSelectedPages)")
+                editor.performDemoPageAction(.delete)
+                checkOrder("one page stays", pages)
+                editor.selectPagesForDemo([0])
+                editor.performDemoPageAction(.moveDown)
+            }),
+            (0.6, {
+                guard let editor = controller else { return }
+                let rest = Array(2..<editor.editorPageCount)
+                checkOrder("move", [1, 0] + rest)
+                editor.dropPages([0], at: 3)
+            }),
+            (0.6, {
+                guard let editor = controller else { return }
+                let rest = Array(3..<editor.editorPageCount)
+                checkOrder("drop", [0, 2, 1] + rest)
+                editor.selectPagesForDemo([1])
+                editor.performDemoPageAction(.delete)
+                editor.undoForDemo()
+                checkOrder("undo delete page", [0, 2, 1] + rest)
+                editor.redoForDemo()
+            }),
+            (0.6, {
+                guard let editor = controller else { return }
+                checkOrder("delete page", [0, 1] + (0..<(editor.editorPageCount - 2)).map { $0 + 3 })
+                savedAnnotations = editor.demoShownAnnotationCount(onPage: 0)
+                check("annotations shown", savedAnnotations >= 5, "\(savedAnnotations)")
+                editor.saveVersionForDemo { check("save", $0) }
+            }),
+            (1.3, {
+                guard let editor = controller else { return }
+                let updated = self.state.documents.first { $0.id == document.id }
+                check("clean after save", !editor.hasUnsavedChanges && editor.window?.isDocumentEdited == false)
+                check("new version", (updated?.versions?.count ?? 0) > versionsBefore, "\(updated?.versions?.count ?? 0)")
+                check("saved pages", editor.editorPageCount == updated?.pageCount, "\(editor.editorPageCount)")
+                let shown = editor.demoShownAnnotationCount(onPage: 0)
+                check("saved annotations stay", shown >= 5, "\(shown)")
+                // Annotations of the file can be deleted as well.
+                editor.deleteAnnotationForDemo(at: NSPoint(x: 440, y: 560), onPage: 0)
+                check("delete saved one", editor.demoShownAnnotationCount(onPage: 0) == shown - 1 && editor.hasUnsavedChanges)
+                editor.undoForDemo()
+                check("undo delete saved", editor.demoShownAnnotationCount(onPage: 0) == shown && !editor.hasUnsavedChanges)
+
+                editor.selectPagesForDemo([0])
+                editor.performDemoPageAction(.toggleSplit)
+                editor.splitForDemo(deleteOriginal: true)
+            }),
+            (3.0, {}),
+            (0, {
+                let parts = self.state.documents.filter { $0.displayTitle.hasPrefix("\(document.displayTitle) – Teil") }
+                check("split", parts.count == 2, "\(parts.count)")
+                check("original deleted", !self.state.documents.contains { $0.id == document.id }
+                        && self.state.documents.count == documentsBefore + 1, "\(self.state.documents.count)")
+                check("closed after split", PreviewWindowManager.shared.controller(for: document.id) == nil)
+                PreviewWindowManager.shared.closeAll()
+            })
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                failures.forEach { print("PDF editor failed: \($0)") }
+                print("PDF editor: \(failures.isEmpty ? "ok" : "WRONG")")
+                completion(failures.isEmpty)
+                return
+            }
+            steps[index].action()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + steps[index].delay) { run(index + 1) }
+        }
+        run(0)
+    }
+
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
@@ -1406,7 +1592,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                         self.captureFiltersAndSidebar(snap: snap) { areRight in
                                                             self.captureStep2States(snap: snap) { step2Right in
                                                                 self.captureStep3States(outputDirectory: outputDirectory, snap: snap) { step3Right in
-                                                                    completion(ok && isCurrent && areRight && step2Right && step3Right)
+                                                                    self.checkPDFEditor(outputDirectory: outputDirectory) { step4Right in
+                                                                        completion(ok && isCurrent && areRight && step2Right && step3Right && step4Right)
+                                                                    }
                                                                 }
                                                             }
                                                         }

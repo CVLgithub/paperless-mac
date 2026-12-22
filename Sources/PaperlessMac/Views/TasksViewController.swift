@@ -384,7 +384,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
 
 // MARK: - Presentation Formatting Helpers
 
-private enum TaskPresentation {
+enum TaskPresentation {
     private static let dateTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "de_DE")

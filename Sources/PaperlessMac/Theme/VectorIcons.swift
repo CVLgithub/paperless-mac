@@ -64,6 +64,16 @@ enum VectorIcons {
         case mail
         case openExternal
         case pages
+        // PDF Editor tools (X6)
+        case cursor
+        case textTool
+        case highlighter
+        case underline
+        case pen
+        case rectangle
+        case scissors
+        case undo
+        case redo
     }
 
     private struct CacheKey: Hashable {
@@ -688,6 +698,116 @@ enum VectorIcons {
                 let right = NSBezierPath(roundedRect: NSRect(x: s * 0.54, y: s * 0.20, width: s * 0.32, height: s * 0.60), xRadius: s * 0.06, yRadius: s * 0.06)
                 strokePath(left)
                 strokePath(right)
+
+            case .cursor:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.24, y: s * 0.84))
+                p.line(to: NSPoint(x: s * 0.24, y: s * 0.20))
+                p.line(to: NSPoint(x: s * 0.44, y: s * 0.38))
+                p.line(to: NSPoint(x: s * 0.58, y: s * 0.16))
+                p.line(to: NSPoint(x: s * 0.68, y: s * 0.22))
+                p.line(to: NSPoint(x: s * 0.54, y: s * 0.44))
+                p.line(to: NSPoint(x: s * 0.78, y: s * 0.44))
+                p.close()
+                strokePath(p)
+
+            case .textTool:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.20, y: s * 0.78))
+                p.line(to: NSPoint(x: s * 0.80, y: s * 0.78))
+                p.move(to: NSPoint(x: s * 0.50, y: s * 0.78))
+                p.line(to: NSPoint(x: s * 0.50, y: s * 0.20))
+                p.move(to: NSPoint(x: s * 0.36, y: s * 0.20))
+                p.line(to: NSPoint(x: s * 0.64, y: s * 0.20))
+                strokePath(p)
+
+            case .highlighter:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.24, y: s * 0.30))
+                p.line(to: NSPoint(x: s * 0.62, y: s * 0.82))
+                p.line(to: NSPoint(x: s * 0.82, y: s * 0.66))
+                p.line(to: NSPoint(x: s * 0.44, y: s * 0.18))
+                p.close()
+                strokePath(p)
+                let tip = NSBezierPath()
+                tip.move(to: NSPoint(x: s * 0.16, y: s * 0.16))
+                tip.line(to: NSPoint(x: s * 0.44, y: s * 0.18))
+                tip.move(to: NSPoint(x: s * 0.24, y: s * 0.30))
+                tip.line(to: NSPoint(x: s * 0.16, y: s * 0.16))
+                strokePath(tip)
+
+            case .underline:
+                let u = NSBezierPath()
+                u.move(to: NSPoint(x: s * 0.26, y: s * 0.80))
+                u.line(to: NSPoint(x: s * 0.26, y: s * 0.48))
+                u.appendArc(withCenter: NSPoint(x: s * 0.50, y: s * 0.48), radius: s * 0.24, startAngle: 180, endAngle: 360, clockwise: false)
+                u.line(to: NSPoint(x: s * 0.74, y: s * 0.80))
+                strokePath(u)
+                let bar = NSBezierPath()
+                bar.move(to: NSPoint(x: s * 0.20, y: s * 0.16))
+                bar.line(to: NSPoint(x: s * 0.80, y: s * 0.16))
+                strokePath(bar)
+
+            case .pen:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.16, y: s * 0.28))
+                p.curve(
+                    to: NSPoint(x: s * 0.50, y: s * 0.54),
+                    controlPoint1: NSPoint(x: s * 0.26, y: s * 0.70),
+                    controlPoint2: NSPoint(x: s * 0.40, y: s * 0.20)
+                )
+                p.curve(
+                    to: NSPoint(x: s * 0.84, y: s * 0.72),
+                    controlPoint1: NSPoint(x: s * 0.62, y: s * 0.84),
+                    controlPoint2: NSPoint(x: s * 0.74, y: s * 0.34)
+                )
+                strokePath(p)
+
+            case .rectangle:
+                let box = NSBezierPath(
+                    roundedRect: NSRect(x: s * 0.16, y: s * 0.24, width: s * 0.68, height: s * 0.52),
+                    xRadius: s * 0.08,
+                    yRadius: s * 0.08
+                )
+                strokePath(box)
+
+            case .scissors:
+                let r1 = NSBezierPath(ovalIn: NSRect(x: s * 0.14, y: s * 0.56, width: s * 0.24, height: s * 0.24))
+                let r2 = NSBezierPath(ovalIn: NSRect(x: s * 0.14, y: s * 0.20, width: s * 0.24, height: s * 0.24))
+                strokePath(r1)
+                strokePath(r2)
+                let blades = NSBezierPath()
+                blades.move(to: NSPoint(x: s * 0.34, y: s * 0.62))
+                blades.line(to: NSPoint(x: s * 0.84, y: s * 0.26))
+                blades.move(to: NSPoint(x: s * 0.34, y: s * 0.38))
+                blades.line(to: NSPoint(x: s * 0.84, y: s * 0.74))
+                strokePath(blades)
+
+            case .undo:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.20, y: s * 0.60))
+                p.line(to: NSPoint(x: s * 0.60, y: s * 0.60))
+                p.appendArc(withCenter: NSPoint(x: s * 0.60, y: s * 0.42), radius: s * 0.18, startAngle: 90, endAngle: -90, clockwise: true)
+                p.line(to: NSPoint(x: s * 0.36, y: s * 0.24))
+                strokePath(p)
+                let head = NSBezierPath()
+                head.move(to: NSPoint(x: s * 0.36, y: s * 0.76))
+                head.line(to: NSPoint(x: s * 0.20, y: s * 0.60))
+                head.line(to: NSPoint(x: s * 0.36, y: s * 0.44))
+                strokePath(head)
+
+            case .redo:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.80, y: s * 0.60))
+                p.line(to: NSPoint(x: s * 0.40, y: s * 0.60))
+                p.appendArc(withCenter: NSPoint(x: s * 0.40, y: s * 0.42), radius: s * 0.18, startAngle: 90, endAngle: 270, clockwise: false)
+                p.line(to: NSPoint(x: s * 0.64, y: s * 0.24))
+                strokePath(p)
+                let head = NSBezierPath()
+                head.move(to: NSPoint(x: s * 0.64, y: s * 0.76))
+                head.line(to: NSPoint(x: s * 0.80, y: s * 0.60))
+                head.line(to: NSPoint(x: s * 0.64, y: s * 0.44))
+                strokePath(head)
             }
             return true
         }
