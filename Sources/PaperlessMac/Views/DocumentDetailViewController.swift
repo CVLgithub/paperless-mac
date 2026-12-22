@@ -274,6 +274,7 @@ final class DocumentDetailViewController: NSViewController {
         inspectorScroll.drawsBackground = false
         inspectorScroll.hasVerticalScroller = true
         inspectorScroll.autohidesScrollers = true
+        inspectorScroll.scrollerStyle = .overlay
         inspectorScroll.borderType = .noBorder
         inspectorScroll.translatesAutoresizingMaskIntoConstraints = false
         inspectorPanel.addSubview(inspectorScroll)

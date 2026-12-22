@@ -331,7 +331,7 @@ private final class SortSegmentButton: NSButton {
 
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
-        return NSSize(width: base.width + (isActive ? 20 : 22), height: 26)
+        return NSSize(width: base.width + (isActive ? 26 : 22), height: 26)
     }
 
     func update(isActive: Bool, descending: Bool) {

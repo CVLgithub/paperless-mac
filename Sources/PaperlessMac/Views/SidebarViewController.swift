@@ -178,6 +178,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         glassContainer.addSubview(scrollView)

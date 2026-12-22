@@ -67,6 +67,7 @@ final class DocumentGridViewController: NSViewController,
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -153,13 +154,13 @@ final class DocumentGridViewController: NSViewController,
         let available = max(200, width - horizontalInsets)
 
         let columns: Int
-        if available >= 1180 {
+        if available >= 1120 {
             columns = 6
-        } else if available >= 960 {
+        } else if available >= 880 {
             columns = 5
-        } else if available >= 740 {
+        } else if available >= 680 {
             columns = 4
-        } else if available >= 520 {
+        } else if available >= 480 {
             columns = 3
         } else {
             columns = 2

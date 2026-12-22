@@ -59,6 +59,7 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -304,18 +305,22 @@ private final class DocumentListRowCellView: NSTableCellView {
         titleLabel.font = RedesignTheme.fontRowTitle
         titleLabel.textColor = RedesignTheme.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(titleLabel)
 
         correspondentLabel.font = RedesignTheme.fontMeta
         correspondentLabel.textColor = RedesignTheme.textSecondary
         correspondentLabel.lineBreakMode = .byTruncatingTail
+        correspondentLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         correspondentLabel.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(correspondentLabel)
 
         tagsStack.orientation = .horizontal
         tagsStack.spacing = 5
         tagsStack.alignment = .centerY
+        tagsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        tagsStack.setContentHuggingPriority(.required, for: .horizontal)
         tagsStack.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(tagsStack)
 
@@ -474,6 +479,7 @@ private final class DocumentListRowCellView: NSTableCellView {
         let lbl = NSTextField(labelWithString: tag.name)
         lbl.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         lbl.textColor = RedesignTheme.textPrimary
+        lbl.setContentCompressionResistancePriority(.required, for: .horizontal)
         lbl.translatesAutoresizingMaskIntoConstraints = false
         pill.addSubview(lbl)
 
