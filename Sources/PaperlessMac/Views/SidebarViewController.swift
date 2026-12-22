@@ -7,22 +7,32 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// Everything a row shows. Two equal rows look the same, so only different ones are touched.
     private enum RowItem: Equatable {
         case nav(NavRow)
-        case divider(collapsed: Bool)
+        case divider(above: String, collapsed: Bool)
         case sectionLabel(String)
         case collapsibleHeader(SectionKind, title: String, expanded: Bool)
         case emptyHint(String)
+        case retryHint(String, error: String)
 
-        /// Tells whether two rows are the same place in the list, whatever they currently show.
-        func isSameRow(as other: RowItem) -> Bool {
-            switch (self, other) {
-            case (.nav(let a), .nav(let b)): return a.destination == b.destination
-            case (.divider, .divider): return true
-            case (.sectionLabel(let a), .sectionLabel(let b)): return a == b
-            case (.collapsibleHeader(let a, _, _), .collapsibleHeader(let b, _, _)): return a == b
-            case (.emptyHint(let a), .emptyHint(let b)): return a == b
-            default: return false
+        /// The place in the list, whatever is currently shown there.
+        var key: RowKey {
+            switch self {
+            case .nav(let row): return .nav(row.destination)
+            case .divider(let section, _): return .divider(section)
+            case .sectionLabel(let title): return .sectionLabel(title)
+            case .collapsibleHeader(let kind, _, _): return .header(kind)
+            case .emptyHint(let text): return .hint(text)
+            case .retryHint: return .retry
             }
         }
+    }
+
+    private enum RowKey: Hashable {
+        case nav(SidebarDestination)
+        case divider(String)
+        case sectionLabel(String)
+        case header(SectionKind)
+        case hint(String)
+        case retry
     }
 
     private enum SectionKind: Hashable {
@@ -34,6 +44,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private var rows: [RowItem] = []
     private var expandedSections: Set<SectionKind> = [.tags]
     private var isShowingCollapsed: Bool?
+    /// The rows of the narrow and the wide list have nothing in common that could glide.
+    private var isShowingCollapsedRows = false
 
     private let glassContainer = GlassSurfaceView(
         material: .sidebar,
@@ -67,7 +79,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let avatarView = NSView()
     private let avatarLabel = NSTextField(labelWithString: "PL")
     private let userLabel = NSTextField(labelWithString: "")
-    private let serverSubLabel = NSTextField(labelWithString: "")
     private let settingsButton = NSButton()
 
     /// Header and footer need their own constraints per state: those of the wide layout
@@ -85,8 +96,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     override func loadView() {
-        let root = NSView()
+        let root = SidebarRootView()
         root.wantsLayer = true
+        root.onAppearanceChanged = { [weak self] in self?.applyChromeColors() }
         self.view = root
 
         glassContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -103,7 +115,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         setupHeader()
         setupTable()
         setupFooter()
+        applyChromeColors()
         updateCollapsedChrome()
+        isShowingCollapsedRows = state.isSidebarCollapsed
         rows = makeRows()
         updateFooter()
     }
@@ -115,21 +129,47 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         updateFooter()
     }
 
-    /// Touches only the rows that show something else now. The list is loaded again only
-    /// if rows were added, removed or moved.
-    private func updateRows() {
+    /// More rows coming or going at once than this are not worth following, unless they were asked for.
+    private static let glidingRowLimit = 4
+
+    /// Touches only the rows that show something else now. If rows come or go, those in between
+    /// glide to their new place instead of jumping there.
+    private func updateRows(isRequested: Bool = false) {
         let old = rows
         let new = makeRows()
         guard new != old else { return }
         rows = new
+        let isSameWidth = isShowingCollapsedRows == state.isSidebarCollapsed
+        isShowingCollapsedRows = state.isSidebarCollapsed
 
-        guard new.count == old.count, zip(new, old).allSatisfy({ $0.isSameRow(as: $1) }) else {
+        guard let difference = RowDifference(from: old.map { $0.key }, to: new.map { $0.key }) else {
             tableView.reloadData()
             return
         }
-        for (index, item) in new.enumerated() where item != old[index] {
-            guard let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) else { continue }
-            configure(cell, with: item)
+        if !difference.isEmpty {
+            let glides = !Motion.isReduced && view.window != nil && isSameWidth
+                && (isRequested || difference.count <= Self.glidingRowLimit)
+            guard glides else {
+                tableView.reloadData()
+                return
+            }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Motion.duration
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                tableView.beginUpdates()
+                tableView.removeRows(at: difference.removed, withAnimation: [.effectFade, .slideUp])
+                tableView.insertRows(at: difference.inserted, withAnimation: [.effectFade, .slideDown])
+                tableView.endUpdates()
+            }
+        }
+        // The rows that stay, in the order both lists share.
+        let kept = zip(
+            old.indices.filter { !difference.removed.contains($0) },
+            new.indices.filter { !difference.inserted.contains($0) }
+        )
+        for (oldIndex, newIndex) in kept where old[oldIndex] != new[newIndex] {
+            guard let cell = tableView.view(atColumn: 0, row: newIndex, makeIfNecessary: false) else { continue }
+            configure(cell, with: new[newIndex])
         }
     }
 
@@ -195,8 +235,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         headerHeight = height
         brandLeading = leading
         collapseButtonCenterY = buttonCenter
-
-        applyHeaderColors()
     }
 
     private func setupTable() {
@@ -260,12 +298,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         userLabel.translatesAutoresizingMaskIntoConstraints = false
         footer.addSubview(userLabel)
 
-        serverSubLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
-        serverSubLabel.textColor = RedesignTheme.textTertiary
-        serverSubLabel.lineBreakMode = .byTruncatingTail
-        serverSubLabel.translatesAutoresizingMaskIntoConstraints = false
-        footer.addSubview(serverSubLabel)
-
         settingsButton.isBordered = false
         settingsButton.image = VectorIcons.icon(.settings, size: 16, template: true)
         settingsButton.contentTintColor = RedesignTheme.textSecondary
@@ -290,10 +322,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             avatarLabel.centerYAnchor.constraint(equalTo: avatarView.centerYAnchor),
 
             userLabel.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 9),
-            userLabel.topAnchor.constraint(equalTo: footer.topAnchor, constant: 11),
-
-            serverSubLabel.leadingAnchor.constraint(equalTo: userLabel.leadingAnchor),
-            serverSubLabel.topAnchor.constraint(equalTo: userLabel.bottomAnchor, constant: 1),
+            userLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
 
             settingsButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             settingsButton.widthAnchor.constraint(equalToConstant: 28),
@@ -301,22 +330,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         ])
         expandedConstraints += [
             userLabel.trailingAnchor.constraint(lessThanOrEqualTo: settingsButton.leadingAnchor, constant: -6),
-            serverSubLabel.trailingAnchor.constraint(lessThanOrEqualTo: settingsButton.leadingAnchor, constant: -6),
             settingsButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12)
         ]
         collapsedConstraints.append(settingsButton.centerXAnchor.constraint(equalTo: footer.centerXAnchor))
     }
 
-    private func applyHeaderColors() {
+    private func applyChromeColors() {
         let appearance = view.effectiveAppearance
         footerDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         avatarView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceSubtle, for: appearance)
         avatarView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-    }
-
-    override func viewDidLayout() {
-        super.viewDidLayout()
-        applyHeaderColors()
     }
 
     private func updateCollapsedChrome() {
@@ -331,7 +354,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         collapseButtonCenterY?.constant = stacked ? 66 : RedesignTheme.sidebarHeaderCenter
         brandLeading?.constant = showsWindowButtons ? 16 + WindowButtonsView.size.width + 12 : 16
         userLabel.isHidden = collapsed
-        serverSubLabel.isHidden = collapsed
         avatarView.isHidden = collapsed
         // The scroller would cover the icons; scrolling itself keeps working.
         scrollView.hasVerticalScroller = !collapsed
@@ -348,25 +370,42 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             settingsButton.contentTintColor = tint
         }
 
-        let name = state.displayUsername
+        // The address of the server is only needed now and then: in the tooltip and in the settings.
+        let name: String
+        let place: String
+        if state.isDemoMode {
+            name = state.displayUsername
+            place = "Erfundene Beispieldaten, ohne Server"
+        } else if let session = state.session {
+            name = state.displayUsername
+            place = session.serverURL
+        } else {
+            name = "Nicht verbunden"
+            place = "Mit keinem Paperless-Server verbunden"
+        }
         let parts = name.split(separator: " ")
         userLabel.setText(name)
-        avatarLabel.setText(parts.count >= 2
-            ? String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
-            : String(name.prefix(2)).uppercased())
-
-        if state.isDemoMode {
-            serverSubLabel.setText("Beispieldaten · Lokal")
-        } else if let session = state.session {
-            serverSubLabel.setText((URL(string: session.serverURL)?.host ?? session.serverURL) + " · API v10")
+        if !state.isDemoMode, state.session == nil {
+            avatarLabel.setText("–")
         } else {
-            serverSubLabel.setText("Nicht verbunden")
+            avatarLabel.setText(parts.count >= 2
+                ? String(parts[0].prefix(1) + parts[1].prefix(1)).uppercased()
+                : String(name.prefix(2)).uppercased())
         }
+        let toolTip = "\(name)\n\(place)"
+        guard userLabel.toolTip != toolTip else { return }
+        userLabel.toolTip = toolTip
+        avatarView.toolTip = toolTip
+        userLabel.setAccessibilityLabel(name)
+        userLabel.setAccessibilityHelp(place)
     }
 
     private func makeRows() -> [RowItem] {
         let collapsed = state.isSidebarCollapsed
-        let divider = RowItem.divider(collapsed: collapsed)
+
+        func divider(above section: String) -> RowItem {
+            .divider(above: section, collapsed: collapsed)
+        }
 
         func primary(
             _ destination: SidebarDestination,
@@ -405,7 +444,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         ]
 
         // Studium Section (matching redesign-sidebar.component.html)
-        items.append(divider)
+        items.append(divider(above: "Studium"))
         if !collapsed {
             items.append(.sectionLabel("Studium"))
         }
@@ -418,13 +457,20 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         ))
 
         let views = state.sidebarSavedViews
-        if !views.isEmpty {
-            items.append(divider)
+        let viewsError = collapsed ? nil : state.savedViewsError
+        if !views.isEmpty || viewsError != nil {
+            items.append(divider(above: "Favoriten"))
             if !collapsed {
                 items.append(.sectionLabel("Favoriten"))
             }
             for view in views {
                 items.append(entry(.savedView(view.id), view.name, .icon(.bookmark, size: 14), count: nil))
+            }
+            if let error = viewsError {
+                items.append(.retryHint(
+                    views.isEmpty ? "Nicht geladen · Erneut versuchen" : "Nicht aktuell · Erneut versuchen",
+                    error: error
+                ))
             }
         }
 
@@ -447,7 +493,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
 
         // System / Management Quick Section
-        items.append(divider)
+        items.append(divider(above: "Verwaltung"))
         if !collapsed {
             items.append(.sectionLabel("Verwaltung"))
         }
@@ -469,7 +515,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         entries: () -> [RowItem]
     ) {
         let isOpen = expandedSections.contains(kind)
-        items.append(.divider(collapsed: false))
+        items.append(.divider(above: title, collapsed: false))
         items.append(.collapsibleHeader(kind, title: title, expanded: isOpen))
         guard isOpen else { return }
         let rows = entries()
@@ -487,20 +533,46 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     @objc private func rowClicked() {
         let idx = tableView.clickedRow
         guard idx >= 0 && idx < rows.count else { return }
+        activate(rows[idx])
+    }
 
-        switch rows[idx] {
+    private func activate(_ item: RowItem) {
+        switch item {
         case .nav(let row):
             state.selectDestination(row.destination)
         case .collapsibleHeader(let kind, _, _):
-            if expandedSections.contains(kind) {
-                expandedSections.remove(kind)
-            } else {
-                expandedSections.insert(kind)
-            }
-            updateRows()
+            toggleSection(kind)
+        case .retryHint:
+            state.retrySavedViews()
         case .divider, .sectionLabel, .emptyHint:
             break
         }
+    }
+
+    /// For tests and pictures of the demo.
+    func toggleAllSections() {
+        [SectionKind.tags, .correspondents, .documentTypes].forEach(toggleSection)
+    }
+
+    /// Whether the visible cells show what they should, also after rows have come and gone.
+    var showsCurrentRows: Bool {
+        guard tableView.numberOfRows == rows.count, rows == makeRows() else { return false }
+        let visible = tableView.rows(in: tableView.visibleRect)
+        guard let range = Range(visible) else { return false }
+        return range.allSatisfy { index in
+            guard case .nav(let row) = rows[index] else { return true }
+            let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarNavCellView
+            return cell?.shows(row) == true
+        }
+    }
+
+    private func toggleSection(_ kind: SectionKind) {
+        if expandedSections.contains(kind) {
+            expandedSections.remove(kind)
+        } else {
+            expandedSections.insert(kind)
+        }
+        updateRows(isRequested: true)
     }
 
     private func isDestinationActive(_ dest: SidebarDestination) -> Bool {
@@ -527,6 +599,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         case .sectionLabel: return 22
         case .collapsibleHeader: return 28
         case .emptyHint: return 24
+        case .retryHint: return 26
         }
     }
 
@@ -547,6 +620,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             SidebarTextCellView(font: RedesignTheme.fontMeta, inset: 12)
         }
         case .collapsibleHeader: cell = reusableCell("Header") { SidebarHeaderCellView() }
+        case .retryHint: cell = reusableCell("Retry") {
+            SidebarTextCellView(font: RedesignTheme.fontMetaMedium, inset: 12, color: RedesignTheme.accentText)
+        }
         }
         configure(cell, with: item)
         return cell
@@ -565,14 +641,32 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private func configure(_ cell: NSView, with item: RowItem) {
         switch item {
         case .nav(let row):
-            (cell as? SidebarNavCellView)?.configure(row)
-        case .divider(let collapsed):
+            let navCell = cell as? SidebarNavCellView
+            navCell?.configure(row)
+            navCell?.onPress = { [weak self] in self?.activate(item) }
+        case .divider(_, let collapsed):
             (cell as? SidebarDividerCellView)?.configure(collapsed: collapsed)
         case .sectionLabel(let text), .emptyHint(let text):
             (cell as? SidebarTextCellView)?.configure(text: text)
+        case .retryHint(let text, let error):
+            let textCell = cell as? SidebarTextCellView
+            textCell?.configure(text: text)
+            textCell?.toolTip = error
+            textCell?.onPress = { [weak self] in self?.activate(item) }
         case .collapsibleHeader(_, let title, let expanded):
-            (cell as? SidebarHeaderCellView)?.configure(title: title, expanded: expanded)
+            let headerCell = cell as? SidebarHeaderCellView
+            headerCell?.configure(title: title, expanded: expanded)
+            headerCell?.onPress = { [weak self] in self?.activate(item) }
         }
+    }
+}
+
+private final class SidebarRootView: NSView {
+    var onAppearanceChanged: (() -> Void)?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChanged?()
     }
 }
 
@@ -640,14 +734,19 @@ private final class SidebarDividerCellView: NSView {
 private final class SidebarTextCellView: NSView {
     private let label = NSTextField(labelWithString: "")
 
-    init(font: NSFont, inset: CGFloat) {
+    /// Set only if the text does something.
+    var onPress: (() -> Void)?
+
+    init(font: NSFont, inset: CGFloat, color: NSColor = RedesignTheme.textTertiary) {
         super.init(frame: .zero)
         label.font = font
-        label.textColor = RedesignTheme.textTertiary
+        label.textColor = color
+        label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
             label.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }
@@ -656,6 +755,16 @@ private final class SidebarTextCellView: NSView {
 
     func configure(text: String) {
         label.setText(text)
+    }
+
+    override func isAccessibilityElement() -> Bool { onPress != nil }
+    override func accessibilityRole() -> NSAccessibility.Role? { onPress == nil ? super.accessibilityRole() : .button }
+    override func accessibilityLabel() -> String? { onPress == nil ? super.accessibilityLabel() : label.stringValue }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress = onPress else { return false }
+        onPress()
+        return true
     }
 }
 
@@ -686,8 +795,23 @@ private final class SidebarHeaderCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    var onPress: (() -> Void)?
+    private var isExpanded = false
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .disclosureTriangle }
+    override func accessibilityLabel() -> String? { titleLabel.stringValue }
+    override func accessibilityValue() -> Any? { isExpanded ? 1 : 0 }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress?()
+        return onPress != nil
+    }
+
     func configure(title: String, expanded: Bool) {
-        titleLabel.stringValue = title
+        titleLabel.setText(title)
+        isExpanded = expanded
+        toolTip = expanded ? "\(title) einklappen" : "\(title) ausklappen"
         chevronView.image = VectorIcons.icon(expanded ? .chevronDown : .chevronRight, size: 11, template: true)
     }
 }
@@ -726,6 +850,8 @@ private final class SidebarNavCellView: NSTableCellView {
 
         label.font = RedesignTheme.fontSidebarItem
         label.lineBreakMode = .byTruncatingTail
+        label.allowsExpansionToolTips = true
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.translatesAutoresizingMaskIntoConstraints = false
         bgView.addSubview(label)
 
@@ -788,6 +914,27 @@ private final class SidebarNavCellView: NSTableCellView {
         )
         addTrackingArea(area)
         tracking = area
+        // Rows move under the resting mouse, which sends no event for it.
+        if isHovered, !isUnderMouse {
+            isHovered = false
+            updateColors()
+        }
+    }
+
+    var onPress: (() -> Void)?
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func isAccessibilitySelected() -> Bool { isActive }
+
+    override func accessibilityLabel() -> String? {
+        guard let row = row else { return nil }
+        return row.count.map { "\(row.title), \($0)" } ?? row.title
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress?()
+        return onPress != nil
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -809,6 +956,8 @@ private final class SidebarNavCellView: NSTableCellView {
         super.prepareForReuse()
         isHovered = false
     }
+
+    func shows(_ other: NavRow) -> Bool { row == other }
 
     func configure(_ new: NavRow) {
         guard new != row else {
@@ -839,6 +988,8 @@ private final class SidebarNavCellView: NSTableCellView {
             countLabel.setText(String(count))
             countLabel.isHidden = false
         } else {
+            // Also hidden it would take away the width of its last number from the title.
+            countLabel.setText("")
             countLabel.isHidden = true
         }
         updateColors()
@@ -877,9 +1028,9 @@ private final class SidebarNavCellView: NSTableCellView {
                 isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
                 for: appearance
             )
-            label.textColor = RedesignTheme.accent
-            iconView.contentTintColor = RedesignTheme.accent
-            countLabel.textColor = isWarningBadge ? RedesignTheme.warning : RedesignTheme.accent
+            label.textColor = RedesignTheme.accentText
+            iconView.contentTintColor = RedesignTheme.accentText
+            countLabel.textColor = isWarningBadge ? RedesignTheme.warning : RedesignTheme.accentText
         } else {
             bgView.layer?.backgroundColor = isHovered
                 ? RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)

@@ -27,8 +27,6 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     private let breadcrumbParentLabel = NSTextField(labelWithString: "")
     private let breadcrumbSepLabel = NSTextField(labelWithString: "›")
     private let breadcrumbTitleLabel = NSTextField(labelWithString: "")
-    private let modeBadge = NSView()
-    private let modeBadgeLabel = NSTextField(labelWithString: "")
 
     // Right controls (list / general mode)
     private let listRightStack = NSStackView()
@@ -102,7 +100,6 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         for view in [backButton, breadcrumbParentLabel, breadcrumbSepLabel, breadcrumbTitleLabel, detailRightStack] as [NSView] {
             view.setIsHidden(!inDetail)
         }
-        modeBadge.setIsHidden(inDetail)
         listRightStack.setIsHidden(inDetail)
         connectButton.setIsHidden(!state.isDemoMode && state.session != nil)
         viewToggleContainer.setIsHidden(!state.destination.isDocumentListDestination)
@@ -120,12 +117,6 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
             prevDocButton.isEnabled = state.canNavigatePreviousDocument
             nextDocButton.isEnabled = state.canNavigateNextDocument
             inspectorButton.isActiveState = state.isInspectorOpen
-        } else if state.isDemoMode {
-            modeBadgeLabel.setText(isCompact ? "Demo" : "Demo-Ansicht · Erfundene Beispieldaten")
-        } else if let session = state.session {
-            modeBadgeLabel.setText(URL(string: session.serverURL)?.host ?? session.serverURL)
-        } else {
-            modeBadgeLabel.setText("Nicht verbunden")
         }
         updateSearchField()
 
@@ -167,7 +158,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
 
     private var isCompact = false
 
-    /// Narrow windows: icon-only upload button and a short mode badge, so nothing overlaps.
+    /// Narrow windows: icon-only upload button, so nothing overlaps.
     func updateCompactMode(availableWidth: CGFloat) {
         let compact = availableWidth < 900
         guard compact != isCompact else { return }
@@ -210,20 +201,6 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         breadcrumbTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         breadcrumbTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(breadcrumbTitleLabel)
-
-        modeBadge.wantsLayer = true
-        modeBadge.layer?.cornerRadius = 12
-        modeBadge.layer?.borderWidth = 1
-        modeBadge.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(modeBadge)
-
-        modeBadgeLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        modeBadgeLabel.textColor = RedesignTheme.textSecondary
-        modeBadgeLabel.lineBreakMode = .byTruncatingTail
-        // Above the search field's preferred width (260), below anything that would resize the window.
-        modeBadgeLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(rawValue: 270), for: .horizontal)
-        modeBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        modeBadge.addSubview(modeBadgeLabel)
 
         // List right stack
         listRightStack.orientation = .horizontal
@@ -349,7 +326,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
             preferredSearchWidth,
             searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
             searchField.widthAnchor.constraint(lessThanOrEqualToConstant: 230),
-            modeBadge.trailingAnchor.constraint(lessThanOrEqualTo: listRightStack.leadingAnchor, constant: -12),
+            listRightStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
             glassBackground.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassBackground.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassBackground.topAnchor.constraint(equalTo: topAnchor),
@@ -359,15 +336,6 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
             bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
             bottomHairline.bottomAnchor.constraint(equalTo: bottomAnchor),
             bottomHairline.heightAnchor.constraint(equalToConstant: 1),
-
-            // Left: Mode badge (List mode)
-            modeBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            modeBadge.centerYAnchor.constraint(equalTo: centerYAnchor),
-            modeBadge.heightAnchor.constraint(equalToConstant: 24),
-
-            modeBadgeLabel.leadingAnchor.constraint(equalTo: modeBadge.leadingAnchor, constant: 10),
-            modeBadgeLabel.trailingAnchor.constraint(equalTo: modeBadge.trailingAnchor, constant: -10),
-            modeBadgeLabel.centerYAnchor.constraint(equalTo: modeBadge.centerYAnchor),
 
             // Left: Detail breadcrumb
             backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
@@ -438,8 +406,6 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         bottomHairline.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         viewToggleContainer.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
         viewToggleContainer.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        modeBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
-        modeBadge.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
     }
 
     private func updateViewToggleAppearance() {
@@ -451,12 +417,12 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         gridButton.layer?.backgroundColor = isGrid
             ? RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
             : NSColor.clear.cgColor
-        gridButton.contentTintColor = isGrid ? RedesignTheme.accent : RedesignTheme.textSecondary
+        gridButton.contentTintColor = isGrid ? RedesignTheme.accentText : RedesignTheme.textSecondary
 
         listButton.layer?.backgroundColor = !isGrid
             ? RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
             : NSColor.clear.cgColor
-        listButton.contentTintColor = !isGrid ? RedesignTheme.accent : RedesignTheme.textSecondary
+        listButton.contentTintColor = !isGrid ? RedesignTheme.accentText : RedesignTheme.textSecondary
     }
 
     // MARK: - Actions & Popovers
@@ -680,7 +646,7 @@ final class PillIconButton: NSButton {
                 for: appearance
             )
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.28), for: appearance)
-            contentTintColor = RedesignTheme.accent
+            contentTintColor = RedesignTheme.accentText
         } else {
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
                 isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill,
