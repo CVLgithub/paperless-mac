@@ -844,8 +844,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.state.isSidebarCollapsed = false
                 self.window?.appearance = light
                 self.state.selectDestination(.dashboard)
-                self.state.showDemoOfFailedViews()
             },
+            { self.state.showDemoOfFailedViews() },
             {
                 checkRows("views not loaded")
                 snap("13-views-not-loaded-light.png")

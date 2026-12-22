@@ -241,7 +241,8 @@ final class DashboardViewController: NSViewController {
         let viewsText = dashboardViews.count == 1
             ? "1 Ansicht auf der Startseite"
             : "\(formatNumber(dashboardViews.count)) Ansichten auf der Startseite"
-        subtitleLabel.setText("\(docText) · \(viewsText)")
+        let areViewsUnknown = dashboardViews.isEmpty && (state.isLoadingSavedViews || state.savedViewsError != nil)
+        subtitleLabel.setText(areViewsUnknown ? docText : "\(docText) · \(viewsText)")
 
         totalDocsCard.configure(value: formatNumber(totalDocs), highlighted: false)
         inboxCard.configure(value: formatNumber(inboxTotal), highlighted: inboxTotal > 0)
