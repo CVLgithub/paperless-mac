@@ -552,7 +552,6 @@ private final class FilterPillButton: NSView {
 
         dotView.wantsLayer = true
         dotView.layer?.cornerRadius = 2.5
-        dotView.frame = NSRect(x: 11, y: 10.5, width: 8, height: 8)
         addSubview(dotView)
 
         label.lineBreakMode = .byTruncatingTail
@@ -568,9 +567,16 @@ private final class FilterPillButton: NSView {
         toolTip = new.id == nil ? nil : "Klicken zum Filtern · Rechtsklick oder ⌥-Klick zum Ausschließen"
         dotView.isHidden = !Self.hasDot(new)
         applyColors()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard let pill = pill else { return }
+        dotView.frame = roundedToPixels(NSRect(x: 11, y: 10.5, width: 8, height: 8))
         let height = label.intrinsicContentSize.height
         label.place(NSRect(
-            x: Self.textX(of: new), y: (29 - height) / 2, width: Self.textWidth(of: new), height: height
+            x: Self.textX(of: pill), y: (29 - height) / 2, width: Self.textWidth(of: pill), height: height
         ))
     }
 

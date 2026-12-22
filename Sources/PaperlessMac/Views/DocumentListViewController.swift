@@ -550,13 +550,19 @@ private final class DocumentListRowCellView: NSTableCellView {
 
         let typeSize = typeLabel.intrinsicContentSize
         let typeWidth = min(112, typeSize.width + 18)
-        typeBadge.frame = NSRect(x: right - typeWidth, y: centered(21), width: typeWidth, height: 21)
-        typeLabel.place(NSRect(x: 9, y: (21 - typeSize.height) / 2, width: typeWidth - 18, height: typeSize.height))
+        let typeX = right - typeWidth
+        typeBadge.frame = roundedToPixels(NSRect(x: typeX, y: centered(21), width: typeWidth, height: 21))
+        typeLabel.place(NSRect(
+            x: typeX + 9 - typeBadge.frame.minX,
+            y: roundedToPixel(centered(typeSize.height)) - typeBadge.frame.minY,
+            width: typeWidth - 18,
+            height: typeSize.height
+        ))
         right -= typeWidth + 10
 
         let pills = tagPills.filter { !$0.isHidden }
         for pill in pills.reversed() {
-            pill.frame = NSRect(x: right - pill.width, y: centered(21), width: pill.width, height: 21)
+            pill.place(x: right - pill.width, centerY: card.height / 2)
             right -= pill.width + 5
         }
         if !pills.isEmpty { right += 5 }
@@ -699,7 +705,6 @@ private final class TagPillView: NSView {
         layer?.cornerRadius = 10
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3.25
-        dot.frame = NSRect(x: 7, y: (21 - 6.5) / 2, width: 6.5, height: 6.5)
         addSubview(dot)
         label.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         label.textColor = RedesignTheme.textPrimary
@@ -713,10 +718,19 @@ private final class TagPillView: NSView {
         guard tag != shown else { return }
         shown = tag
         label.stringValue = tag.name
-        let size = label.intrinsicContentSize
-        label.place(NSRect(x: 18.5, y: (21 - size.height) / 2, width: size.width, height: size.height))
-        width = 18.5 + size.width + 8
+        width = 18.5 + label.intrinsicContentSize.width + 8
         applyColors()
+    }
+
+    /// Everything is rounded from its place in the row, so that dot and text stay centred.
+    func place(x: CGFloat, centerY: CGFloat) {
+        func rounded(_ rect: NSRect) -> NSRect { superview?.roundedToPixels(rect) ?? rect }
+        frame = rounded(NSRect(x: x, y: centerY - 10.5, width: width, height: 21))
+        dot.frame = rounded(NSRect(x: x + 7, y: centerY - 3.25, width: 6.5, height: 6.5))
+            .offsetBy(dx: -frame.minX, dy: -frame.minY)
+        let size = label.intrinsicContentSize
+        let text = rounded(NSRect(x: x + 18.5, y: centerY - size.height / 2, width: size.width, height: size.height))
+        label.place(NSRect(origin: text.offsetBy(dx: -frame.minX, dy: -frame.minY).origin, size: size))
     }
 
     override func viewDidChangeEffectiveAppearance() {

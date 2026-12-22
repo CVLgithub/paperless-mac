@@ -255,10 +255,25 @@ final class DocumentEmptyStateView: NSView {
 extension NSView {
     /// Sets the frame from the rectangle the layout engine would use for the visible contents.
     func place(_ alignmentRect: NSRect) {
-        let newFrame = frame(forAlignmentRect: backingAlignedRect(
-            alignmentRect,
-            options: [.alignMinXNearest, .alignMinYNearest, .alignWidthOutward, .alignHeightOutward]
+        let scale = window?.backingScaleFactor ?? 2
+        let newFrame = frame(forAlignmentRect: NSRect(
+            x: roundedToPixel(alignmentRect.minX),
+            y: roundedToPixel(alignmentRect.minY),
+            width: ceil(alignmentRect.width * scale) / scale,
+            height: ceil(alignmentRect.height * scale) / scale
         ))
         if newFrame != frame { frame = newFrame }
+    }
+
+    /// Moves every edge to the nearest pixel, half pixels up like the layout engine does.
+    func roundedToPixels(_ rect: NSRect) -> NSRect {
+        let x = roundedToPixel(rect.minX)
+        let y = roundedToPixel(rect.minY)
+        return NSRect(x: x, y: y, width: roundedToPixel(rect.maxX) - x, height: roundedToPixel(rect.maxY) - y)
+    }
+
+    func roundedToPixel(_ value: CGFloat) -> CGFloat {
+        let scale = window?.backingScaleFactor ?? 2
+        return floor(value * scale + 0.5) / scale
     }
 }

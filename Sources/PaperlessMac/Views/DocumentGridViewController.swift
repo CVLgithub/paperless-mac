@@ -582,7 +582,9 @@ final class DocumentCardItem: NSCollectionViewItem {
 
         var x = 2 + dateSize.width + 7
         for dot in tagDots where !dot.isHidden {
-            dot.frame = NSRect(x: x, y: dateY + (dateSize.height - 6.5) / 2, width: 6.5, height: 6.5)
+            dot.frame = view.roundedToPixels(
+                NSRect(x: x, y: dateY + (dateSize.height - 6.5) / 2, width: 6.5, height: 6.5)
+            )
             x += 6.5 + 4
         }
     }
