@@ -1,10 +1,11 @@
 import AppKit
 import PaperlessCore
 
-/// Sticky top header bar backed by a single large `GlassSurfaceView`.
-/// Hosts global live search popover, upload button, upload/task progress pill,
-/// version inbox bell popover, view mode toggle, and detail toolbar controls.
-final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
+/// Sticky top header bar backed by a single large `GlassSurfaceView` (82 % canvas tint, no bottom hairline: T6).
+/// Hosts Back/Forward history pill (T1), pill search field (B1/T2), upload progress ring (T7),
+/// version inbox bell with badge (B6/T4), white view toggle (T4), selection toggle (T5),
+/// primary Upload / Connect CTA (T3), and detail toolbar controls (G7: 34 pt height).
+final class TopBarView: NSView, NSPopoverDelegate {
     private let state: AppState
     private let onConnectRequest: () -> Void
     private let onExportDocument: () -> Void
@@ -14,39 +15,90 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     private let glassBackground = GlassSurfaceView(
         material: .headerView,
         blendingMode: .withinWindow,
-        glassTint: RedesignTheme.bgCanvas.faded(0.75),
+        glassTint: RedesignTheme.bgTopbarGlassTint,
         solidFallback: RedesignTheme.bgCanvas,
         borderColor: RedesignTheme.borderSubtle,
         cornerRadius: 0,
         showsBorder: false
     )
-    private let bottomHairline = NSView()
 
-    // Left controls
-    private let backButton = PillIconButton(icon: .chevronLeft, title: "Zurück")
-    private let breadcrumbParentLabel = NSTextField(labelWithString: "")
+    // Left controls: Back / Forward history pill (T1) + Detail breadcrumb
+    private let historyPill = SurfacePillGroupView(height: RedesignTheme.topbarControlHeight)
+    private let historyBackButton = PillGroupItemButton(icon: .chevronLeft, iconSize: 13)
+    private let historyForwardButton = PillGroupItemButton(icon: .chevronRight, iconSize: 13)
+
+    private let breadcrumbParentButton = NSButton()
     private let breadcrumbSepLabel = NSTextField(labelWithString: "›")
     private let breadcrumbTitleLabel = NSTextField(labelWithString: "")
 
-    // Right controls (list / general mode)
+    // Right controls (list / general mode):
+    // Upload Ring (only while active) · Search · Bell · View Toggle · Auswählen · Hochladen / Verbinden…
     private let listRightStack = NSStackView()
-    private let uploadProgressPill = PillIconButton(icon: .tasks, title: nil)
-    private let searchField = NSSearchField()
-    private let uploadButton = PillIconButton(icon: .upload, title: "Hochladen")
-    private let versionInboxButton = PillIconButton(icon: .bell, title: nil)
-    private let viewToggleContainer = NSView()
-    private let gridButton = NSButton()
-    private let listButton = NSButton()
-    private let refreshButton = PillIconButton(icon: .refresh, title: nil)
-    private let connectButton = PillTextButton(title: "Verbinden…", primary: true)
+    private let uploadProgressPill = UploadRingPillButton()
+    private let searchField = PillSearchField(
+        placeholder: "Suchen",
+        shortcutHint: "⌘F",
+        height: RedesignTheme.topbarControlHeight
+    )
+    private let versionInboxButton = BadgeIconButton(
+        icon: .bell,
+        size: RedesignTheme.topbarControlHeight,
+        iconSize: 15,
+        accessibilityLabel: "Versions-Inbox"
+    )
+    private let viewTogglePill = SurfacePillGroupView(height: RedesignTheme.topbarControlHeight)
+    private let gridButton = PillGroupItemButton(icon: .grid, iconSize: 14)
+    private let listButton = PillGroupItemButton(icon: .list, iconSize: 14)
+    private let selectModeButton = PillTextButton(
+        title: "Auswählen",
+        style: .neutral,
+        height: RedesignTheme.topbarControlHeight
+    )
+    private let uploadButton = PillIconButton(
+        icon: .upload,
+        title: "Hochladen",
+        style: .primary,
+        height: RedesignTheme.topbarControlHeight,
+        iconSize: 14
+    )
+    private let connectButton = PillTextButton(
+        title: "Verbinden…",
+        style: .primary,
+        height: RedesignTheme.topbarControlHeight
+    )
 
     // Right controls (detail mode)
     private let detailRightStack = NSStackView()
-    private let prevDocButton = PillIconButton(icon: .chevronLeft, title: nil)
-    private let nextDocButton = PillIconButton(icon: .chevronRight, title: nil)
-    private let printButton = PillIconButton(icon: .print, title: nil)
-    private let exportButton = PillIconButton(icon: .exportFile, title: "Export")
-    private let inspectorButton = PillIconButton(icon: .inspector, title: nil)
+    private let prevDocButton = PillIconButton(
+        icon: .chevronLeft,
+        title: nil,
+        style: .surface,
+        height: RedesignTheme.topbarControlHeight
+    )
+    private let nextDocButton = PillIconButton(
+        icon: .chevronRight,
+        title: nil,
+        style: .surface,
+        height: RedesignTheme.topbarControlHeight
+    )
+    private let printButton = PillIconButton(
+        icon: .print,
+        title: nil,
+        style: .surface,
+        height: RedesignTheme.topbarControlHeight
+    )
+    private let exportButton = PillIconButton(
+        icon: .exportFile,
+        title: "Export",
+        style: .surface,
+        height: RedesignTheme.topbarControlHeight
+    )
+    private let inspectorButton = PillIconButton(
+        icon: .inspector,
+        title: nil,
+        style: .surface,
+        height: RedesignTheme.topbarControlHeight
+    )
 
     // Popovers
     private var searchPopover: NSPopover?
@@ -58,6 +110,8 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
 
     private var shownSearch: (text: String, page: SidebarDestination)?
     private var shownDisplayMode: DisplayMode?
+    private var lastAvailableWidth: CGFloat = 0
+    private var isCompactUpload = false
 
     init(
         state: AppState,
@@ -85,7 +139,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     }
 
     func focusSearch() {
-        window?.makeFirstResponder(searchField)
+        searchField.focus()
     }
 
     func updateGlass(_ enabled: Bool) {
@@ -96,54 +150,75 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
     func refresh() {
         glassBackground.isGlassEnabled = state.isGlassEnabled
         let inDetail = (state.openDocument != nil)
+        let isUnconnected = (!state.isDemoMode && state.session == nil)
+        let isDocList = state.destination.isDocumentListDestination
 
-        for view in [backButton, breadcrumbParentLabel, breadcrumbSepLabel, breadcrumbTitleLabel, detailRightStack] as [NSView] {
+        // History buttons (T1)
+        if historyBackButton.isEnabled != state.canGoBack {
+            historyBackButton.isEnabled = state.canGoBack
+        }
+        if historyForwardButton.isEnabled != state.canGoForward {
+            historyForwardButton.isEnabled = state.canGoForward
+        }
+
+        // Detail vs List controls
+        for view in [breadcrumbParentButton, breadcrumbSepLabel, breadcrumbTitleLabel, detailRightStack] as [NSView] {
             view.setIsHidden(!inDetail)
         }
+        // Keep the entire list right stack (including PillSearchField's inner NSTextField)
+        // hidden in detail view so inspector focus checks target the inspector fields.
         listRightStack.setIsHidden(inDetail)
-        connectButton.setIsHidden(!state.isDemoMode && state.session != nil)
-        viewToggleContainer.setIsHidden(!state.destination.isDocumentListDestination)
 
-        refreshUploadPill()
+        if !inDetail {
+            refreshUploadPill()
+            versionInboxButton.setBadgeCount(state.unreadVersionInboxCount)
+            versionInboxButton.isActiveState = (versionInboxPopover?.isShown == true)
 
-        // Version Inbox Bell
-        let unreadVersions = state.unreadVersionInboxCount
-        versionInboxButton.setTitle(unreadVersions > 0 ? " \(unreadVersions) " : "")
-        versionInboxButton.isActiveState = unreadVersions > 0
+            viewTogglePill.setIsHidden(!isDocList)
+            selectModeButton.setIsHidden(!isDocList)
+            if isDocList {
+                let selecting = state.isSelectionMode
+                selectModeButton.setTitle(selecting ? "Fertig" : "Auswählen")
+                selectModeButton.style = selecting ? .accentSoft : .neutral
+                selectModeButton.setAccessibilityLabel(selecting ? "Auswahl beenden" : "Dokumente auswählen")
+            }
 
-        if let doc = state.openDocument {
-            breadcrumbParentLabel.setText(state.pageTitle)
+            // T3: Connect replaces Upload ONLY when neither live session nor demo mode is active.
+            uploadButton.setIsHidden(isUnconnected)
+            connectButton.setIsHidden(!isUnconnected)
+            applyCompactUploadTitle()
+            updateSearchField()
+            updateViewToggleAppearance()
+        } else if let doc = state.openDocument {
+            setBreadcrumbParentTitle(state.pageTitle)
             breadcrumbTitleLabel.setText(doc.displayTitle)
-            prevDocButton.isEnabled = state.canNavigatePreviousDocument
-            nextDocButton.isEnabled = state.canNavigateNextDocument
+            if prevDocButton.isEnabled != state.canNavigatePreviousDocument {
+                prevDocButton.isEnabled = state.canNavigatePreviousDocument
+            }
+            if nextDocButton.isEnabled != state.canNavigateNextDocument {
+                nextDocButton.isEnabled = state.canNavigateNextDocument
+            }
             inspectorButton.isActiveState = state.isInspectorOpen
         }
-        updateSearchField()
 
         uploadPopoverVC?.refresh()
         versionInboxPopoverVC?.refresh()
-        updateViewToggleAppearance()
     }
 
+    /// T7: Visible ONLY while files are actively uploading/processing (not for background server tasks).
     private func refreshUploadPill() {
-        let activeUploads = state.activeUploadCount
-        let activeServerTasks = state.taskCounts.inProgress
-        let attentionTasks = state.taskCounts.needsAttention
-        let title: String
-        if activeUploads > 0 {
-            let avg = state.activeUploads.reduce(0.0) { $0 + $1.progress } / Double(max(1, state.activeUploads.count))
-            title = " Upload \(Int((avg * 100).rounded())) % "
-        } else if activeServerTasks > 0 {
-            title = " \(activeServerTasks) aktiv "
-        } else if attentionTasks > 0 {
-            title = " \(attentionTasks) Hinweis "
-        } else {
-            title = " Uploads "
+        let running = state.activeUploads.filter {
+            switch $0.status {
+            case .uploading, .processing: return true
+            case .succeeded, .failed: return false
+            }
         }
-        let isActive = activeUploads > 0 || activeServerTasks > 0 || attentionTasks > 0
-        uploadProgressPill.setTitle(title)
-        uploadProgressPill.isActiveState = isActive
-        uploadProgressPill.setIsHidden(!isActive && state.activeUploads.isEmpty)
+        let hasRunning = !running.isEmpty
+        uploadProgressPill.setIsHidden(!hasRunning)
+        if hasRunning {
+            let avg = running.reduce(0.0) { $0 + $1.progress } / Double(running.count)
+            uploadProgressPill.update(fileCount: running.count, progress: avg)
+        }
     }
 
     /// The field follows the search of the current list, but never replaces what is being typed:
@@ -156,15 +231,32 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         searchField.stringValue = state.searchText
     }
 
-    private var isCompact = false
+    private func setBreadcrumbParentTitle(_ title: String) {
+        guard breadcrumbParentButton.title != title else { return }
+        breadcrumbParentButton.title = title
+        breadcrumbParentButton.attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: RedesignTheme.textSecondary
+            ]
+        )
+        breadcrumbParentButton.setAccessibilityLabel("Zurück zu \(title)")
+    }
 
-    /// Narrow windows: icon-only upload button, so nothing overlaps.
+    /// Narrow windows collapse Upload to icon-only only when space is genuinely tight
+    /// (e.g. 960 pt window while an upload progress pill is also shown).
     func updateCompactMode(availableWidth: CGFloat) {
-        let compact = availableWidth < 900
-        guard compact != isCompact else { return }
-        isCompact = compact
-        uploadButton.setTitle(compact ? "" : " Hochladen ")
-        refresh()
+        lastAvailableWidth = availableWidth
+        applyCompactUploadTitle()
+    }
+
+    private func applyCompactUploadTitle() {
+        let hasUploadPill = state.activeUploadCount > 0
+        let compact = lastAvailableWidth > 0 && (hasUploadPill ? lastAvailableWidth < 760 : lastAvailableWidth < 640)
+        guard compact != isCompactUpload else { return }
+        isCompactUpload = compact
+        uploadButton.setTitle(compact ? "" : "Hochladen")
     }
 
     private func setup() {
@@ -174,21 +266,30 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         glassBackground.isGlassEnabled = state.isGlassEnabled
         addSubview(glassBackground)
 
-        bottomHairline.wantsLayer = true
-        bottomHairline.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(bottomHairline)
+        // Left: Back / Forward history pill (T1)
+        historyPill.translatesAutoresizingMaskIntoConstraints = false
+        historyPill.setAccessibilityLabel("Verlauf")
+        addSubview(historyPill)
 
-        // Left stack
-        backButton.toolTip = "Zurück (Esc)"
-        backButton.target = self
-        backButton.action = #selector(backClicked)
-        backButton.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(backButton)
+        historyBackButton.toolTip = "Zurück (⌘[)"
+        historyBackButton.setAccessibilityLabel("Zurück")
+        historyBackButton.target = self
+        historyBackButton.action = #selector(historyBackClicked)
+        historyPill.addItem(historyBackButton)
 
-        breadcrumbParentLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        breadcrumbParentLabel.textColor = RedesignTheme.textSecondary
-        breadcrumbParentLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(breadcrumbParentLabel)
+        historyForwardButton.toolTip = "Vorwärts (⌘])"
+        historyForwardButton.setAccessibilityLabel("Vorwärts")
+        historyForwardButton.target = self
+        historyForwardButton.action = #selector(historyForwardClicked)
+        historyPill.addItem(historyForwardButton)
+
+        // Detail breadcrumb (clickable parent + separator + document title)
+        breadcrumbParentButton.isBordered = false
+        breadcrumbParentButton.toolTip = "Zurück zur Liste (Esc)"
+        breadcrumbParentButton.target = self
+        breadcrumbParentButton.action = #selector(backToListClicked)
+        breadcrumbParentButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(breadcrumbParentButton)
 
         breadcrumbSepLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         breadcrumbSepLabel.textColor = RedesignTheme.textTertiary
@@ -202,7 +303,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         breadcrumbTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(breadcrumbTitleLabel)
 
-        // List right stack
+        // Right stack (list / general mode)
         listRightStack.orientation = .horizontal
         listRightStack.alignment = .centerY
         listRightStack.spacing = 8
@@ -210,29 +311,26 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         listRightStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(listRightStack)
 
-        uploadProgressPill.toolTip = "Upload-Fortschritt & aktive Aufgaben"
         uploadProgressPill.target = self
         uploadProgressPill.action = #selector(uploadProgressPillClicked)
         uploadProgressPill.isHidden = true
         uploadProgressPill.translatesAutoresizingMaskIntoConstraints = false
         listRightStack.addArrangedSubview(uploadProgressPill)
 
-        searchField.placeholderString = "Suchen … (⌘F)"
-        searchField.font = NSFont.systemFont(ofSize: 13)
-        searchField.sendsSearchStringImmediately = true
-        searchField.sendsWholeSearchString = false
-        searchField.delegate = self
-        // Also called by the "x" in the field, which the delegate is not told about.
-        searchField.target = self
-        searchField.action = #selector(searchFieldChanged)
+        searchField.onTextChange = { [weak self] text in
+            self?.handleSearchTextChanged(text)
+        }
+        searchField.onSubmit = { [weak self] text in
+            self?.searchInDocuments(text)
+        }
+        searchField.onClear = { [weak self] in
+            self?.handleSearchCleared()
+        }
+        searchField.onCancel = { [weak self] in
+            self?.searchPopover?.performClose(nil)
+        }
         searchField.translatesAutoresizingMaskIntoConstraints = false
         listRightStack.addArrangedSubview(searchField)
-
-        uploadButton.toolTip = "Dokumente hochladen (⌘U)"
-        uploadButton.target = self
-        uploadButton.action = #selector(uploadClicked)
-        uploadButton.translatesAutoresizingMaskIntoConstraints = false
-        listRightStack.addArrangedSubview(uploadButton)
 
         versionInboxButton.toolTip = "Versions-Inbox"
         versionInboxButton.target = self
@@ -240,46 +338,47 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         versionInboxButton.translatesAutoresizingMaskIntoConstraints = false
         listRightStack.addArrangedSubview(versionInboxButton)
 
-        // View toggle pill
-        viewToggleContainer.wantsLayer = true
-        viewToggleContainer.layer?.cornerRadius = 16
-        viewToggleContainer.layer?.borderWidth = 1
-        viewToggleContainer.translatesAutoresizingMaskIntoConstraints = false
-        listRightStack.addArrangedSubview(viewToggleContainer)
+        // Grid / List white toggle pill (T4)
+        viewTogglePill.translatesAutoresizingMaskIntoConstraints = false
+        viewTogglePill.setAccessibilityLabel("Darstellung wechseln")
+        listRightStack.addArrangedSubview(viewTogglePill)
 
-        gridButton.isBordered = false
-        gridButton.wantsLayer = true
-        gridButton.layer?.cornerRadius = 13
-        gridButton.image = VectorIcons.icon(.grid, size: 14, template: true)
         gridButton.toolTip = "Rasteransicht (⌘1)"
+        gridButton.setAccessibilityLabel("Rasteransicht")
         gridButton.target = self
         gridButton.action = #selector(gridClicked)
-        gridButton.translatesAutoresizingMaskIntoConstraints = false
-        viewToggleContainer.addSubview(gridButton)
+        viewTogglePill.addItem(gridButton)
 
-        listButton.isBordered = false
-        listButton.wantsLayer = true
-        listButton.layer?.cornerRadius = 13
-        listButton.image = VectorIcons.icon(.list, size: 14, template: true)
         listButton.toolTip = "Listenansicht (⌘2)"
+        listButton.setAccessibilityLabel("Listenansicht")
         listButton.target = self
         listButton.action = #selector(listClicked)
-        listButton.translatesAutoresizingMaskIntoConstraints = false
-        viewToggleContainer.addSubview(listButton)
+        viewTogglePill.addItem(listButton)
 
-        refreshButton.toolTip = "Aktualisieren (⌘R)"
-        refreshButton.target = self
-        refreshButton.action = #selector(refreshClicked)
-        refreshButton.translatesAutoresizingMaskIntoConstraints = false
-        listRightStack.addArrangedSubview(refreshButton)
+        // Auswählen / Fertig (T5)
+        selectModeButton.toolTip = "Mehrfachauswahl ein-/ausschalten"
+        selectModeButton.setAccessibilityLabel("Dokumente auswählen")
+        selectModeButton.target = self
+        selectModeButton.action = #selector(selectModeClicked)
+        selectModeButton.translatesAutoresizingMaskIntoConstraints = false
+        listRightStack.addArrangedSubview(selectModeButton)
+
+        // Primary Hochladen / Verbinden… (T3)
+        uploadButton.toolTip = "Dokumente hochladen (⌘U)"
+        uploadButton.setAccessibilityLabel("Hochladen")
+        uploadButton.target = self
+        uploadButton.action = #selector(uploadClicked)
+        uploadButton.translatesAutoresizingMaskIntoConstraints = false
+        listRightStack.addArrangedSubview(uploadButton)
 
         connectButton.toolTip = "Mit Paperless-Server verbinden"
+        connectButton.setAccessibilityLabel("Mit Server verbinden")
         connectButton.target = self
         connectButton.action = #selector(connectClicked)
         connectButton.translatesAutoresizingMaskIntoConstraints = false
         listRightStack.addArrangedSubview(connectButton)
 
-        // Detail right stack
+        // Detail right stack (G7: all 34 pt high)
         detailRightStack.orientation = .horizontal
         detailRightStack.alignment = .centerY
         detailRightStack.spacing = 8
@@ -288,149 +387,121 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         addSubview(detailRightStack)
 
         prevDocButton.toolTip = "Vorheriges Dokument"
+        prevDocButton.setAccessibilityLabel("Vorheriges Dokument")
         prevDocButton.target = self
         prevDocButton.action = #selector(prevDocClicked)
         prevDocButton.translatesAutoresizingMaskIntoConstraints = false
         detailRightStack.addArrangedSubview(prevDocButton)
 
         nextDocButton.toolTip = "Nächstes Dokument"
+        nextDocButton.setAccessibilityLabel("Nächstes Dokument")
         nextDocButton.target = self
         nextDocButton.action = #selector(nextDocClicked)
         nextDocButton.translatesAutoresizingMaskIntoConstraints = false
         detailRightStack.addArrangedSubview(nextDocButton)
 
         printButton.toolTip = "Drucken (⌘P)"
+        printButton.setAccessibilityLabel("Drucken")
         printButton.target = self
         printButton.action = #selector(printClicked)
         printButton.translatesAutoresizingMaskIntoConstraints = false
         detailRightStack.addArrangedSubview(printButton)
 
         exportButton.toolTip = "PDF exportieren (⌘E)"
+        exportButton.setAccessibilityLabel("PDF exportieren")
         exportButton.target = self
         exportButton.action = #selector(exportClicked)
         exportButton.translatesAutoresizingMaskIntoConstraints = false
         detailRightStack.addArrangedSubview(exportButton)
 
         inspectorButton.toolTip = "Inspektor ein-/ausblenden (⌥⌘I)"
+        inspectorButton.setAccessibilityLabel("Inspektor ein-/ausblenden")
         inspectorButton.target = self
         inspectorButton.action = #selector(inspectorClicked)
         inspectorButton.translatesAutoresizingMaskIntoConstraints = false
         detailRightStack.addArrangedSubview(inspectorButton)
 
-        let preferredSearchWidth = searchField.widthAnchor.constraint(equalToConstant: 230)
+        let preferredSearchWidth = searchField.widthAnchor.constraint(equalToConstant: 260)
         preferredSearchWidth.priority = NSLayoutConstraint.Priority(rawValue: 260)
         searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
+        let h = RedesignTheme.topbarControlHeight
+
         NSLayoutConstraint.activate([
-            preferredSearchWidth,
-            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
-            searchField.widthAnchor.constraint(lessThanOrEqualToConstant: 230),
-            listRightStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
             glassBackground.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassBackground.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassBackground.topAnchor.constraint(equalTo: topAnchor),
             glassBackground.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
-            bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bottomHairline.bottomAnchor.constraint(equalTo: bottomAnchor),
-            bottomHairline.heightAnchor.constraint(equalToConstant: 1),
+            // Left: History pill
+            historyPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            historyPill.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            // Left: Detail breadcrumb
-            backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            backButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            backButton.heightAnchor.constraint(equalToConstant: 30),
+            // Left: Detail breadcrumb next to history pill
+            breadcrumbParentButton.leadingAnchor.constraint(equalTo: historyPill.trailingAnchor, constant: 12),
+            breadcrumbParentButton.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            breadcrumbParentLabel.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: 10),
-            breadcrumbParentLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            breadcrumbSepLabel.leadingAnchor.constraint(equalTo: breadcrumbParentLabel.trailingAnchor, constant: 6),
+            breadcrumbSepLabel.leadingAnchor.constraint(equalTo: breadcrumbParentButton.trailingAnchor, constant: 6),
             breadcrumbSepLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             breadcrumbTitleLabel.leadingAnchor.constraint(equalTo: breadcrumbSepLabel.trailingAnchor, constant: 6),
             breadcrumbTitleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             breadcrumbTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: detailRightStack.leadingAnchor, constant: -12),
 
-            // Right: List mode stack
+            // Right: List mode stack (never overlaps history pill)
+            listRightStack.leadingAnchor.constraint(greaterThanOrEqualTo: historyPill.trailingAnchor, constant: 12),
             listRightStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
             listRightStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            uploadProgressPill.heightAnchor.constraint(equalToConstant: 32),
-            uploadButton.heightAnchor.constraint(equalToConstant: 32),
-            versionInboxButton.heightAnchor.constraint(equalToConstant: 32),
-            viewToggleContainer.widthAnchor.constraint(equalToConstant: 64),
-            viewToggleContainer.heightAnchor.constraint(equalToConstant: 32),
+            preferredSearchWidth,
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
+            searchField.widthAnchor.constraint(lessThanOrEqualToConstant: 260),
 
-            gridButton.leadingAnchor.constraint(equalTo: viewToggleContainer.leadingAnchor, constant: 3),
-            gridButton.centerYAnchor.constraint(equalTo: viewToggleContainer.centerYAnchor),
-            gridButton.widthAnchor.constraint(equalToConstant: 28),
-            gridButton.heightAnchor.constraint(equalToConstant: 26),
-
-            listButton.trailingAnchor.constraint(equalTo: viewToggleContainer.trailingAnchor, constant: -3),
-            listButton.centerYAnchor.constraint(equalTo: viewToggleContainer.centerYAnchor),
-            listButton.widthAnchor.constraint(equalToConstant: 28),
-            listButton.heightAnchor.constraint(equalToConstant: 26),
-
-            refreshButton.widthAnchor.constraint(equalToConstant: 32),
-            refreshButton.heightAnchor.constraint(equalToConstant: 32),
-            connectButton.heightAnchor.constraint(equalToConstant: 32),
+            versionInboxButton.widthAnchor.constraint(equalToConstant: h),
+            versionInboxButton.heightAnchor.constraint(equalToConstant: h),
+            selectModeButton.heightAnchor.constraint(equalToConstant: h),
+            uploadButton.heightAnchor.constraint(equalToConstant: h),
+            connectButton.heightAnchor.constraint(equalToConstant: h),
 
             // Right: Detail mode stack
             detailRightStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
             detailRightStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            prevDocButton.widthAnchor.constraint(equalToConstant: 30),
-            prevDocButton.heightAnchor.constraint(equalToConstant: 30),
-            nextDocButton.widthAnchor.constraint(equalToConstant: 30),
-            nextDocButton.heightAnchor.constraint(equalToConstant: 30),
-            printButton.widthAnchor.constraint(equalToConstant: 32),
-            printButton.heightAnchor.constraint(equalToConstant: 32),
-            exportButton.heightAnchor.constraint(equalToConstant: 32),
-            inspectorButton.widthAnchor.constraint(equalToConstant: 32),
-            inspectorButton.heightAnchor.constraint(equalToConstant: 32)
+            prevDocButton.widthAnchor.constraint(equalToConstant: h),
+            prevDocButton.heightAnchor.constraint(equalToConstant: h),
+            nextDocButton.widthAnchor.constraint(equalToConstant: h),
+            nextDocButton.heightAnchor.constraint(equalToConstant: h),
+            printButton.widthAnchor.constraint(equalToConstant: h),
+            printButton.heightAnchor.constraint(equalToConstant: h),
+            exportButton.heightAnchor.constraint(equalToConstant: h),
+            inspectorButton.widthAnchor.constraint(equalToConstant: h),
+            inspectorButton.heightAnchor.constraint(equalToConstant: h)
         ])
-
-        applyColors()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        applyColors()
         shownDisplayMode = nil
         updateViewToggleAppearance()
-    }
-
-    private func applyColors() {
-        let appearance = effectiveAppearance
-        bottomHairline.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        viewToggleContainer.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
-        viewToggleContainer.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
     }
 
     private func updateViewToggleAppearance() {
         guard shownDisplayMode != state.displayMode else { return }
         shownDisplayMode = state.displayMode
-        let appearance = effectiveAppearance
         let isGrid = (state.displayMode == .grid)
-
-        gridButton.layer?.backgroundColor = isGrid
-            ? RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-            : NSColor.clear.cgColor
-        gridButton.contentTintColor = isGrid ? RedesignTheme.accentText : RedesignTheme.textSecondary
-
-        listButton.layer?.backgroundColor = !isGrid
-            ? RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-            : NSColor.clear.cgColor
-        listButton.contentTintColor = !isGrid ? RedesignTheme.accentText : RedesignTheme.textSecondary
+        gridButton.isActiveState = isGrid
+        listButton.isActiveState = !isGrid
     }
 
     // MARK: - Actions & Popovers
 
-    @objc private func backClicked() { state.closeDocumentDetail() }
+    @objc private func historyBackClicked() { state.goBack() }
+    @objc private func historyForwardClicked() { state.goForward() }
+    @objc private func backToListClicked() { state.closeDocumentDetail() }
     @objc private func gridClicked() { state.displayMode = .grid }
     @objc private func listClicked() { state.displayMode = .list }
-    @objc private func refreshClicked() { state.refreshAll() }
+    @objc private func selectModeClicked() { state.toggleSelectionMode() }
     @objc private func connectClicked() { onConnectRequest() }
     @objc private func uploadClicked() { onUploadRequest() }
     @objc private func prevDocClicked() { state.openPreviousDocument() }
@@ -474,6 +545,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         versionInboxPopoverVC = vc
         versionInboxPopover = pop
         pop.show(relativeTo: versionInboxButton.bounds, of: versionInboxButton, preferredEdge: .maxY)
+        versionInboxButton.isActiveState = true
         state.refreshVersionInbox()
         vc.refresh()
     }
@@ -513,33 +585,18 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         searchPopoverVC?.updateQuery(trimmed)
     }
 
-    // MARK: - NSSearchFieldDelegate
-
-    func controlTextDidChange(_ obj: Notification) {
-        guard let field = obj.object as? NSSearchField else { return }
-        let text = field.stringValue
+    private func handleSearchTextChanged(_ text: String) {
         if state.destination.isDocumentListDestination, text != state.searchText {
             state.setSearchText(text, immediate: false)
         }
         showOrUpdateGlobalSearchPopover(query: text)
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            searchInDocuments(searchField.stringValue)
-            return true
+    private func handleSearchCleared() {
+        searchPopover?.performClose(nil)
+        if !state.searchText.isEmpty {
+            state.setSearchText("", immediate: true)
         }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            if searchField.stringValue.isEmpty {
-                searchPopover?.performClose(nil)
-                window?.makeFirstResponder(nil)
-            } else {
-                searchField.stringValue = ""
-                searchFieldChanged()
-            }
-            return true
-        }
-        return false
     }
 
     private func searchInDocuments(_ text: String) {
@@ -549,15 +606,6 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
             guard state.destination == .allDocuments else { return }
         }
         state.setSearchText(text, immediate: true)
-    }
-
-    /// Emptying the field ends the search.
-    @objc private func searchFieldChanged() {
-        guard searchField.stringValue.isEmpty else { return }
-        searchPopover?.performClose(nil)
-        if !state.searchText.isEmpty {
-            state.setSearchText("", immediate: true)
-        }
     }
 
     // MARK: - NSPopoverDelegate
@@ -573,6 +621,7 @@ final class TopBarView: NSView, NSSearchFieldDelegate, NSPopoverDelegate {
         } else if popover === versionInboxPopover {
             versionInboxPopover = nil
             versionInboxPopoverVC = nil
+            versionInboxButton.isActiveState = false
         }
     }
 }
