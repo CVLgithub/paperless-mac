@@ -10,7 +10,7 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
 
     private let titleLabel = NSTextField(labelWithString: "Papierkorb")
     private let subtitleLabel = NSTextField(labelWithString: "")
-    private let refreshButton = PillIconButton(icon: .refresh, title: "Aktualisieren")
+    private let refreshButton = PillIconButton(icon: .refresh, title: nil, style: .surface)
     private let restoreSelectedButton = PillIconButton(icon: .restore, title: "Ausgewählte wiederherstellen")
     private let emptyTrashButton = PillIconButton(icon: .trash, title: "Papierkorb leeren", style: .dangerSoft)
 
@@ -78,6 +78,7 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         headerRow.addSubview(controlsStack)
 
         refreshButton.toolTip = "Papierkorb aktualisieren"
+        refreshButton.setAccessibilityLabel("Aktualisieren")
         refreshButton.target = self
         refreshButton.action = #selector(refreshClicked)
         refreshButton.translatesAutoresizingMaskIntoConstraints = false

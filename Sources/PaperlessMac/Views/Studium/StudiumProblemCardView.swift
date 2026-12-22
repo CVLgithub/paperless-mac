@@ -34,7 +34,7 @@ final class StudiumProblemCardView: NSView {
 
     private let content: Content
     private let titleView: NSView
-    private let metaLabel = NSTextField(labelWithString: "")
+    private let metaLabel = NSTextField(wrappingLabelWithString: "")
     private var messageViews: [(icon: NSImageView, label: NSTextField)] = []
     private let noteLabel: NSTextField?
     private var lastShadowSize: NSSize = .zero
@@ -65,7 +65,10 @@ final class StudiumProblemCardView: NSView {
         metaLabel.stringValue = content.meta
         metaLabel.font = RedesignTheme.fontMeta
         metaLabel.textColor = RedesignTheme.textSecondary
-        metaLabel.lineBreakMode = .byTruncatingTail
+        // The date is at its end and must not get lost beside the actions of a narrow window.
+        metaLabel.maximumNumberOfLines = 2
+        metaLabel.cell?.truncatesLastVisibleLine = true
+        metaLabel.isSelectable = false
         metaLabel.toolTip = content.meta
         addSubview(metaLabel)
         for message in content.messages { add(message) }
@@ -193,7 +196,9 @@ final class StudiumProblemCardView: NSView {
         content.titleChip?.frame = roundedToPixels(NSRect(
             x: x + titleWidth + 8, y: y + (titleHeight - chipSize.height) / 2, width: chipSize.width, height: chipSize.height
         ))
-        let metaHeight = ValueStyle.lineHeight(of: RedesignTheme.fontMeta)
+        let line = ValueStyle.lineHeight(of: RedesignTheme.fontMeta)
+        let isLong = ValueStyle.width(of: content.meta, font: RedesignTheme.fontMeta) > width
+        let metaHeight = isLong ? 2 * line : line
         metaLabel.place(NSRect(x: x, y: y + titleHeight + 4, width: width, height: metaHeight))
         return y + titleHeight + 4 + metaHeight
     }

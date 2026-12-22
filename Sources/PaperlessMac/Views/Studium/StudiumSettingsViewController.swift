@@ -455,6 +455,7 @@ final class StudiumSettingsViewController: NSViewController {
         card.translatesAutoresizingMaskIntoConstraints = false
 
         let nameLbl = NSTextField(labelWithString: entry.summary)
+        nameLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameLbl.font = RedesignTheme.fontCardTitle
         nameLbl.textColor = RedesignTheme.textPrimary
         nameLbl.lineBreakMode = .byTruncatingTail
@@ -541,6 +542,7 @@ final class StudiumSettingsViewController: NSViewController {
         titleLbl.font = RedesignTheme.fontRowTitle
         titleLbl.textColor = RedesignTheme.textPrimary
         titleLbl.lineBreakMode = .byTruncatingTail
+        titleLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(titleLbl)
 
@@ -586,19 +588,20 @@ final class StudiumSettingsViewController: NSViewController {
 
         NSLayoutConstraint.activate([
             dot.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            dot.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
+            dot.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
 
-            titleLbl.topAnchor.constraint(equalTo: card.topAnchor, constant: 9),
+            titleLbl.centerYAnchor.constraint(equalTo: btnStack.centerYAnchor),
             titleLbl.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 8),
             titleLbl.trailingAnchor.constraint(lessThanOrEqualTo: btnStack.leadingAnchor, constant: -10),
 
-            chipsRow.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 6),
+            chipsRow.topAnchor.constraint(equalTo: btnStack.bottomAnchor, constant: 4),
             chipsRow.leadingAnchor.constraint(equalTo: titleLbl.leadingAnchor),
-            chipsRow.trailingAnchor.constraint(lessThanOrEqualTo: btnStack.leadingAnchor, constant: -10),
+            chipsRow.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
             chipsRow.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -9),
 
             btnStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-            btnStack.centerYAnchor.constraint(equalTo: card.centerYAnchor)
+            // At the top as in the cards of the problems, so the chips have the whole width.
+            btnStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 8)
         ])
 
         return card
@@ -630,6 +633,7 @@ final class StudiumSettingsViewController: NSViewController {
         card.translatesAutoresizingMaskIntoConstraints = false
 
         let nameLbl = NSTextField(labelWithString: period.label)
+        nameLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameLbl.font = RedesignTheme.fontRowTitle
         nameLbl.textColor = RedesignTheme.textPrimary
         nameLbl.translatesAutoresizingMaskIntoConstraints = false

@@ -671,7 +671,7 @@ final class FilterDatesController: NSViewController, FilterPopoverContent {
     }
 
     /// Room for all four buttons of a group in one line.
-    private static let width: CGFloat = 440
+    private static let width: CGFloat = 456
     private var filter: AdvancedFilterState
     private let onChange: ((inout AdvancedFilterState) -> Void) -> Void
     private var groups: [Group] = []

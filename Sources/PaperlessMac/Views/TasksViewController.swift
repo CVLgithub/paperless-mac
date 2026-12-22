@@ -27,7 +27,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
 
     private let titleLabel = NSTextField(labelWithString: "Aufgaben")
     private let subtitleLabel = NSTextField(labelWithString: "")
-    private let refreshButton = PillIconButton(icon: .refresh, title: "Aktualisieren")
+    private let refreshButton = PillIconButton(icon: .refresh, title: nil, style: .surface)
     private let acknowledgeAllButton = PillIconButton(icon: .checkCircle, title: "Alle quittieren")
 
     private let filterControl = PillSegmentedControl<FilterTab>(accessibilityLabel: "Aufgaben filtern")
@@ -89,6 +89,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
         headerRow.addSubview(controlsStack)
 
         refreshButton.toolTip = "Aufgaben aktualisieren"
+        refreshButton.setAccessibilityLabel("Aktualisieren")
         refreshButton.target = self
         refreshButton.action = #selector(refreshClicked)
         refreshButton.translatesAutoresizingMaskIntoConstraints = false

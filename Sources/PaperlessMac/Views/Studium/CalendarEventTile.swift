@@ -95,7 +95,9 @@ final class CalendarEventTile: PlainButton {
         switch kind {
         case .block:
             titleLabel.font = isOneOff ? Self.titleFontItalic : Self.titleFont
-            titleLabel.stringValue = title
+            // "VL 09" stays together if it needs a second line.
+            titleLabel.stringValue = isOneOff ? title : title.components(separatedBy: " · ")
+                .map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: "\u{00A0}· ")
             timeLabel.font = Self.timeFont
             timeLabel.stringValue = time
             timeLabel.lineBreakMode = .byTruncatingTail
