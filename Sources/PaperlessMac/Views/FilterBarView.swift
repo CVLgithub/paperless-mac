@@ -570,13 +570,16 @@ private final class FilterPillButton: NSView {
         needsLayout = true
     }
 
+    private var laidOutScale: CGFloat = 0
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        needsLayout = true
+        if laidOutScale != pixelsPerPoint { needsLayout = true }
     }
 
     override func layout() {
         super.layout()
+        laidOutScale = pixelsPerPoint
         guard let pill = pill else { return }
         dotView.frame = roundedToPixels(NSRect(x: 11, y: 10.5, width: 8, height: 8))
         let height = label.intrinsicContentSize.height

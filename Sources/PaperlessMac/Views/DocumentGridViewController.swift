@@ -799,13 +799,16 @@ private final class CardRootView: NSView {
     var onAppearanceChanged: (() -> Void)?
     var onLayout: (() -> Void)?
 
+    private var laidOutScale: CGFloat = 0
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        needsLayout = true
+        if laidOutScale != pixelsPerPoint { needsLayout = true }
     }
 
     override func layout() {
         super.layout()
+        laidOutScale = pixelsPerPoint
         onLayout?()
     }
 

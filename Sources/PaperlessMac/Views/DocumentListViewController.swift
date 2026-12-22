@@ -524,13 +524,16 @@ private final class DocumentListRowCellView: NSTableCellView {
         super.setFrameSize(newSize)
     }
 
+    private var laidOutScale: CGFloat = 0
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        needsLayout = true
+        if laidOutScale != pixelsPerPoint { needsLayout = true }
     }
 
     override func layout() {
         super.layout()
+        laidOutScale = pixelsPerPoint
         cardView.frame = NSRect(x: 0, y: 1, width: bounds.width, height: max(0, bounds.height - 2))
         let card = cardView.bounds
 

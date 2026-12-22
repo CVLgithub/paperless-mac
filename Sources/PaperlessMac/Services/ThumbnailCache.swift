@@ -210,7 +210,9 @@ final class ThumbnailCache {
     }
 
     private func remember(_ image: NSImage, key: String) {
-        let cost = Int(image.size.width * image.size.height * 4)
+        // The bitmap can have more bytes than points suggest: Retina scale, padding, deep colour.
+        let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let cost = bitmap.map { $0.bytesPerRow * $0.height } ?? Int(image.size.width * image.size.height * 4)
         memoryCache.setObject(image, forKey: key as NSString, cost: cost)
     }
 

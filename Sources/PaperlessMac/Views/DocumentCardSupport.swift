@@ -273,7 +273,7 @@ extension NSView {
     }
 
     /// Views are often laid out before they are in a window.
-    private var pixelsPerPoint: CGFloat {
+    var pixelsPerPoint: CGFloat {
         window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
     }
 
