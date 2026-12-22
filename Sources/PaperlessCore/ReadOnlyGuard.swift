@@ -9,7 +9,7 @@ public enum HTTPMethod: String, Equatable {
     case head = "HEAD"
 }
 
-/// Strictly enforces the read-only guarantee of the prototype:
+/// Optional read-only guard policy (enforced when `PaperlessAPIClient` is initialized with `readOnlyMode: true`):
 /// Only `GET` requests are permitted; the sole exception is `POST /api/token/` for authentication.
 public enum ReadOnlyPolicy {
     public static func isAllowed(method: String, path: String) -> Bool {

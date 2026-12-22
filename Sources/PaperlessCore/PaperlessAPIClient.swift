@@ -15,7 +15,7 @@ public enum PaperlessAPIError: Error, Equatable {
     public var userMessage: String {
         switch self {
         case .readOnlyViolation(let method, let path):
-            return "Schreibzugriff blockiert (\(method) \(path)). Dieser Prototyp arbeitet strikt im Nur-Lesen-Modus."
+            return "Schreibzugriff blockiert (\(method) \(path)). Der Client arbeitet im Nur-Lesen-Modus."
         case .invalidServerURL:
             return "Ungültige Server-Adresse. Bitte gib eine vollständige URL ein (z. B. https://paperless.pi)."
         case .missingSession:
@@ -59,39 +59,266 @@ public struct LoginError: Error, Equatable {
     }
 }
 
+// MARK: - Internal Upload Progress Delegate
+
+private final class UploadTaskIDBox {
+    var taskIdentifier: Int = -1
+}
+
+private final class UploadProgressSessionDelegate: NSObject, URLSessionTaskDelegate {
+    private let lock = NSLock()
+    private var handlers: [Int: (UploadProgress) -> Void] = [:]
+
+    func register(taskIdentifier: Int, handler: @escaping (UploadProgress) -> Void) {
+        lock.lock()
+        handlers[taskIdentifier] = handler
+        lock.unlock()
+    }
+
+    func unregister(taskIdentifier: Int) {
+        lock.lock()
+        handlers.removeValue(forKey: taskIdentifier)
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        lock.lock()
+        let handler = handlers[task.taskIdentifier]
+        lock.unlock()
+
+        guard let handler = handler else { return }
+        let progress = UploadProgress(
+            bytesSent: totalBytesSent,
+            totalBytesExpected: totalBytesExpectedToSend
+        )
+        handler(progress)
+    }
+}
+
+// MARK: - Internal Request Payloads
+
+private struct UiSettingsSaveBody: Encodable {
+    let settings: [String: AnyCodableValue]
+}
+
+private struct AddNoteBody: Encodable {
+    let note: String
+}
+
+private struct RenameVersionBody: Encodable {
+    let versionLabel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case versionLabel = "version_label"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if let label = versionLabel {
+            try container.encode(label, forKey: .versionLabel)
+        } else {
+            try container.encodeNil(forKey: .versionLabel)
+        }
+    }
+}
+
+private struct MergeAsVersionsBody: Encodable {
+    let documents: [Int]
+    let rootDocumentId: Int
+    let versionLabel: String?
+    let fromWebui: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case documents
+        case rootDocumentId = "root_document_id"
+        case versionLabel = "version_label"
+        case fromWebui = "from_webui"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(documents, forKey: .documents)
+        try container.encode(rootDocumentId, forKey: .rootDocumentId)
+        if let label = versionLabel, !label.isEmpty {
+            try container.encode(label, forKey: .versionLabel)
+        }
+        try container.encode(fromWebui, forKey: .fromWebui)
+    }
+}
+
+private struct BulkEditBody: Encodable {
+    let documents: [Int]
+    let method: DocumentBulkEditMethod
+    let parameters: [String: AnyCodableValue]
+    let fromWebui: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case documents
+        case method
+        case parameters
+        case fromWebui = "from_webui"
+    }
+}
+
+private struct BulkDocumentsBody: Encodable {
+    let documents: [Int]
+    let fromWebui: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case documents
+        case fromWebui = "from_webui"
+    }
+}
+
+private struct BulkRotateBody: Encodable {
+    let documents: [Int]
+    let degrees: Int
+    let sourceMode: BulkEditSourceMode
+    let fromWebui: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case documents
+        case degrees
+        case sourceMode = "source_mode"
+        case fromWebui = "from_webui"
+    }
+}
+
+private struct BulkMergeBody: Encodable {
+    let documents: [Int]
+    let metadataDocumentId: Int?
+    let deleteOriginals: Bool?
+    let archiveFallback: Bool?
+    let sourceMode: BulkEditSourceMode?
+    let fromWebui: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case documents
+        case metadataDocumentId = "metadata_document_id"
+        case deleteOriginals = "delete_originals"
+        case archiveFallback = "archive_fallback"
+        case sourceMode = "source_mode"
+        case fromWebui = "from_webui"
+    }
+}
+
+private struct SelectionDataBody: Encodable {
+    let documents: [Int]
+}
+
+private struct AcknowledgeTasksBody: Encodable {
+    let tasks: [Int]
+}
+
+private struct AcknowledgeAllTasksBody: Encodable {
+    let all: Bool
+}
+
+private struct TrashActionBody: Encodable {
+    let action: String
+    let documents: [Int]?
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(action, forKey: .action)
+        if let documents = documents {
+            try container.encode(documents, forKey: .documents)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case documents
+    }
+}
+
+private struct CreateShareLinkBody: Encodable {
+    let document: Int
+    let fileVersion: ShareLinkFileVersion
+    let expiration: String?
+
+    enum CodingKeys: String, CodingKey {
+        case document
+        case fileVersion = "file_version"
+        case expiration
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(document, forKey: .document)
+        try container.encode(fileVersion, forKey: .fileVersion)
+        if let expiration = expiration {
+            try container.encode(expiration, forKey: .expiration)
+        }
+    }
+}
+
+// MARK: - PaperlessAPIClient
+
 public final class PaperlessAPIClient {
     public static let apiVersion = 10
     public static let acceptHeader = "application/json; version=\(apiVersion)"
     public static let binaryAcceptHeader = "*/*; version=\(apiVersion)"
     public static let defaultTimeout: TimeInterval = 30
+    public static let uploadTimeout: TimeInterval = 300
+
+    public let readOnlyMode: Bool
 
     private let session: URLSession
+    private let uploadDelegate: UploadProgressSessionDelegate?
+    private let ownsSession: Bool
     private let sessionProvider: () -> PaperlessSession?
     private let onUnauthorized: (() -> Void)?
     private let decoder: JSONDecoder
+    private let encoder: JSONEncoder
 
     public init(
-        urlSession: URLSession = PaperlessAPIClient.makeDefaultURLSession(),
+        urlSession: URLSession? = nil,
+        readOnlyMode: Bool = false,
         sessionProvider: @escaping () -> PaperlessSession?,
         onUnauthorized: (() -> Void)? = nil
     ) {
-        self.session = urlSession
+        self.readOnlyMode = readOnlyMode
         self.sessionProvider = sessionProvider
         self.onUnauthorized = onUnauthorized
         self.decoder = JSONDecoder()
+        self.encoder = JSONEncoder()
+
+        if let customSession = urlSession {
+            self.session = customSession
+            self.uploadDelegate = nil
+            self.ownsSession = false
+        } else {
+            let delegate = UploadProgressSessionDelegate()
+            self.uploadDelegate = delegate
+            self.session = PaperlessAPIClient.makeDefaultURLSession(delegate: delegate)
+            self.ownsSession = true
+        }
     }
 
-    public static func makeDefaultURLSession() -> URLSession {
+    deinit {
+        if ownsSession {
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    public static func makeDefaultURLSession(delegate: URLSessionDelegate? = nil) -> URLSession {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = defaultTimeout
-        config.timeoutIntervalForResource = 120
+        config.timeoutIntervalForResource = 300
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
 
-    // MARK: - Login (`POST /api/token/` — sole permitted POST)
+    // MARK: - Login (`POST /api/token/`)
 
     @discardableResult
     public func obtainToken(
@@ -114,11 +341,13 @@ public final class PaperlessAPIClient {
         }
 
         let path = "/api/token/"
-        do {
-            try ReadOnlyPolicy.validate(method: .post, path: path)
-        } catch {
-            completion(.failure(LoginError(kind: .server, message: "Anmeldeanfrage wurde blockiert.")))
-            return nil
+        if readOnlyMode {
+            do {
+                try ReadOnlyPolicy.validate(method: .post, path: path)
+            } catch {
+                completion(.failure(LoginError(kind: .server, message: "Anmeldeanfrage wurde blockiert.")))
+                return nil
+            }
         }
 
         guard let url = URL(string: normalized + path) else {
@@ -145,11 +374,13 @@ public final class PaperlessAPIClient {
         }
         request.httpBody = bodyData
 
-        do {
-            try ReadOnlyPolicy.validate(request: request)
-        } catch {
-            completion(.failure(LoginError(kind: .server, message: "Anfrage verletzt den Nur-Lesen-Schutz.")))
-            return nil
+        if readOnlyMode {
+            do {
+                try ReadOnlyPolicy.validate(request: request)
+            } catch {
+                completion(.failure(LoginError(kind: .server, message: "Anfrage verletzt den Nur-Lesen-Schutz.")))
+                return nil
+            }
         }
 
         let task = session.dataTask(with: request) { data, response, error in
@@ -240,16 +471,21 @@ public final class PaperlessAPIClient {
         )
     }
 
-    // MARK: - Low-level Read-Only Request Gateway
+    // MARK: - Low-level Request Gateway
 
     public func buildURLRequest(
         method: HTTPMethod = .get,
         path: String,
         query: [String: String] = [:],
+        queryItems: [URLQueryItem] = [],
+        body: Data? = nil,
+        contentType: String? = nil,
         accept: String = PaperlessAPIClient.acceptHeader,
         timeout: TimeInterval = PaperlessAPIClient.defaultTimeout
     ) throws -> URLRequest {
-        try ReadOnlyPolicy.validate(method: method, path: path)
+        if readOnlyMode {
+            try ReadOnlyPolicy.validate(method: method, path: path)
+        }
 
         guard let currentSession = sessionProvider() else {
             throw PaperlessAPIError.missingSession
@@ -261,10 +497,12 @@ public final class PaperlessAPIClient {
             throw PaperlessAPIError.invalidServerURL
         }
 
-        if !query.isEmpty {
-            components.queryItems = query
-                .sorted { $0.key < $1.key }
-                .map { URLQueryItem(name: $0.key, value: $0.value) }
+        var allItems = query
+            .sorted { $0.key < $1.key }
+            .map { URLQueryItem(name: $0.key, value: $0.value) }
+        allItems.append(contentsOf: queryItems)
+        if !allItems.isEmpty {
+            components.queryItems = allItems
         }
 
         guard let url = components.url else {
@@ -277,17 +515,28 @@ public final class PaperlessAPIClient {
         if !currentSession.token.isEmpty {
             request.setValue("Token \(currentSession.token)", forHTTPHeaderField: "Authorization")
         }
+        if let contentType = contentType {
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        if let body = body {
+            request.httpBody = body
+        }
 
-        try ReadOnlyPolicy.validate(request: request)
+        if readOnlyMode {
+            try ReadOnlyPolicy.validate(request: request)
+        }
         return request
     }
 
-    /// Low-level gateway used by all API methods; rejects any non-GET method (except `POST /api/token/`) before touching URLSession.
+    /// Low-level gateway used by all API methods; rejects mutating requests when `readOnlyMode == true`.
     @discardableResult
     public func performRawRequest(
         method: HTTPMethod,
         path: String,
         query: [String: String] = [:],
+        queryItems: [URLQueryItem] = [],
+        body: Data? = nil,
+        contentType: String? = nil,
         accept: String = PaperlessAPIClient.acceptHeader,
         timeout: TimeInterval = PaperlessAPIClient.defaultTimeout,
         completion: @escaping (Result<Data, PaperlessAPIError>) -> Void
@@ -298,6 +547,9 @@ public final class PaperlessAPIClient {
                 method: method,
                 path: path,
                 query: query,
+                queryItems: queryItems,
+                body: body,
+                contentType: contentType,
                 accept: accept,
                 timeout: timeout
             )
@@ -311,45 +563,68 @@ public final class PaperlessAPIClient {
 
         let host = request.url?.host ?? "Server"
         let task = session.dataTask(with: request) { [weak self] data, response, error in
-            if let error = error {
-                completion(.failure(Self.mapAPIError(error, host: host)))
-                return
-            }
-
-            guard let http = response as? HTTPURLResponse else {
-                completion(.failure(.network("Unerwartete Antwort vom Server.")))
-                return
-            }
-
-            if !(200..<300).contains(http.statusCode) {
-                if http.statusCode == 401 {
-                    self?.onUnauthorized?()
-                    completion(.failure(.unauthorized))
-                    return
-                }
-                let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-                let parsedBody = Self.parseJSONOrText(data: data, contentType: contentType)
-                let messages = Self.extractMessages(from: parsedBody)
-                let message = (http.statusCode >= 500 || messages.isEmpty)
-                    ? Self.statusMessage(http.statusCode)
-                    : messages.joined(separator: " ")
-                completion(.failure(.http(status: http.statusCode, message: message)))
-                return
-            }
-
-            completion(.success(data ?? Data()))
+            self?.handleHTTPCompletion(
+                data: data,
+                response: response,
+                error: error,
+                host: host,
+                completion: completion
+            )
         }
         task.resume()
         return task
+    }
+
+    private func handleHTTPCompletion(
+        data: Data?,
+        response: URLResponse?,
+        error: Error?,
+        host: String,
+        completion: @escaping (Result<Data, PaperlessAPIError>) -> Void
+    ) {
+        if let error = error {
+            completion(.failure(Self.mapAPIError(error, host: host)))
+            return
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            completion(.failure(.network("Unerwartete Antwort vom Server.")))
+            return
+        }
+
+        if !(200..<300).contains(http.statusCode) {
+            if http.statusCode == 401 {
+                onUnauthorized?()
+                completion(.failure(.unauthorized))
+                return
+            }
+            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            let parsedBody = Self.parseJSONOrText(data: data, contentType: contentType)
+            let messages = Self.extractMessages(from: parsedBody)
+            let message = (http.statusCode >= 500 || messages.isEmpty)
+                ? Self.statusMessage(http.statusCode)
+                : messages.joined(separator: " ")
+            completion(.failure(.http(status: http.statusCode, message: message)))
+            return
+        }
+
+        completion(.success(data ?? Data()))
     }
 
     @discardableResult
     public func getJSON<T: Decodable>(
         path: String,
         query: [String: String] = [:],
+        queryItems: [URLQueryItem] = [],
         completion: @escaping (Result<T, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
-        return performRawRequest(method: .get, path: path, query: query, accept: Self.acceptHeader) { [decoder] result in
+        return performRawRequest(
+            method: .get,
+            path: path,
+            query: query,
+            queryItems: queryItems,
+            accept: Self.acceptHeader
+        ) { [decoder] result in
             switch result {
             case .failure(let error):
                 completion(.failure(error))
@@ -364,7 +639,221 @@ public final class PaperlessAPIClient {
         }
     }
 
-    // MARK: - Paperless Read-Only Endpoints
+    @discardableResult
+    public func sendJSON<Body: Encodable, Response: Decodable>(
+        method: HTTPMethod,
+        path: String,
+        query: [String: String] = [:],
+        body: Body,
+        timeout: TimeInterval = PaperlessAPIClient.defaultTimeout,
+        completion: @escaping (Result<Response, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        let bodyData: Data
+        do {
+            bodyData = try encoder.encode(body)
+        } catch {
+            completion(.failure(.parse("Anfragedaten konnten nicht codiert werden (\(error.localizedDescription)).")))
+            return nil
+        }
+
+        return performRawRequest(
+            method: method,
+            path: path,
+            query: query,
+            body: bodyData,
+            contentType: "application/json",
+            accept: Self.acceptHeader,
+            timeout: timeout
+        ) { [decoder] result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let data):
+                do {
+                    let decoded = try decoder.decode(Response.self, from: data)
+                    completion(.success(decoded))
+                } catch {
+                    completion(.failure(.parse("Antwort vom Server konnte nicht gelesen werden (\(error.localizedDescription)).")))
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    public func deleteRequest(
+        path: String,
+        query: [String: String] = [:],
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return performRawRequest(
+            method: .delete,
+            path: path,
+            query: query,
+            accept: Self.acceptHeader
+        ) { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success:
+                completion(.success(()))
+            }
+        }
+    }
+
+    @discardableResult
+    public func deleteJSON<Response: Decodable>(
+        path: String,
+        query: [String: String] = [:],
+        completion: @escaping (Result<Response, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return performRawRequest(
+            method: .delete,
+            path: path,
+            query: query,
+            accept: Self.acceptHeader
+        ) { [decoder] result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let data):
+                do {
+                    let decoded = try decoder.decode(Response.self, from: data)
+                    completion(.success(decoded))
+                } catch {
+                    completion(.failure(.parse("Antwort vom Server konnte nicht gelesen werden (\(error.localizedDescription)).")))
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    private func performMultipartUpload(
+        path: String,
+        query: [String: String] = [:],
+        builder: MultipartFormDataBuilder,
+        onProgress: ((UploadProgress) -> Void)?,
+        completion: @escaping (Result<String, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        let bodyData = builder.finalize()
+        let useUploadTask = (uploadDelegate != nil)
+
+        let request: URLRequest
+        do {
+            request = try buildURLRequest(
+                method: .post,
+                path: path,
+                query: query,
+                body: useUploadTask ? nil : bodyData,
+                contentType: builder.contentTypeHeader,
+                accept: Self.acceptHeader,
+                timeout: Self.uploadTimeout
+            )
+        } catch let apiError as PaperlessAPIError {
+            completion(.failure(apiError))
+            return nil
+        } catch {
+            completion(.failure(.network(error.localizedDescription)))
+            return nil
+        }
+
+        let host = request.url?.host ?? "Server"
+        let totalBytes = Int64(bodyData.count)
+
+        if let uploadDelegate = uploadDelegate {
+            let idBox = UploadTaskIDBox()
+            let task = session.uploadTask(with: request, from: bodyData) { [weak self] data, response, error in
+                if idBox.taskIdentifier >= 0 {
+                    self?.uploadDelegate?.unregister(taskIdentifier: idBox.taskIdentifier)
+                }
+                self?.handleHTTPCompletion(data: data, response: response, error: error, host: host) { result in
+                    switch result {
+                    case .failure(let apiError):
+                        completion(.failure(apiError))
+                    case .success(let responseData):
+                        let taskId = Self.taskIdFromUploadResponse(responseData) ?? ""
+                        completion(.success(taskId))
+                    }
+                }
+            }
+            idBox.taskIdentifier = task.taskIdentifier
+            if let onProgress = onProgress {
+                uploadDelegate.register(taskIdentifier: task.taskIdentifier, handler: onProgress)
+            }
+            task.resume()
+            return task
+        } else {
+            let task = session.dataTask(with: request) { [weak self] data, response, error in
+                self?.handleHTTPCompletion(data: data, response: response, error: error, host: host) { result in
+                    switch result {
+                    case .failure(let apiError):
+                        completion(.failure(apiError))
+                    case .success(let responseData):
+                        onProgress?(UploadProgress(bytesSent: totalBytes, totalBytesExpected: totalBytes))
+                        let taskId = Self.taskIdFromUploadResponse(responseData) ?? ""
+                        completion(.success(taskId))
+                    }
+                }
+            }
+            task.resume()
+            return task
+        }
+    }
+
+    /// Extracts the Celery consume task id from a `post_document/` or `update_version/` response.
+    /// Uses `JSONSerialization` with `.allowFragments` for full macOS 10.15 Catalina compatibility.
+    public static func taskIdFromUploadResponse(_ data: Data) -> String? {
+        guard !data.isEmpty else { return nil }
+        if let json = try? JSONSerialization.jsonObject(with: data, options: [.allowFragments]) {
+            if let str = json as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            if let dict = json as? [String: Any], let taskId = dict["task_id"] as? String {
+                let trimmed = taskId.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+        }
+        if let raw = String(data: data, encoding: .utf8) {
+            let trimmed = raw
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            if !trimmed.isEmpty && !trimmed.lowercased().contains("<html") {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Settings & Statistics
+
+    @discardableResult
+    public func fetchUiSettings(
+        completion: @escaping (Result<UiSettings, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(path: "/api/ui_settings/", completion: completion)
+    }
+
+    @discardableResult
+    public func saveUiSettings(
+        _ settings: [String: AnyCodableValue],
+        completion: @escaping (Result<UiSettingsSaveResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/ui_settings/",
+            body: UiSettingsSaveBody(settings: settings),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func fetchStatistics(
+        completion: @escaping (Result<Statistics, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(path: "/api/statistics/", completion: completion)
+    }
+
+    // MARK: - Documents
 
     @discardableResult
     public func fetchDocuments(
@@ -387,17 +876,101 @@ public final class PaperlessAPIClient {
     @discardableResult
     public func fetchDocument(
         id: Int,
+        versionId: Int? = nil,
+        fields: String? = nil,
+        fullPerms: Bool = false,
         completion: @escaping (Result<PaperlessDocument, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
-        return getJSON(path: "/api/documents/\(id)/", query: ["full_perms": "false"], completion: completion)
+        var query: [String: String] = ["full_perms": fullPerms ? "true" : "false"]
+        if let versionId = versionId {
+            query["version"] = String(versionId)
+        }
+        if let fields = fields, !fields.isEmpty {
+            query["fields"] = fields
+        }
+        return getJSON(path: "/api/documents/\(id)/", query: query, completion: completion)
+    }
+
+    @discardableResult
+    public func patchDocument(
+        id: Int,
+        patch: DocumentPatch,
+        versionId: Int? = nil,
+        completion: @escaping (Result<PaperlessDocument, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        var query: [String: String] = [:]
+        if let versionId = versionId {
+            query["version"] = String(versionId)
+        }
+        return sendJSON(
+            method: .patch,
+            path: "/api/documents/\(id)/",
+            query: query,
+            body: patch,
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func deleteDocument(
+        id: Int,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteRequest(path: "/api/documents/\(id)/", completion: completion)
     }
 
     @discardableResult
     public func fetchDocumentMetadata(
         id: Int,
+        versionId: Int? = nil,
         completion: @escaping (Result<DocumentMetadata, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
-        return getJSON(path: "/api/documents/\(id)/metadata/", completion: completion)
+        var query: [String: String] = [:]
+        if let versionId = versionId {
+            query["version"] = String(versionId)
+        }
+        return getJSON(path: "/api/documents/\(id)/metadata/", query: query, completion: completion)
+    }
+
+    @discardableResult
+    public func fetchDocumentHistory(
+        id: Int,
+        completion: @escaping (Result<[AuditLogEntry], PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(path: "/api/documents/\(id)/history/", completion: completion)
+    }
+
+    @discardableResult
+    public func fetchDocumentSuggestions(
+        id: Int,
+        completion: @escaping (Result<DocumentSuggestions, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(path: "/api/documents/\(id)/suggestions/", completion: completion)
+    }
+
+    @discardableResult
+    public func fetchNextASN(
+        completion: @escaping (Result<Int, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return performRawRequest(method: .get, path: "/api/documents/next_asn/", accept: Self.acceptHeader) { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let data):
+                if let obj = try? JSONSerialization.jsonObject(with: data, options: [.allowFragments]),
+                   let num = obj as? NSNumber,
+                   CFGetTypeID(num) != CFBooleanGetTypeID() {
+                    completion(.success(num.intValue))
+                    return
+                }
+                if let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let parsed = Int(raw) {
+                    completion(.success(parsed))
+                    return
+                }
+                completion(.failure(.parse("Nächste ASN konnte nicht gelesen werden.")))
+            }
+        }
     }
 
     @discardableResult
@@ -409,74 +982,43 @@ public final class PaperlessAPIClient {
     }
 
     @discardableResult
-    public func fetchStatistics(
-        completion: @escaping (Result<Statistics, PaperlessAPIError>) -> Void
+    public func addDocumentNote(
+        documentId: Int,
+        note: String,
+        completion: @escaping (Result<[DocumentNote], PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
-        return getJSON(path: "/api/statistics/", completion: completion)
+        return sendJSON(
+            method: .post,
+            path: "/api/documents/\(documentId)/notes/",
+            body: AddNoteBody(note: note),
+            completion: completion
+        )
     }
 
     @discardableResult
-    public func fetchUiSettings(
-        completion: @escaping (Result<UiSettings, PaperlessAPIError>) -> Void
+    public func deleteDocumentNote(
+        documentId: Int,
+        noteId: Int,
+        completion: @escaping (Result<[DocumentNote], PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
-        return getJSON(path: "/api/ui_settings/", completion: completion)
-    }
-
-    public func fetchAllTags(completion: @escaping (Result<[Tag], PaperlessAPIError>) -> Void) {
-        fetchAllPaginated(path: "/api/tags/", extraQuery: ["ordering": "name"], completion: completion)
-    }
-
-    public func fetchAllCorrespondents(completion: @escaping (Result<[Correspondent], PaperlessAPIError>) -> Void) {
-        fetchAllPaginated(path: "/api/correspondents/", extraQuery: ["ordering": "name"], completion: completion)
-    }
-
-    public func fetchAllDocumentTypes(completion: @escaping (Result<[DocumentType], PaperlessAPIError>) -> Void) {
-        fetchAllPaginated(path: "/api/document_types/", extraQuery: ["ordering": "name"], completion: completion)
-    }
-
-    public func fetchAllSavedViews(completion: @escaping (Result<[SavedView], PaperlessAPIError>) -> Void) {
-        fetchAllPaginated(path: "/api/saved_views/", completion: completion)
-    }
-
-    private func fetchAllPaginated<T: Codable>(
-        path: String,
-        extraQuery: [String: String] = [:],
-        page: Int = 1,
-        accumulated: [T] = [],
-        completion: @escaping (Result<[T], PaperlessAPIError>) -> Void
-    ) {
-        var query = extraQuery
-        query["page"] = String(page)
-        query["page_size"] = "500"
-
-        _ = getJSON(path: path, query: query) { [weak self] (result: Result<Results<T>, PaperlessAPIError>) in
-            switch result {
-            case .failure(let error):
-                completion(.failure(error))
-            case .success(let pageResult):
-                let combined = accumulated + pageResult.results
-                if pageResult.next != nil && combined.count < pageResult.count {
-                    self?.fetchAllPaginated(
-                        path: path,
-                        extraQuery: extraQuery,
-                        page: page + 1,
-                        accumulated: combined,
-                        completion: completion
-                    )
-                } else {
-                    completion(.success(combined))
-                }
-            }
-        }
+        return deleteJSON(
+            path: "/api/documents/\(documentId)/notes/",
+            query: ["id": String(noteId)],
+            completion: completion
+        )
     }
 
     @discardableResult
     public func fetchThumbnailData(
         documentId: Int,
+        versionId: Int? = nil,
         cacheKey: String? = nil,
         completion: @escaping (Result<Data, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
         var query: [String: String] = [:]
+        if let versionId = versionId {
+            query["version"] = String(versionId)
+        }
         if let cacheKey = cacheKey, !cacheKey.isEmpty {
             query["v"] = cacheKey
         }
@@ -493,11 +1035,21 @@ public final class PaperlessAPIClient {
     @discardableResult
     public func fetchPreviewData(
         documentId: Int,
+        original: Bool = false,
+        versionId: Int? = nil,
         completion: @escaping (Result<Data, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
+        var query: [String: String] = [:]
+        if original {
+            query["original"] = "true"
+        }
+        if let versionId = versionId {
+            query["version"] = String(versionId)
+        }
         return performRawRequest(
             method: .get,
             path: "/api/documents/\(documentId)/preview/",
+            query: query,
             accept: Self.binaryAcceptHeader,
             timeout: 120,
             completion: completion
@@ -508,12 +1060,16 @@ public final class PaperlessAPIClient {
     public func downloadDocument(
         documentId: Int,
         original: Bool = false,
+        versionId: Int? = nil,
         destinationURL: URL,
         completion: @escaping (Result<URL, PaperlessAPIError>) -> Void
     ) -> URLSessionDownloadTask? {
         var query: [String: String] = [:]
         if original {
             query["original"] = "true"
+        }
+        if let versionId = versionId {
+            query["version"] = String(versionId)
         }
 
         let request: URLRequest
@@ -577,6 +1133,683 @@ public final class PaperlessAPIClient {
         }
         task.resume()
         return task
+    }
+
+    @discardableResult
+    public func uploadDocument(
+        fileData: Data,
+        fileName: String,
+        mimeType: String? = nil,
+        fields: PostDocumentFields = PostDocumentFields(),
+        onProgress: ((UploadProgress) -> Void)? = nil,
+        completion: @escaping (Result<String, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        let resolvedMime: String
+        if let explicit = mimeType, !explicit.isEmpty {
+            resolvedMime = explicit
+        } else {
+            let ext = (fileName as NSString).pathExtension
+            resolvedMime = mimeTypeForFileExtension(ext)
+        }
+
+        var builder = MultipartFormDataBuilder()
+        builder.appendFile(
+            fieldName: "document",
+            fileName: fileName,
+            mimeType: resolvedMime,
+            data: fileData
+        )
+        builder.appendPostDocumentFields(fields)
+
+        return performMultipartUpload(
+            path: "/api/documents/post_document/",
+            builder: builder,
+            onProgress: onProgress,
+            completion: completion
+        )
+    }
+
+    // MARK: - Document Versions
+
+    @discardableResult
+    public func fetchDocumentVersions(
+        id: Int,
+        completion: @escaping (Result<[DocumentVersionInfo], PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(path: "/api/documents/\(id)/", query: ["fields": "id,versions"]) { (result: Result<PaperlessDocument, PaperlessAPIError>) in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let doc):
+                completion(.success(doc.versions ?? []))
+            }
+        }
+    }
+
+    @discardableResult
+    public func fetchDocumentRoot(
+        id: Int,
+        completion: @escaping (Result<DocumentRootResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(path: "/api/documents/\(id)/root/", completion: completion)
+    }
+
+    @discardableResult
+    public func uploadDocumentVersion(
+        documentId: Int,
+        fileData: Data,
+        fileName: String,
+        mimeType: String? = nil,
+        versionLabel: String? = nil,
+        onProgress: ((UploadProgress) -> Void)? = nil,
+        completion: @escaping (Result<String, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        let resolvedMime: String
+        if let explicit = mimeType, !explicit.isEmpty {
+            resolvedMime = explicit
+        } else {
+            let ext = (fileName as NSString).pathExtension
+            resolvedMime = mimeTypeForFileExtension(ext)
+        }
+
+        var builder = MultipartFormDataBuilder()
+        builder.appendFile(
+            fieldName: "document",
+            fileName: fileName,
+            mimeType: resolvedMime,
+            data: fileData
+        )
+        if let versionLabel = versionLabel, !versionLabel.isEmpty {
+            builder.appendField(name: "version_label", value: versionLabel)
+        }
+
+        return performMultipartUpload(
+            path: "/api/documents/\(documentId)/update_version/",
+            builder: builder,
+            onProgress: onProgress,
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func mergeDocumentsAsVersions(
+        ids: [Int],
+        rootDocumentId: Int,
+        versionLabel: String? = nil,
+        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/documents/merge_as_versions/",
+            body: MergeAsVersionsBody(
+                documents: ids,
+                rootDocumentId: rootDocumentId,
+                versionLabel: versionLabel,
+                fromWebui: true
+            ),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func renameDocumentVersion(
+        rootDocumentId: Int,
+        versionId: Int,
+        versionLabel: String?,
+        completion: @escaping (Result<DocumentVersionInfo, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .patch,
+            path: "/api/documents/\(rootDocumentId)/versions/\(versionId)/",
+            body: RenameVersionBody(versionLabel: versionLabel),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func deleteDocumentVersion(
+        rootDocumentId: Int,
+        versionId: Int,
+        completion: @escaping (Result<VersionDeleteResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteJSON(
+            path: "/api/documents/\(rootDocumentId)/versions/\(versionId)/",
+            completion: completion
+        )
+    }
+
+    // MARK: - Bulk Operations
+
+    @discardableResult
+    public func bulkEdit(
+        documentIds: [Int],
+        method: DocumentBulkEditMethod,
+        parameters: [String: AnyCodableValue] = [:],
+        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/documents/bulk_edit/",
+            body: BulkEditBody(
+                documents: documentIds,
+                method: method,
+                parameters: parameters,
+                fromWebui: true
+            ),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func bulkDelete(
+        documentIds: [Int],
+        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/documents/delete/",
+            body: BulkDocumentsBody(documents: documentIds, fromWebui: true),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func bulkRotate(
+        documentIds: [Int],
+        degrees: Int,
+        sourceMode: BulkEditSourceMode = .latestVersion,
+        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/documents/rotate/",
+            body: BulkRotateBody(
+                documents: documentIds,
+                degrees: degrees,
+                sourceMode: sourceMode,
+                fromWebui: true
+            ),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func bulkReprocess(
+        documentIds: [Int],
+        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/documents/reprocess/",
+            body: BulkDocumentsBody(documents: documentIds, fromWebui: true),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func bulkMerge(
+        documentIds: [Int],
+        request: MergeDocumentsRequest = MergeDocumentsRequest(),
+        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/documents/merge/",
+            body: BulkMergeBody(
+                documents: documentIds,
+                metadataDocumentId: request.metadataDocumentId,
+                deleteOriginals: request.deleteOriginals,
+                archiveFallback: request.archiveFallback,
+                sourceMode: request.sourceMode,
+                fromWebui: true
+            ),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func fetchSelectionData(
+        documentIds: [Int],
+        completion: @escaping (Result<SelectionData, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/documents/selection_data/",
+            body: SelectionDataBody(documents: documentIds),
+            completion: completion
+        )
+    }
+
+    // MARK: - Taxonomies (Read & CRUD)
+
+    public func fetchAllTags(completion: @escaping (Result<[Tag], PaperlessAPIError>) -> Void) {
+        fetchAllPaginated(path: "/api/tags/", extraQuery: ["ordering": "name"], completion: completion)
+    }
+
+    public func fetchAllCorrespondents(completion: @escaping (Result<[Correspondent], PaperlessAPIError>) -> Void) {
+        fetchAllPaginated(path: "/api/correspondents/", extraQuery: ["ordering": "name"], completion: completion)
+    }
+
+    public func fetchAllDocumentTypes(completion: @escaping (Result<[DocumentType], PaperlessAPIError>) -> Void) {
+        fetchAllPaginated(path: "/api/document_types/", extraQuery: ["ordering": "name"], completion: completion)
+    }
+
+    public func fetchAllStoragePaths(completion: @escaping (Result<[StoragePath], PaperlessAPIError>) -> Void) {
+        fetchAllPaginated(path: "/api/storage_paths/", extraQuery: ["ordering": "name"], completion: completion)
+    }
+
+    public func fetchAllCustomFields(completion: @escaping (Result<[CustomField], PaperlessAPIError>) -> Void) {
+        fetchAllPaginated(path: "/api/custom_fields/", extraQuery: ["ordering": "name"], completion: completion)
+    }
+
+    @discardableResult
+    public func createTaxonomy<T: Decodable>(
+        kind: TaxonomyKind,
+        payload: TaxonomyPayload,
+        completion: @escaping (Result<T, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(method: .post, path: kind.apiPath, body: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func updateTaxonomy<T: Decodable>(
+        kind: TaxonomyKind,
+        id: Int,
+        payload: TaxonomyPayload,
+        completion: @escaping (Result<T, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(method: .patch, path: "\(kind.apiPath)\(id)/", body: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func deleteTaxonomy(
+        kind: TaxonomyKind,
+        id: Int,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteRequest(path: "\(kind.apiPath)\(id)/", completion: completion)
+    }
+
+    @discardableResult
+    public func createTag(
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<Tag, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return createTaxonomy(kind: .tags, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func updateTag(
+        id: Int,
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<Tag, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return updateTaxonomy(kind: .tags, id: id, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func deleteTag(
+        id: Int,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteTaxonomy(kind: .tags, id: id, completion: completion)
+    }
+
+    @discardableResult
+    public func createCorrespondent(
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<Correspondent, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return createTaxonomy(kind: .correspondents, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func updateCorrespondent(
+        id: Int,
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<Correspondent, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return updateTaxonomy(kind: .correspondents, id: id, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func deleteCorrespondent(
+        id: Int,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteTaxonomy(kind: .correspondents, id: id, completion: completion)
+    }
+
+    @discardableResult
+    public func createDocumentType(
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<DocumentType, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return createTaxonomy(kind: .documentTypes, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func updateDocumentType(
+        id: Int,
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<DocumentType, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return updateTaxonomy(kind: .documentTypes, id: id, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func deleteDocumentType(
+        id: Int,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteTaxonomy(kind: .documentTypes, id: id, completion: completion)
+    }
+
+    @discardableResult
+    public func createStoragePath(
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<StoragePath, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return createTaxonomy(kind: .storagePaths, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func updateStoragePath(
+        id: Int,
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<StoragePath, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return updateTaxonomy(kind: .storagePaths, id: id, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func deleteStoragePath(
+        id: Int,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteTaxonomy(kind: .storagePaths, id: id, completion: completion)
+    }
+
+    @discardableResult
+    public func createCustomField(
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<CustomField, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return createTaxonomy(kind: .customFields, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func updateCustomField(
+        id: Int,
+        _ payload: TaxonomyPayload,
+        completion: @escaping (Result<CustomField, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return updateTaxonomy(kind: .customFields, id: id, payload: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func deleteCustomField(
+        id: Int,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteTaxonomy(kind: .customFields, id: id, completion: completion)
+    }
+
+    // MARK: - Saved Views
+
+    public func fetchAllSavedViews(completion: @escaping (Result<[SavedView], PaperlessAPIError>) -> Void) {
+        fetchAllPaginated(path: "/api/saved_views/", completion: completion)
+    }
+
+    @discardableResult
+    public func fetchSavedView(
+        id: Int,
+        completion: @escaping (Result<SavedView, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(path: "/api/saved_views/\(id)/", completion: completion)
+    }
+
+    @discardableResult
+    public func createSavedView(
+        _ payload: SavedViewPayload,
+        completion: @escaping (Result<SavedView, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(method: .post, path: "/api/saved_views/", body: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func updateSavedView(
+        id: Int,
+        _ payload: SavedViewPayload,
+        completion: @escaping (Result<SavedView, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(method: .patch, path: "/api/saved_views/\(id)/", body: payload, completion: completion)
+    }
+
+    @discardableResult
+    public func deleteSavedView(
+        id: Int,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteRequest(path: "/api/saved_views/\(id)/", completion: completion)
+    }
+
+    // MARK: - Tasks
+
+    @discardableResult
+    public func fetchTasks(
+        page: Int = 1,
+        pageSize: Int = 25,
+        ordering: String = "-date_created",
+        statuses: [PaperlessTaskStatus]? = nil,
+        acknowledged: Bool? = nil,
+        completion: @escaping (Result<Results<PaperlessTask>, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        var query: [String: String] = [
+            "page": String(page),
+            "page_size": String(pageSize),
+            "ordering": ordering
+        ]
+        if let acknowledged = acknowledged {
+            query["acknowledged"] = acknowledged ? "true" : "false"
+        }
+        let statusItems: [URLQueryItem] = (statuses ?? []).map {
+            URLQueryItem(name: "status", value: $0.rawValue)
+        }
+        return getJSON(path: "/api/tasks/", query: query, queryItems: statusItems, completion: completion)
+    }
+
+    @discardableResult
+    public func fetchActiveTasks(
+        completion: @escaping (Result<Results<PaperlessTask>, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return fetchTasks(
+            page: 1,
+            pageSize: 100,
+            ordering: "-date_created",
+            statuses: [.pending, .started],
+            acknowledged: nil,
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func fetchTaskStatusCounts(
+        completion: @escaping (Result<PaperlessTaskStatusCounts, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(path: "/api/tasks/status_counts/", completion: completion)
+    }
+
+    @discardableResult
+    public func acknowledgeTasks(
+        ids: [Int],
+        completion: @escaping (Result<AcknowledgeTasksResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/tasks/acknowledge/",
+            body: AcknowledgeTasksBody(tasks: ids),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func acknowledgeAllTasks(
+        completion: @escaping (Result<AcknowledgeTasksResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/tasks/acknowledge/",
+            body: AcknowledgeAllTasksBody(all: true),
+            completion: completion
+        )
+    }
+
+    // MARK: - Trash
+
+    @discardableResult
+    public func fetchTrash(
+        page: Int = 1,
+        pageSize: Int = 50,
+        completion: @escaping (Result<Results<PaperlessDocument>, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(
+            path: "/api/trash/",
+            query: ["page": String(page), "page_size": String(pageSize)],
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func restoreFromTrash(
+        documentIds: [Int],
+        completion: @escaping (Result<TrashActionResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/trash/",
+            body: TrashActionBody(action: "restore", documents: documentIds),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func emptyTrash(
+        documentIds: [Int]? = nil,
+        completion: @escaping (Result<TrashActionResponse, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return sendJSON(
+            method: .post,
+            path: "/api/trash/",
+            body: TrashActionBody(action: "empty", documents: documentIds),
+            completion: completion
+        )
+    }
+
+    // MARK: - Search
+
+    @discardableResult
+    public func searchAutocomplete(
+        term: String,
+        limit: Int = 10,
+        completion: @escaping (Result<[String], PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(
+            path: "/api/search/autocomplete/",
+            query: ["term": term, "limit": String(limit)],
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func globalSearch(
+        query: String,
+        dbOnly: Bool = false,
+        completion: @escaping (Result<GlobalSearchResult, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        var params: [String: String] = ["query": query]
+        if dbOnly {
+            params["db_only"] = "true"
+        }
+        return getJSON(path: "/api/search/", query: params, completion: completion)
+    }
+
+    // MARK: - Share Links
+
+    @discardableResult
+    public func fetchDocumentShareLinks(
+        documentId: Int,
+        completion: @escaping (Result<[ShareLink], PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return getJSON(path: "/api/documents/\(documentId)/share_links/", completion: completion)
+    }
+
+    public func fetchAllShareLinks(
+        completion: @escaping (Result<[ShareLink], PaperlessAPIError>) -> Void
+    ) {
+        fetchAllPaginated(path: "/api/share_links/", completion: completion)
+    }
+
+    @discardableResult
+    public func createShareLink(
+        documentId: Int,
+        fileVersion: ShareLinkFileVersion = .archive,
+        expiration: Date? = nil,
+        completion: @escaping (Result<ShareLink, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        let expirationString = expiration.map { DateFormatting.formatISO8601($0) }
+        return sendJSON(
+            method: .post,
+            path: "/api/share_links/",
+            body: CreateShareLinkBody(
+                document: documentId,
+                fileVersion: fileVersion,
+                expiration: expirationString
+            ),
+            completion: completion
+        )
+    }
+
+    @discardableResult
+    public func deleteShareLink(
+        id: Int,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDataTask? {
+        return deleteRequest(path: "/api/share_links/\(id)/", completion: completion)
+    }
+
+    // MARK: - Pagination Helper
+
+    private func fetchAllPaginated<T: Codable>(
+        path: String,
+        extraQuery: [String: String] = [:],
+        page: Int = 1,
+        accumulated: [T] = [],
+        completion: @escaping (Result<[T], PaperlessAPIError>) -> Void
+    ) {
+        var query = extraQuery
+        query["page"] = String(page)
+        query["page_size"] = "500"
+
+        _ = getJSON(path: path, query: query) { [weak self] (result: Result<Results<T>, PaperlessAPIError>) in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let pageResult):
+                let combined = accumulated + pageResult.results
+                if pageResult.next != nil && combined.count < pageResult.count {
+                    self?.fetchAllPaginated(
+                        path: path,
+                        extraQuery: extraQuery,
+                        page: page + 1,
+                        accumulated: combined,
+                        completion: completion
+                    )
+                } else {
+                    completion(.success(combined))
+                }
+            }
+        }
     }
 
     // MARK: - Error Classification
@@ -646,6 +1879,8 @@ public final class PaperlessAPIClient {
         case 401: return "Die Anmeldung ist abgelaufen. Bitte melde dich erneut an."
         case 403: return "Dafür fehlt dir die Berechtigung."
         case 404: return "Nicht gefunden."
+        case 409: return "Konflikt: Der Eintrag wurde inzwischen geändert."
+        case 413: return "Die Datei ist zu groß für den Server."
         case 500...599: return "Serverfehler (\(status)). Bitte später erneut versuchen."
         default: return "Fehler \(status)."
         }
@@ -654,7 +1889,7 @@ public final class PaperlessAPIClient {
     public static func parseJSONOrText(data: Data?, contentType: String) -> Any? {
         guard let data = data, !data.isEmpty else { return nil }
         if contentType.contains("json") {
-            if let obj = try? JSONSerialization.jsonObject(with: data, options: []) {
+            if let obj = try? JSONSerialization.jsonObject(with: data, options: [.allowFragments]) {
                 return obj
             }
         }

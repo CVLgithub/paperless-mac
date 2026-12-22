@@ -85,4 +85,78 @@ final class FilterRulesTests: XCTestCase {
         XCTAssertEqual(FilterRules.orderingParam(sortField: nil, sortReverse: false), "created")
         XCTAssertEqual(FilterRules.orderingParam(sortField: "title", sortReverse: false), "title")
     }
+
+    func testFilterRulesFromQueryParamsParsesMultiNullBooleanAndLegacyCustomFields() {
+        let params: [String: String] = [
+            "tags__id__all": "2,5",
+            "correspondent__isnull": "1",
+            "storage_path__isnull": "0",
+            "is_in_inbox": "1",
+            "is_tagged": "0",
+            "created__date__gte": "2026-01-01",
+            "custom_fields__id__all": "1,4"
+        ]
+
+        let parsed = FilterRules.filterRules(fromQueryParams: params)
+        XCTAssertTrue(parsed.contains(FilterRule(ruleType: FilterRuleID.hasTagsAll, value: "2")))
+        XCTAssertTrue(parsed.contains(FilterRule(ruleType: FilterRuleID.hasTagsAll, value: "5")))
+        XCTAssertTrue(parsed.contains(FilterRule(ruleType: FilterRuleID.correspondent, value: nil)))
+        XCTAssertTrue(parsed.contains(FilterRule(ruleType: FilterRuleID.storagePath, value: "-1")))
+        XCTAssertTrue(parsed.contains(FilterRule(ruleType: FilterRuleID.isInInbox, value: "true")))
+        XCTAssertTrue(parsed.contains(FilterRule(ruleType: FilterRuleID.hasAnyTag, value: "false")))
+        XCTAssertTrue(parsed.contains(FilterRule(ruleType: FilterRuleID.createdFrom, value: "2026-01-01")))
+        XCTAssertTrue(parsed.contains(FilterRule(
+            ruleType: FilterRuleID.customFieldsQuery,
+            value: #"["AND",[[1,"exists",true],[4,"exists",true]]]"#
+        )))
+    }
+
+    func testAdvancedFilterStateBuildsRulesAndQueryParams() {
+        var state = AdvancedFilterState()
+        XCTAssertTrue(state.isEmpty)
+
+        state.createdFrom = "2026-01-01"
+        state.createdTo = "2026-12-31"
+        state.addedFrom = "2026-02-01"
+        state.addedTo = "2026-11-30"
+        state.tagsAll = [2, 3]
+        state.tagsAny = [5]
+        state.tagsNone = [6]
+        state.storagePathIds = [1, 2]
+        state.excludedStoragePathIds = [4]
+        state.asnEquals = 412
+        state.asnGt = 400
+        state.asnLt = 500
+        state.asnIsNull = false
+        state.customFieldIds = [1, 2]
+
+        XCTAssertFalse(state.isEmpty)
+
+        let rules = state.toFilterRules()
+        XCTAssertTrue(rules.contains(FilterRule(ruleType: FilterRuleID.createdFrom, value: "2026-01-01")))
+        XCTAssertTrue(rules.contains(FilterRule(ruleType: FilterRuleID.createdTo, value: "2026-12-31")))
+        XCTAssertTrue(rules.contains(FilterRule(ruleType: FilterRuleID.hasTagsAll, value: "2")))
+        XCTAssertTrue(rules.contains(FilterRule(ruleType: FilterRuleID.hasTagsAny, value: "5")))
+        XCTAssertTrue(rules.contains(FilterRule(ruleType: FilterRuleID.doesNotHaveTag, value: "6")))
+        XCTAssertTrue(rules.contains(FilterRule(ruleType: FilterRuleID.hasStoragePathAny, value: "1")))
+        XCTAssertTrue(rules.contains(FilterRule(ruleType: FilterRuleID.doesNotHaveStoragePath, value: "4")))
+        XCTAssertTrue(rules.contains(FilterRule(ruleType: FilterRuleID.asn, value: "412")))
+        XCTAssertTrue(rules.contains(FilterRule(ruleType: FilterRuleID.asnIsNull, value: "false")))
+
+        let params = state.queryParams()
+        XCTAssertEqual(params["created__date__gte"], "2026-01-01")
+        XCTAssertEqual(params["created__date__lte"], "2026-12-31")
+        XCTAssertEqual(params["added__date__gte"], "2026-02-01")
+        XCTAssertEqual(params["added__date__lte"], "2026-11-30")
+        XCTAssertEqual(params["tags__id__all"], "2,3")
+        XCTAssertEqual(params["tags__id__in"], "5")
+        XCTAssertEqual(params["tags__id__none"], "6")
+        XCTAssertEqual(params["storage_path__id__in"], "1,2")
+        XCTAssertEqual(params["storage_path__id__none"], "4")
+        XCTAssertEqual(params["archive_serial_number"], "412")
+        XCTAssertEqual(params["archive_serial_number__gt"], "400")
+        XCTAssertEqual(params["archive_serial_number__lt"], "500")
+        XCTAssertEqual(params["archive_serial_number__isnull"], "0")
+        XCTAssertEqual(params["custom_field_query"], #"["AND",[[1,"exists",true],[2,"exists",true]]]"#)
+    }
 }

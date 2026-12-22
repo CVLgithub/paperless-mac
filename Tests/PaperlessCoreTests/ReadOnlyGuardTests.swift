@@ -41,13 +41,13 @@ final class ReadOnlyGuardTests: XCTestCase {
         }
     }
 
-    func testAPIClientBlocksMutatingRequestsBeforeTouchingURLSession() {
+    func testAPIClientWithReadOnlyModeBlocksMutatingRequestsBeforeTouchingURLSession() {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CountingMockURLProtocol.self]
         let urlSession = URLSession(configuration: config)
 
         let session = PaperlessSession(serverURL: "https://mock.paperless.invalid", token: "fake-test-token")
-        let client = PaperlessAPIClient(urlSession: urlSession, sessionProvider: { session })
+        let client = PaperlessAPIClient(urlSession: urlSession, readOnlyMode: true, sessionProvider: { session })
 
         let forbiddenCalls: [(HTTPMethod, String)] = [
             (.post, "/api/documents/post_document/"),
@@ -73,6 +73,37 @@ final class ReadOnlyGuardTests: XCTestCase {
 
         XCTAssertEqual(CountingMockURLProtocol.requestCount, 0, "No network request should ever be issued for blocked methods")
     }
+
+    func testDefaultAPIClientAllowsWriteRequests() {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CountingMockURLProtocol.self]
+        let urlSession = URLSession(configuration: config)
+
+        let session = PaperlessSession(serverURL: "https://mock.paperless.invalid", token: "fake-test-token")
+        let client = PaperlessAPIClient(urlSession: urlSession, sessionProvider: { session })
+        XCTAssertFalse(client.readOnlyMode)
+
+        CountingMockURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "DELETE")
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 204,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            return (response, Data())
+        }
+
+        let exp = expectation(description: "Default client allows DELETE")
+        client.deleteDocument(id: 10) { result in
+            if case .failure(let error) = result {
+                XCTFail("Expected delete to succeed on writable client, got \(error)")
+            }
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 2.0)
+        XCTAssertEqual(CountingMockURLProtocol.requestCount, 1)
+    }
 }
 
 final class CountingMockURLProtocol: URLProtocol {
@@ -82,6 +113,30 @@ final class CountingMockURLProtocol: URLProtocol {
     static func reset() {
         requestCount = 0
         handler = nil
+    }
+
+    static func bodyData(from request: URLRequest) -> Data {
+        if let body = request.httpBody {
+            return body
+        }
+        guard let stream = request.httpBodyStream else {
+            return Data()
+        }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        let bufferSize = 4096
+        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
+        defer { buffer.deallocate() }
+        while stream.hasBytesAvailable {
+            let read = stream.read(buffer, maxLength: bufferSize)
+            if read > 0 {
+                data.append(buffer, count: read)
+            } else {
+                break
+            }
+        }
+        return data
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }

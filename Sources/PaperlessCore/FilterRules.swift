@@ -1,7 +1,7 @@
 import Foundation
 
 /// Port of `mobile/src/lib/filterRules.ts` for translating Paperless-ngx
-/// saved view filter rules into API v10 query parameters.
+/// saved view filter rules into API v10 query parameters and back.
 public enum FilterRuleID {
     public static let negativeNullFilterValue = -1
 
@@ -80,6 +80,130 @@ public struct FilterRuleTypeDescriptor: Equatable {
         self.isNullFiltervar = isNullFiltervar
         self.datatype = datatype
         self.multi = multi
+    }
+}
+
+public struct AdvancedFilterState: Equatable {
+    public var createdFrom: String?
+    public var createdTo: String?
+    public var addedFrom: String?
+    public var addedTo: String?
+    public var tagsAll: Set<Int>
+    public var tagsAny: Set<Int>
+    public var tagsNone: Set<Int>
+    public var storagePathIds: Set<Int>
+    public var excludedStoragePathIds: Set<Int>
+    public var asnEquals: Int?
+    public var asnGt: Int?
+    public var asnLt: Int?
+    public var asnIsNull: Bool?
+    public var customFieldIds: Set<Int>
+
+    public init(
+        createdFrom: String? = nil,
+        createdTo: String? = nil,
+        addedFrom: String? = nil,
+        addedTo: String? = nil,
+        tagsAll: Set<Int> = [],
+        tagsAny: Set<Int> = [],
+        tagsNone: Set<Int> = [],
+        storagePathIds: Set<Int> = [],
+        excludedStoragePathIds: Set<Int> = [],
+        asnEquals: Int? = nil,
+        asnGt: Int? = nil,
+        asnLt: Int? = nil,
+        asnIsNull: Bool? = nil,
+        customFieldIds: Set<Int> = []
+    ) {
+        self.createdFrom = createdFrom
+        self.createdTo = createdTo
+        self.addedFrom = addedFrom
+        self.addedTo = addedTo
+        self.tagsAll = tagsAll
+        self.tagsAny = tagsAny
+        self.tagsNone = tagsNone
+        self.storagePathIds = storagePathIds
+        self.excludedStoragePathIds = excludedStoragePathIds
+        self.asnEquals = asnEquals
+        self.asnGt = asnGt
+        self.asnLt = asnLt
+        self.asnIsNull = asnIsNull
+        self.customFieldIds = customFieldIds
+    }
+
+    public var isEmpty: Bool {
+        let noDates = (createdFrom?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && (createdTo?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && (addedFrom?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && (addedTo?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return noDates
+            && tagsAll.isEmpty
+            && tagsAny.isEmpty
+            && tagsNone.isEmpty
+            && storagePathIds.isEmpty
+            && excludedStoragePathIds.isEmpty
+            && asnEquals == nil
+            && asnGt == nil
+            && asnLt == nil
+            && asnIsNull == nil
+            && customFieldIds.isEmpty
+    }
+
+    public func toFilterRules() -> [FilterRule] {
+        var rules: [FilterRule] = []
+
+        if let v = createdFrom?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            rules.append(FilterRule(ruleType: FilterRuleID.createdFrom, value: v))
+        }
+        if let v = createdTo?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            rules.append(FilterRule(ruleType: FilterRuleID.createdTo, value: v))
+        }
+        if let v = addedFrom?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            rules.append(FilterRule(ruleType: FilterRuleID.addedFrom, value: v))
+        }
+        if let v = addedTo?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+            rules.append(FilterRule(ruleType: FilterRuleID.addedTo, value: v))
+        }
+
+        for id in tagsAll.sorted() {
+            rules.append(FilterRule(ruleType: FilterRuleID.hasTagsAll, value: String(id)))
+        }
+        for id in tagsAny.sorted() {
+            rules.append(FilterRule(ruleType: FilterRuleID.hasTagsAny, value: String(id)))
+        }
+        for id in tagsNone.sorted() {
+            rules.append(FilterRule(ruleType: FilterRuleID.doesNotHaveTag, value: String(id)))
+        }
+
+        for id in storagePathIds.sorted() {
+            rules.append(FilterRule(ruleType: FilterRuleID.hasStoragePathAny, value: String(id)))
+        }
+        for id in excludedStoragePathIds.sorted() {
+            rules.append(FilterRule(ruleType: FilterRuleID.doesNotHaveStoragePath, value: String(id)))
+        }
+
+        if let asn = asnEquals {
+            rules.append(FilterRule(ruleType: FilterRuleID.asn, value: String(asn)))
+        }
+        if let gt = asnGt {
+            rules.append(FilterRule(ruleType: FilterRuleID.asnGt, value: String(gt)))
+        }
+        if let lt = asnLt {
+            rules.append(FilterRule(ruleType: FilterRuleID.asnLt, value: String(lt)))
+        }
+        if let isNull = asnIsNull {
+            rules.append(FilterRule(ruleType: FilterRuleID.asnIsNull, value: isNull ? "true" : "false"))
+        }
+
+        for id in customFieldIds.sorted() {
+            rules.append(FilterRule(ruleType: FilterRuleID.hasCustomFieldsAll, value: String(id)))
+        }
+
+        return rules
+    }
+
+    public func queryParams() -> [String: String] {
+        return FilterRules.queryParams(from: toFilterRules())
     }
 }
 
@@ -170,6 +294,42 @@ public enum FilterRules {
             result.append(FilterRule(ruleType: FilterRuleID.customFieldsQuery, value: json))
         }
         return result
+    }
+
+    /// Parses API query parameters back into `FilterRule` values (port of `filterRulesFromQueryParams` in `mobile/src/lib/filterRules.ts`).
+    public static func filterRules(fromQueryParams queryParams: [String: String]) -> [FilterRule] {
+        var result: [FilterRule] = []
+        let names = allRuleTypes.map { $0.filtervar }
+            + allRuleTypes.compactMap { $0.isNullFiltervar }.filter { !$0.isEmpty }
+
+        for name in names where queryParams[name] != nil {
+            guard let ruleType = allRuleTypes.first(where: { $0.filtervar == name || $0.isNullFiltervar == name }) else {
+                continue
+            }
+            let isNullRuleType = (ruleType.isNullFiltervar == name)
+            let raw = queryParams[name] ?? ""
+            let nullRuleValue: String? = (raw == "1") ? nil : String(FilterRuleID.negativeNullFilterValue)
+            let values: [String] = ruleType.multi
+                ? raw.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+                : [raw]
+
+            for val in values {
+                var normalized = val
+                if ruleType.datatype == "boolean" {
+                    if normalized == "1" {
+                        normalized = "true"
+                    } else if normalized == "0" {
+                        normalized = "false"
+                    }
+                }
+                result.append(FilterRule(
+                    ruleType: ruleType.id,
+                    value: isNullRuleType ? nullRuleValue : normalized
+                ))
+            }
+        }
+
+        return transformLegacyFilterRules(result)
     }
 
     /// Translates `FilterRule` array into query parameters for `GET /api/documents/`.
