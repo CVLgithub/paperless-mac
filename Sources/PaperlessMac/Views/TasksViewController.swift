@@ -35,7 +35,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
     private var selectedFilter: FilterTab = .all
 
     private let scrollView = OverlayScrollView()
-    private let tableView = NSTableView()
+    private let tableView = FullWidthTableView()
 
     private let emptyContainer = NSView()
     private let emptyIconBox = NSView()

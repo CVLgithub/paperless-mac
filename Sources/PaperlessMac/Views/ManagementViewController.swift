@@ -33,7 +33,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private let reloadShareLinksButton = PillIconButton(icon: .refresh, title: "Aktualisieren")
 
     private let tableScroll = OverlayScrollView()
-    private let tableView = NSTableView()
+    private let tableView = FullWidthTableView()
 
     private let emptyStateView = NSView()
     private let emptySpinner = NSProgressIndicator()

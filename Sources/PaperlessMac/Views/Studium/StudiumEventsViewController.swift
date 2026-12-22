@@ -74,7 +74,7 @@ final class StudiumEventsViewController: NSViewController, NSTableViewDataSource
         cornerRadius: RedesignTheme.radiusLG
     )
     private let scrollView = OverlayScrollView()
-    private let tableView = NSTableView()
+    private let tableView = FullWidthTableView()
     private let emptyLabel = NSTextField(labelWithString: "Keine Termine für die gewählten Filter.")
 
     private lazy var eventPanel: StudiumEventPanelView = {

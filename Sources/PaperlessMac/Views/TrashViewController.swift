@@ -15,12 +15,13 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
     private let emptyTrashButton = TrashDangerButton(icon: .trash, title: "Papierkorb leeren")
 
     private let selectionBar = NSView()
-    private let selectAllCheckbox = NSButton(checkboxWithTitle: "Alle auswählen", target: nil, action: nil)
+    private let selectAllCheckbox = CircularCheckboxButton(surfaceStyle: .surface)
+    private let selectAllLabelButton = NSButton()
     private let selectionHintLabel = NSTextField(labelWithString: "Versionen werden zusammen mit ihrem Hauptdokument wiederhergestellt.")
     private let deleteSelectedButton = TrashDangerButton(icon: .trash, title: "Ausgewählte löschen")
 
     private let scrollView = OverlayScrollView()
-    private let tableView = NSTableView()
+    private let tableView = FullWidthTableView()
 
     private let emptyContainer = NSView()
     private let emptyIconBox = NSView()
@@ -103,9 +104,24 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
 
         selectAllCheckbox.target = self
         selectAllCheckbox.action = #selector(selectAllToggled)
-        selectAllCheckbox.font = RedesignTheme.fontMetaMedium
+        selectAllCheckbox.toolTip = "Alle auswählen"
+        selectAllCheckbox.setAccessibilityLabel("Alle auswählen")
         selectAllCheckbox.translatesAutoresizingMaskIntoConstraints = false
         selectionBar.addSubview(selectAllCheckbox)
+
+        selectAllLabelButton.isBordered = false
+        selectAllLabelButton.attributedTitle = NSAttributedString(
+            string: "Alle auswählen",
+            attributes: [
+                .font: RedesignTheme.fontMetaMedium,
+                .foregroundColor: RedesignTheme.textPrimary
+            ]
+        )
+        selectAllLabelButton.setAccessibilityLabel("Alle auswählen")
+        selectAllLabelButton.target = self
+        selectAllLabelButton.action = #selector(selectAllToggled)
+        selectAllLabelButton.translatesAutoresizingMaskIntoConstraints = false
+        selectionBar.addSubview(selectAllLabelButton)
 
         selectionHintLabel.font = RedesignTheme.fontMeta
         selectionHintLabel.textColor = RedesignTheme.textSecondary
@@ -170,8 +186,13 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
 
             selectAllCheckbox.leadingAnchor.constraint(equalTo: selectionBar.leadingAnchor, constant: 12),
             selectAllCheckbox.centerYAnchor.constraint(equalTo: selectionBar.centerYAnchor),
+            selectAllCheckbox.widthAnchor.constraint(equalToConstant: CircularCheckboxButton.circleDiameter),
+            selectAllCheckbox.heightAnchor.constraint(equalToConstant: CircularCheckboxButton.circleDiameter),
 
-            selectionHintLabel.leadingAnchor.constraint(equalTo: selectAllCheckbox.trailingAnchor, constant: 14),
+            selectAllLabelButton.leadingAnchor.constraint(equalTo: selectAllCheckbox.trailingAnchor, constant: 8),
+            selectAllLabelButton.centerYAnchor.constraint(equalTo: selectionBar.centerYAnchor),
+
+            selectionHintLabel.leadingAnchor.constraint(equalTo: selectAllLabelButton.trailingAnchor, constant: 14),
             selectionHintLabel.centerYAnchor.constraint(equalTo: selectionBar.centerYAnchor),
             selectionHintLabel.trailingAnchor.constraint(lessThanOrEqualTo: deleteSelectedButton.leadingAnchor, constant: -12),
 
@@ -284,13 +305,7 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         selectionBar.setIsHidden(!hasItems)
         deleteSelectedButton.setIsHidden(!hasSelection)
 
-        if !hasItems || selectedIDs.isEmpty {
-            selectAllCheckbox.state = .off
-        } else if selectedIDs.count == trashedDocs.count {
-            selectAllCheckbox.state = .on
-        } else {
-            selectAllCheckbox.state = .mixed
-        }
+        selectAllCheckbox.isChecked = hasItems && !selectedIDs.isEmpty && selectedIDs.count == trashedDocs.count
 
         let old = rows
         rows = trashedDocs.map {
@@ -592,7 +607,7 @@ private final class TrashRowCellView: NSTableCellView {
     }()
 
     private let cardView = NSView()
-    private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private let checkbox = CircularCheckboxButton(surfaceStyle: .surface)
     private let thumbWrap = NSView()
     private let thumbView = AspectFillTopImageView(cornerRadius: RedesignTheme.radiusXS)
 
@@ -717,8 +732,10 @@ private final class TrashRowCellView: NSTableCellView {
 
             checkbox.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
             checkbox.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
+            checkbox.widthAnchor.constraint(equalToConstant: CircularCheckboxButton.circleDiameter),
+            checkbox.heightAnchor.constraint(equalToConstant: CircularCheckboxButton.circleDiameter),
 
-            thumbWrap.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 8),
+            thumbWrap.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 10),
             thumbWrap.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
             thumbWrap.widthAnchor.constraint(equalToConstant: 36),
             thumbWrap.heightAnchor.constraint(equalToConstant: 46),
@@ -786,7 +803,7 @@ private final class TrashRowCellView: NSTableCellView {
         self.onRestore = onRestore
         self.onDeletePermanently = onDeletePermanently
 
-        checkbox.state = isSelected ? .on : .off
+        checkbox.isChecked = isSelected
         checkbox.isEnabled = !isBusy
         restoreButton.isEnabled = !isBusy
         deleteButton.isEnabled = !isBusy
