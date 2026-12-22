@@ -11,6 +11,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
     private let onExportDocument: () -> Void
     private let onUploadRequest: () -> Void
     private let onPrintDocument: () -> Void
+    private let onPreviewDocument: () -> Void
 
     private let glassBackground = GlassSurfaceView(
         material: .headerView,
@@ -81,6 +82,12 @@ final class TopBarView: NSView, NSPopoverDelegate {
         style: .surface,
         height: RedesignTheme.topbarControlHeight
     )
+    private let previewWindowButton = PillIconButton(
+        icon: .eye,
+        title: nil,
+        style: .surface,
+        height: RedesignTheme.topbarControlHeight
+    )
     private let printButton = PillIconButton(
         icon: .print,
         title: nil,
@@ -118,13 +125,15 @@ final class TopBarView: NSView, NSPopoverDelegate {
         onConnectRequest: @escaping () -> Void,
         onExportDocument: @escaping () -> Void,
         onUploadRequest: @escaping () -> Void,
-        onPrintDocument: @escaping () -> Void
+        onPrintDocument: @escaping () -> Void,
+        onPreviewDocument: @escaping () -> Void
     ) {
         self.state = state
         self.onConnectRequest = onConnectRequest
         self.onExportDocument = onExportDocument
         self.onUploadRequest = onUploadRequest
         self.onPrintDocument = onPrintDocument
+        self.onPreviewDocument = onPreviewDocument
         super.init(frame: .zero)
         setup()
     }
@@ -400,6 +409,13 @@ final class TopBarView: NSView, NSPopoverDelegate {
         nextDocButton.translatesAutoresizingMaskIntoConstraints = false
         detailRightStack.addArrangedSubview(nextDocButton)
 
+        previewWindowButton.toolTip = "In eigenem Fenster öffnen"
+        previewWindowButton.setAccessibilityLabel("PDF in eigenem Fenster öffnen")
+        previewWindowButton.target = self
+        previewWindowButton.action = #selector(previewWindowClicked)
+        previewWindowButton.translatesAutoresizingMaskIntoConstraints = false
+        detailRightStack.addArrangedSubview(previewWindowButton)
+
         printButton.toolTip = "Drucken (⌘P)"
         printButton.setAccessibilityLabel("Drucken")
         printButton.target = self
@@ -472,6 +488,8 @@ final class TopBarView: NSView, NSPopoverDelegate {
             prevDocButton.heightAnchor.constraint(equalToConstant: h),
             nextDocButton.widthAnchor.constraint(equalToConstant: h),
             nextDocButton.heightAnchor.constraint(equalToConstant: h),
+            previewWindowButton.widthAnchor.constraint(equalToConstant: h),
+            previewWindowButton.heightAnchor.constraint(equalToConstant: h),
             printButton.widthAnchor.constraint(equalToConstant: h),
             printButton.heightAnchor.constraint(equalToConstant: h),
             exportButton.heightAnchor.constraint(equalToConstant: h),
@@ -506,6 +524,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
     @objc private func uploadClicked() { onUploadRequest() }
     @objc private func prevDocClicked() { state.openPreviousDocument() }
     @objc private func nextDocClicked() { state.openNextDocument() }
+    @objc private func previewWindowClicked() { onPreviewDocument() }
     @objc private func printClicked() { onPrintDocument() }
     @objc private func exportClicked() { onExportDocument() }
     @objc private func inspectorClicked() { state.isInspectorOpen.toggle() }

@@ -24,11 +24,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private lazy var gridVC = DocumentGridViewController(
         state: state,
         onOpenDocument: { [weak self] doc in self?.state.openDocumentDetail(doc) },
+        onPreviewDocument: { [weak self] doc in self?.openPreviewWindow(for: doc) },
         onExportDocument: { [weak self] doc in self?.exportDocument(doc) }
     )
     private lazy var listVC = DocumentListViewController(
         state: state,
         onOpenDocument: { [weak self] doc in self?.state.openDocumentDetail(doc) },
+        onPreviewDocument: { [weak self] doc in self?.openPreviewWindow(for: doc) },
         onExportDocument: { [weak self] doc in self?.exportDocument(doc) }
     )
     private lazy var bulkActionBar = BulkActionBarView(
@@ -126,6 +128,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         var exportCurrentClosure: (() -> Void)?
         var uploadRequestClosure: (([URL]) -> Void)?
         var printCurrentClosure: (() -> Void)?
+        var previewCurrentClosure: (() -> Void)?
 
         self.sidebarVC = SidebarViewController(state: state)
 
@@ -134,7 +137,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             onConnectRequest: { openLoginClosure?() },
             onExportDocument: { exportCurrentClosure?() },
             onUploadRequest: { uploadRequestClosure?([]) },
-            onPrintDocument: { printCurrentClosure?() }
+            onPrintDocument: { printCurrentClosure?() },
+            onPreviewDocument: { previewCurrentClosure?() }
         )
 
         super.init(window: window)
@@ -165,6 +169,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         printCurrentClosure = { [weak self] in
             self?.printCurrentDocument()
+        }
+        previewCurrentClosure = { [weak self] in
+            if let doc = self?.state.openDocument {
+                self?.openPreviewWindow(for: doc)
+            }
         }
 
         setupLayout()
@@ -527,6 +536,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
 
+    func openPreviewWindow(for document: PaperlessDocument) {
+        PreviewWindowManager.shared.open(document: document, state: state)
+    }
+
     private func updateCompactModes() {
         let sidebar = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
         let width = (window?.contentView?.bounds.width ?? 0) - sidebar - 2 * RedesignTheme.shellGap
@@ -569,7 +582,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         .documents, .selection, .listStatus, .filters, .badges, .uploads, .versionInbox
     ]
     private static let topBarIgnores: StateChange = [.badges, .trash, .counters, .studium]
-    private static let documentsIgnore: StateChange = [.tasks, .uploads, .trash, .versionInbox, .counters, .studium]
+    private static let documentsIgnore: StateChange = [.tasks, .uploads, .trash, .counters, .studium]
     private static let detailIgnores: StateChange = [
         .selection, .listStatus, .badges, .counters, .tasks, .uploads, .trash, .versionInbox
     ]
@@ -1085,6 +1098,167 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         run(0)
     }
 
+    /// Step 3 verification: grid hover/selection/badges (R2–R7), list group cards & narrow title >= 220 pt (L1–L8),
+    /// Trash B5/L5, and standalone PDF preview window (X3: tabbingMode, deduplication, search, session close).
+    private func captureStep3States(
+        outputDirectory: URL,
+        snap: @escaping (String) -> Void,
+        completion: @escaping (Bool) -> Void
+    ) {
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+        var listMinTitleOk = false
+        var previewWindowOk = false
+        var previewCtrl: PreviewWindowController?
+
+        func snapWindowComposited(_ targetWindow: NSWindow, filename: String) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = [
+                "-x", "-o", "-l", String(targetWindow.windowNumber),
+                outputDirectory.appendingPathComponent(filename).path
+            ]
+            guard (try? process.run()) != nil else { return }
+            let deadline = Date().addingTimeInterval(10)
+            while process.isRunning && Date() < deadline { usleep(50_000) }
+            if process.isRunning { process.terminate() }
+        }
+
+        let steps: [() -> Void] = [
+            {
+                // Grid hover (Light): hover doc 1 (has VL 08 + unread v2 + wrapped dots) next to doc 2 (blue VL 06 •).
+                self.window?.setContentSize(NSSize(width: 1320, height: 840))
+                self.window?.appearance = light
+                self.state.isGlassEnabled = true
+                self.state.isSidebarCollapsed = false
+                self.state.setSelectionMode(false)
+                self.state.displayMode = .grid
+                self.state.selectDestination(.allDocuments)
+                self.gridVC.scrollToTop()
+            },
+            {
+                if let firstDoc = self.state.documents.first {
+                    self.gridVC.setDemoHover(documentID: firstDoc.id)
+                }
+                snap("17-grid-hover-light.png")
+
+                // Grid dark: select card 1 (2 pt blue border + 5 pt outer ring) and hover card 2.
+                self.window?.appearance = dark
+                if let firstDoc = self.state.documents.first {
+                    self.state.toggleDocumentSelection(firstDoc.id)
+                }
+                if self.state.documents.count > 1 {
+                    self.gridVC.setDemoHover(documentID: self.state.documents[1].id)
+                }
+                self.refreshAllUI()
+            },
+            {
+                snap("17b-grid-hover-selected-dark.png")
+                self.gridVC.setDemoHover(documentID: nil)
+
+                // List dark: group cards with 2 selected rows in group 1 + 1 hovered row in group 2 + bulk bar.
+                self.state.displayMode = .list
+                if self.state.documents.count > 1 {
+                    self.state.toggleDocumentSelection(self.state.documents[1].id)
+                }
+                if self.state.documents.count > 2 {
+                    self.listVC.setDemoHover(documentID: self.state.documents[2].id)
+                }
+                self.refreshAllUI()
+            },
+            {
+                snap("18-list-group-card-dark.png")
+                self.listVC.setDemoHover(documentID: nil)
+                self.state.setSelectionMode(false)
+
+                // L6 runtime check: at 960×620 list title column stays >= 220 pt.
+                self.window?.setContentSize(NSSize(width: 960, height: 620))
+                self.window?.appearance = light
+                self.refreshAllUI()
+            },
+            {
+                self.window?.layoutIfNeeded()
+                let titleW = self.listVC.firstVisibleTitleColumnWidth
+                listMinTitleOk = titleW >= 220
+                if !listMinTitleOk {
+                    print("List minimum title failed: width=\(titleW)")
+                }
+
+                // Trash (B5 circular checkboxes + L5 full-width table)
+                self.window?.setContentSize(NSSize(width: 1320, height: 840))
+                self.state.selectDestination(.trash)
+                self.refreshAllUI()
+            },
+            {
+                snap("20-trash-light.png")
+                self.state.selectDestination(.allDocuments)
+
+                // X3: Open standalone PDF preview windows, verify tabbingMode, deduplication, and multi-window.
+                let docs = self.state.documents
+                if docs.count >= 2 {
+                    let c1 = PreviewWindowManager.shared.open(document: docs[0], state: self.state)
+                    let c1Again = PreviewWindowManager.shared.open(document: docs[0], state: self.state)
+                    let countAfterDedup = PreviewWindowManager.shared.openWindowCount
+                    let c2 = PreviewWindowManager.shared.open(document: docs[1], state: self.state)
+                    let countTwoDocs = PreviewWindowManager.shared.openWindowCount
+
+                    let isDisallowed = (c1.window?.tabbingMode == .disallowed) && (c2.window?.tabbingMode == .disallowed)
+                    let isStandalone = (c1.window !== self.window) && (c2.window !== self.window) && (c1.window !== c2.window)
+                    let isDeduped = (c1 === c1Again) && countAfterDedup == 1 && countTwoDocs == 2
+
+                    previewCtrl = c1
+                    c1.window?.appearance = light
+                    previewWindowOk = isDisallowed && isStandalone && isDeduped
+                    if !previewWindowOk {
+                        print("Preview window open failed: disallowed=\(isDisallowed) standalone=\(isStandalone) dedup=\(isDeduped)")
+                    }
+                }
+            },
+            {
+                // Allow background PDF loading to finish, then run PDF search.
+                previewCtrl?.setDemoSearchQuery("Musterstadt")
+            },
+            {
+                if let ctrl = previewCtrl, let win = ctrl.window {
+                    let loaded = ctrl.hasLoadedPDF
+                    let foundMatches = ctrl.currentSearchMatchCount >= 1
+                    if !loaded || !foundMatches {
+                        print("Preview window content failed: loaded=\(loaded) matches=\(ctrl.currentSearchMatchCount)")
+                    }
+                    previewWindowOk = previewWindowOk && loaded && foundMatches
+                    ctrl.captureSnapshot(to: outputDirectory.appendingPathComponent("19-preview-window-light.png"))
+                    snapWindowComposited(win, filename: "19b-preview-window-composited.png")
+                    win.appearance = dark
+                }
+            },
+            {
+                if let ctrl = previewCtrl {
+                    ctrl.captureSnapshot(to: outputDirectory.appendingPathComponent("19c-preview-window-dark.png"))
+                }
+                // X3 security check: session change must close and clear ALL open preview windows.
+                self.state.activateDemoMode()
+                let closedOnSessionChange = (PreviewWindowManager.shared.openWindowCount == 0)
+                if !closedOnSessionChange {
+                    print("Preview window session close failed: remaining=\(PreviewWindowManager.shared.openWindowCount)")
+                }
+                previewWindowOk = previewWindowOk && closedOnSessionChange
+                previewCtrl = nil
+            }
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                print("List minimum title: \(listMinTitleOk ? "ok" : "WRONG")")
+                print("Preview window: \(previewWindowOk ? "ok" : "WRONG")")
+                completion(listMinTitleOk && previewWindowOk)
+                return
+            }
+            steps[index]()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { run(index + 1) }
+        }
+        run(0)
+    }
+
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
@@ -1231,7 +1405,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                         print("Partial updates: \(isCurrent ? "ok" : "WRONG")")
                                                         self.captureFiltersAndSidebar(snap: snap) { areRight in
                                                             self.captureStep2States(snap: snap) { step2Right in
-                                                                completion(ok && isCurrent && areRight && step2Right)
+                                                                self.captureStep3States(outputDirectory: outputDirectory, snap: snap) { step3Right in
+                                                                    completion(ok && isCurrent && areRight && step2Right && step3Right)
+                                                                }
                                                             }
                                                         }
                                                     }

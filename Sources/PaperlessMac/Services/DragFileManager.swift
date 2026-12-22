@@ -42,6 +42,15 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         }
     }
 
+    /// Keeps a cached file alive while an independent preview window is displaying it (X3).
+    func holdFile(_ url: URL) {
+        files.hold(url)
+    }
+
+    func releaseFile(_ url: URL) {
+        files.release(url)
+    }
+
     private let namespaceLock = NSLock()
     private var cacheNamespace = "demo"
 

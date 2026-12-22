@@ -76,8 +76,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return true
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let mainWindow = mainWindowController?.window, !mainWindow.isVisible {
+            mainWindowController?.showWindow(nil)
+            mainWindow.makeKeyAndOrderFront(nil)
+        }
+        return true
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        return (mainWindowController?.confirmDiscardingChanges() ?? true) ? .terminateNow : .terminateCancel
+        let mainOK = mainWindowController?.confirmDiscardingChanges() ?? true
+        let previewOK = PreviewWindowManager.shared.confirmDiscardingChanges()
+        return (mainOK && previewOK) ? .terminateNow : .terminateCancel
+    }
+
+    private var activePreviewController: PreviewWindowController? {
+        NSApp.keyWindow?.windowController as? PreviewWindowController
     }
 
     private func screenshotOutputArgument() -> String? {
@@ -244,7 +258,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let isBlocked = mainWindowController?.window?.attachedSheet != nil
 
         switch menuItem.action {
-        case #selector(exportCurrentDocument), #selector(printCurrentDocument):
+        case #selector(exportCurrentDocument):
+            return hasOpenDocument && !isBlocked
+        case #selector(printCurrentDocument):
+            if let preview = activePreviewController { return preview.canPrint }
             return hasOpenDocument && !isBlocked
         case #selector(toggleInspector):
             return hasOpenDocument
@@ -262,7 +279,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return state.canGoForward && !isBlocked
         case #selector(setGridMode), #selector(setListMode):
             return !hasOpenDocument && state.destination.isDocumentListDestination
-        case #selector(openLogin), #selector(openDemoMode), #selector(focusSearch),
+        case #selector(focusSearch):
+            if activePreviewController != nil { return true }
+            return !isBlocked
+        case #selector(openLogin), #selector(openDemoMode),
              #selector(goDashboard), #selector(goInbox), #selector(goAllDocuments), #selector(goStudiumCalendar),
              #selector(goStudiumEvents), #selector(goStudiumProblems), #selector(goStudiumSettings),
              #selector(goSettings), #selector(goTasks), #selector(goTrash), #selector(goManage):
@@ -289,9 +309,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func openDemoMode() { state.activateDemoMode() }
     @objc private func logout() { mainWindowController?.handleLogout() }
     @objc private func uploadDocuments() { mainWindowController?.presentUploadDialog(initialURLs: []) }
-    @objc private func printCurrentDocument() { mainWindowController?.printCurrentDocument() }
+    @objc private func printCurrentDocument() {
+        if let preview = activePreviewController {
+            preview.printDocument()
+            return
+        }
+        mainWindowController?.printCurrentDocument()
+    }
     @objc private func refreshData() { state.refreshAll() }
-    @objc private func focusSearch() { mainWindowController?.focusSearchField() }
+    @objc private func focusSearch() {
+        if let preview = activePreviewController {
+            preview.focusSearchField()
+            return
+        }
+        mainWindowController?.focusSearchField()
+    }
     @objc private func setGridMode() { state.displayMode = .grid }
     @objc private func setListMode() { state.displayMode = .list }
     @objc private func toggleSidebar() { state.isSidebarCollapsed.toggle() }
