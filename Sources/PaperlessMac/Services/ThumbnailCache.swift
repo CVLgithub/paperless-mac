@@ -147,9 +147,10 @@ final class ThumbnailCache {
                 case .success(let data):
                     self.decodeQueue.addOperation {
                         guard !token.isCancelled else { return }
-                        try? data.write(to: diskURL, options: .atomic)
                         let image = Self.downsampledImage(from: data, maxPixelSize: maxPixelSize)
                         if let image = image {
+                            // Only keep what can be displayed; a broken answer must not stick on disk.
+                            try? data.write(to: diskURL, options: .atomic)
                             let cost = Int(image.size.width * image.size.height * 4)
                             self.memoryCache.setObject(image, forKey: keyString as NSString, cost: cost)
                         }
@@ -167,7 +168,37 @@ final class ThumbnailCache {
         return token
     }
 
+    /// Bytes on disk; call off the main thread.
+    func diskUsage() -> Int64 {
+        return FileManager.default.totalFileSize(in: diskDirectory)
+    }
+
+    private static func webPImage(from data: Data, maxPixelSize: Int) -> NSImage? {
+        guard let bitmap = WebPDecoder.decode(data, maxPixelSize: maxPixelSize),
+              let provider = CGDataProvider(data: bitmap.rgba as CFData),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let cgImage = CGImage(
+                width: bitmap.width,
+                height: bitmap.height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: bitmap.width * 4,
+                space: space,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+              ) else {
+            return nil
+        }
+        return NSImage(cgImage: cgImage, size: NSSize(width: bitmap.width, height: bitmap.height))
+    }
+
     private static func downsampledImage(from data: Data, maxPixelSize: CGFloat) -> NSImage? {
+        if WebPDecoder.isWebP(data) {
+            return webPImage(from: data, maxPixelSize: max(64, Int(maxPixelSize)))
+        }
         let sourceOptions: [CFString: Any] = [
             kCGImageSourceShouldCache: false
         ]
@@ -184,5 +215,16 @@ final class ThumbnailCache {
             return NSImage(data: data)
         }
         return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    }
+}
+
+extension FileManager {
+    func totalFileSize(in directory: URL) -> Int64 {
+        guard let files = enumerator(at: directory, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in files {
+            total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        return total
     }
 }

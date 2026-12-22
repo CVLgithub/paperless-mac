@@ -12,8 +12,16 @@ let package = Package(
         .executable(name: "PaperlessMac", targets: ["PaperlessMac"])
     ],
     targets: [
+        // Vendored libwebp decoder: macOS decodes WebP only from version 11 on.
+        .target(
+            name: "CWebPDecoder",
+            path: "Sources/CWebPDecoder",
+            exclude: ["COPYING", "PATENTS", "README.md"],
+            cSettings: [.headerSearchPath(".")]
+        ),
         .target(
             name: "PaperlessCore",
+            dependencies: ["CWebPDecoder"],
             path: "Sources/PaperlessCore"
         ),
         .executableTarget(

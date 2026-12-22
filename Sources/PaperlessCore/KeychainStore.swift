@@ -87,6 +87,7 @@ public final class AppPreferences {
         static let username = "paperless.username"
         static let glassEnabled = "paperless.glassEnabled"
         static let displayMode = "paperless.displayMode"
+        static let appearance = "paperless.appearance"
     }
 
     private let defaults: UserDefaults
@@ -126,5 +127,10 @@ public final class AppPreferences {
     public var displayMode: String {
         get { defaults.string(forKey: Keys.displayMode) ?? "grid" }
         set { defaults.set(newValue, forKey: Keys.displayMode) }
+    }
+
+    public var appearance: String {
+        get { defaults.string(forKey: Keys.appearance) ?? "system" }
+        set { defaults.set(newValue, forKey: Keys.appearance) }
     }
 }

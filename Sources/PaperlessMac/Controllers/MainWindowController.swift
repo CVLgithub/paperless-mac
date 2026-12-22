@@ -28,6 +28,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let studiumEventsVC: StudiumEventsViewController
     private let studiumProblemsVC: StudiumProblemsViewController
     private let studiumSettingsVC: StudiumSettingsViewController
+    private let settingsVC: SettingsViewController
 
     // Overlays & Banners
     private let fileDropOverlay = FileDropOverlayView()
@@ -64,7 +65,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         var saveViewClosure: (() -> Void)?
         var hostWindowClosure: (() -> NSWindow?)?
 
-        self.sidebarVC = SidebarViewController(
+        self.sidebarVC = SidebarViewController(state: state)
+
+        self.settingsVC = SettingsViewController(
             state: state,
             onConnectRequest: { openLoginClosure?() },
             onLogoutRequest: { logoutClosure?() }
@@ -242,7 +245,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             studiumCalendarVC.view,
             studiumEventsVC.view,
             studiumProblemsVC.view,
-            studiumSettingsVC.view
+            studiumSettingsVC.view,
+            settingsVC.view
         ]
         for pv in pageViews {
             pv.isHidden = true
@@ -441,6 +445,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let studiumNeedsLoad = (studiumKey != shownStudiumKey)
         shownStudiumKey = studiumKey
 
+        let settingsWereHidden = settingsVC.view.isHidden
+
         // Hide all workspaces first
         dashboardVC.view.isHidden = true
         listWorkspace.isHidden = true
@@ -452,6 +458,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         studiumEventsVC.view.isHidden = true
         studiumProblemsVC.view.isHidden = true
         studiumSettingsVC.view.isHidden = true
+        settingsVC.view.isHidden = (inDetail || state.destination != .settings)
 
         sidebarVC.refresh()
         topBar.refresh()
@@ -502,6 +509,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             case .studiumSettings:
                 studiumSettingsVC.view.isHidden = false
                 if studiumNeedsLoad { studiumSettingsVC.refresh() }
+            case .settings:
+                settingsVC.refresh()
+                if settingsWereHidden { settingsVC.updateStorage() }
             }
         }
 
@@ -722,6 +732,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                         self.refreshAllUI()
                                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                                             snap("08-management-light.png")
+
+                                            // 8b. Settings, plus the collapsed sidebar in both appearances
+                                            self.state.selectDestination(.settings)
+                                            self.refreshAllUI()
+                                            snap("08b-settings-light.png")
+                                            self.settingsVC.scrollToEnd()
+                                            snap("08b2-settings-end-light.png")
+                                            assert(window.contentView?.bounds.width == 1320, "A page must not resize the window")
+                                            self.state.isSidebarCollapsed = true
+                                            self.state.selectDestination(.inbox)
+                                            snap("08c-sidebar-collapsed-light.png")
+                                            window.appearance = NSAppearance(named: .darkAqua)
+                                            self.state.selectDestination(.settings)
+                                            self.refreshAllUI()
+                                            snap("08d-settings-collapsed-dark.png")
+                                            window.appearance = NSAppearance(named: .aqua)
+                                            self.state.isSidebarCollapsed = false
 
                                             // 9. + 10. Smallest window: nothing may overlap or be cut off
                                             window.setContentSize(NSSize(width: 960, height: 620))

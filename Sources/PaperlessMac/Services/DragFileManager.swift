@@ -289,6 +289,11 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         completionHandler(capturedError)
     }
 
+    /// Bytes on disk; call off the main thread.
+    func diskUsage() -> Int64 {
+        return FileManager.default.totalFileSize(in: cacheRoot)
+    }
+
     func clearCache() {
         try? FileManager.default.removeItem(at: cacheRoot)
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
