@@ -290,10 +290,22 @@ final class AppState {
         }
     }
 
-    var isInspectorOpen: Bool = true {
+    /// D10: a column of its own in wide windows, floating and closed at first in narrow ones.
+    private var inspector = InspectorVisibility() {
         didSet {
-            if isInspectorOpen != oldValue { notifyChange(.layout) }
+            if inspector != oldValue { notifyChange(.layout) }
         }
+    }
+
+    var isInspectorOpen: Bool {
+        get { inspector.isOpen }
+        set { inspector.setOpen(newValue) }
+    }
+
+    var isInspectorFloating: Bool { inspector.isFloating }
+
+    func setWindowWidth(_ width: CGFloat) {
+        inspector.setWindowWidth(width)
     }
 
     // Documents & Pagination
@@ -312,7 +324,11 @@ final class AppState {
     private(set) var errorMessage: String?
 
     // Detail View
-    private(set) var openDocument: PaperlessDocument?
+    private(set) var openDocument: PaperlessDocument? {
+        didSet {
+            if openDocument == nil { inspector.documentClosed() }
+        }
+    }
 
     // Navigation History (T1)
     private struct NavigationSnapshot: Equatable {
@@ -2509,6 +2525,24 @@ final class AppState {
         case .customFields:
             apiClient.createCustomField(payload, completion: deliverTaxonomyChange(to: completion))
         }
+    }
+
+    /// Makes a tag and tells which one it became, so that it can be given to a document right away.
+    func createTag(named name: String, completion: @escaping (Result<Tag, PaperlessAPIError>) -> Void) {
+        let payload = TaxonomyPayload(name: name)
+        if isDemoMode {
+            DispatchQueue.main.async {
+                let tag = self.demoStore.createTag(payload)
+                self.syncFromDemoStore()
+                self.notifyChange()
+                completion(.success(tag))
+            }
+            return
+        }
+        apiClient.createTag(payload, completion: deliver(to: completion, onSuccess: { state, tag in
+            state.applyLookup(\.tags, .success(state.tags.filter { $0.id != tag.id } + [tag]))
+            state.reloadTaxonomies()
+        }))
     }
 
     func updateTaxonomy(

@@ -1905,6 +1905,13 @@ public enum DateFormatting {
         return formatter
     }()
 
+    private static let dateTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.dateFormat = "dd.MM.yyyy, HH:mm"
+        return formatter
+    }()
+
     private static let dateOnlyParser: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -1987,6 +1994,15 @@ public enum DateFormatting {
         if displayTexts.count >= cacheLimit { displayTexts.removeAll(keepingCapacity: true) }
         displayTexts[raw] = text
         return text
+    }
+
+    /// `22.12.2026, 09:30`, or only the date if there is no time of day.
+    public static func formatGermanDateTime(_ raw: String?) -> String {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), raw.count > 10,
+              let date = parsePaperlessDate(raw) else { return formatMediumGermanDate(raw) }
+        lock.lock()
+        defer { lock.unlock() }
+        return dateTimeFormatter.string(from: date)
     }
 
     public static func formatISO8601(_ date: Date) -> String {

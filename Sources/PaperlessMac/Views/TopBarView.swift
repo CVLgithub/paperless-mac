@@ -4,14 +4,13 @@ import PaperlessCore
 /// Sticky top header bar backed by a single large `GlassSurfaceView` (82 % canvas tint, no bottom hairline: T6).
 /// Hosts Back/Forward history pill (T1), pill search field (B1/T2), upload progress ring (T7),
 /// version inbox bell with badge (B6/T4), white view toggle (T4), selection toggle (T5),
-/// primary Upload / Connect CTA (T3), and detail toolbar controls (G7: 34 pt height).
+/// primary Upload / Connect CTA (T3). An open document has its own controls there (D9): path, save
+/// buttons while there are changes, neighbours, actions and the inspector, all 34 pt high (G7).
 final class TopBarView: NSView, NSPopoverDelegate {
     private let state: AppState
     private let onConnectRequest: () -> Void
-    private let onExportDocument: () -> Void
     private let onUploadRequest: () -> Void
-    private let onPrintDocument: () -> Void
-    private let onPreviewDocument: () -> Void
+    private let onDetailAction: (DetailAction, NSView) -> Void
 
     private let glassBackground = GlassSurfaceView(
         material: .headerView,
@@ -28,9 +27,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
     private let historyBackButton = PillGroupItemButton(icon: .chevronLeft, iconSize: 13)
     private let historyForwardButton = PillGroupItemButton(icon: .chevronRight, iconSize: 13)
 
-    private let breadcrumbParentButton = NSButton()
-    private let breadcrumbSepLabel = NSTextField(labelWithString: "›")
-    private let breadcrumbTitleLabel = NSTextField(labelWithString: "")
+    private let breadcrumb = BreadcrumbView()
 
     // Right controls (list / general mode):
     // Upload Ring (only while active) · Search · Bell · View Toggle · Auswählen · Hochladen / Verbinden…
@@ -70,36 +67,20 @@ final class TopBarView: NSView, NSPopoverDelegate {
 
     // Right controls (detail mode)
     private let detailRightStack = NSStackView()
-    private let prevDocButton = PillIconButton(
-        icon: .chevronLeft,
-        title: nil,
-        style: .surface,
-        height: RedesignTheme.topbarControlHeight
+    private let discardButton = PillTextButton(title: "Verwerfen", style: .neutral, height: RedesignTheme.topbarControlHeight)
+    private let saveButton = PillTextButton(title: "Speichern", style: .primary, height: RedesignTheme.topbarControlHeight)
+    private let saveAndNextButton = PillTextButton(
+        title: TopBarView.saveAndNextTitle, style: .neutral, height: RedesignTheme.topbarControlHeight
     )
-    private let nextDocButton = PillIconButton(
-        icon: .chevronRight,
-        title: nil,
-        style: .surface,
-        height: RedesignTheme.topbarControlHeight
-    )
-    private let previewWindowButton = PillIconButton(
-        icon: .eye,
-        title: nil,
-        style: .surface,
-        height: RedesignTheme.topbarControlHeight
-    )
-    private let printButton = PillIconButton(
-        icon: .print,
-        title: nil,
-        style: .surface,
-        height: RedesignTheme.topbarControlHeight
-    )
-    private let exportButton = PillIconButton(
-        icon: .exportFile,
-        title: "Export",
-        style: .surface,
-        height: RedesignTheme.topbarControlHeight
-    )
+    private let neighboursPill = SurfacePillGroupView(height: RedesignTheme.topbarControlHeight)
+    private let prevDocButton = PillGroupItemButton(icon: .chevronUp, iconSize: 13)
+    private let nextDocButton = PillGroupItemButton(icon: .chevronDown, iconSize: 13)
+    private let actionsPill = SurfacePillGroupView(height: RedesignTheme.topbarControlHeight)
+    private let previewWindowButton = PillGroupItemButton(icon: .eye)
+    private let exportButton = PillGroupItemButton(icon: .exportFile)
+    private let shareButton = PillGroupItemButton(icon: .upload)
+    private let trashButton = PillGroupItemButton(icon: .trash, tint: RedesignTheme.danger)
+    private let moreButton = PillGroupItemButton(icon: .more)
     private let inspectorButton = PillIconButton(
         icon: .inspector,
         title: nil,
@@ -119,21 +100,21 @@ final class TopBarView: NSView, NSPopoverDelegate {
     private var shownDisplayMode: DisplayMode?
     private var lastAvailableWidth: CGFloat = 0
     private var isCompactUpload = false
+    private var editingState = DetailEditingState()
+    private static let saveAndNextTitle = "Speichern & Weiter"
+    /// Narrower headers have no room for the long title of the button.
+    private static let compactDetailWidth: CGFloat = 900
 
     init(
         state: AppState,
         onConnectRequest: @escaping () -> Void,
-        onExportDocument: @escaping () -> Void,
         onUploadRequest: @escaping () -> Void,
-        onPrintDocument: @escaping () -> Void,
-        onPreviewDocument: @escaping () -> Void
+        onDetailAction: @escaping (DetailAction, NSView) -> Void
     ) {
         self.state = state
         self.onConnectRequest = onConnectRequest
-        self.onExportDocument = onExportDocument
         self.onUploadRequest = onUploadRequest
-        self.onPrintDocument = onPrintDocument
-        self.onPreviewDocument = onPreviewDocument
+        self.onDetailAction = onDetailAction
         super.init(frame: .zero)
         setup()
     }
@@ -171,9 +152,8 @@ final class TopBarView: NSView, NSPopoverDelegate {
         }
 
         // Detail vs List controls
-        for view in [breadcrumbParentButton, breadcrumbSepLabel, breadcrumbTitleLabel, detailRightStack] as [NSView] {
-            view.setIsHidden(!inDetail)
-        }
+        breadcrumb.setIsHidden(!inDetail)
+        detailRightStack.setIsHidden(!inDetail)
         // Keep the entire list right stack (including PillSearchField's inner NSTextField)
         // hidden in detail view so inspector focus checks target the inspector fields.
         listRightStack.setIsHidden(inDetail)
@@ -199,8 +179,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
             updateSearchField()
             updateViewToggleAppearance()
         } else if let doc = state.openDocument {
-            setBreadcrumbParentTitle(state.pageTitle)
-            breadcrumbTitleLabel.setText(doc.displayTitle)
+            breadcrumb.show(parent: state.pageTitle, title: doc.displayTitle)
             if prevDocButton.isEnabled != state.canNavigatePreviousDocument {
                 prevDocButton.isEnabled = state.canNavigatePreviousDocument
             }
@@ -240,23 +219,25 @@ final class TopBarView: NSView, NSPopoverDelegate {
         searchField.stringValue = state.searchText
     }
 
-    private func setBreadcrumbParentTitle(_ title: String) {
-        guard breadcrumbParentButton.title != title else { return }
-        breadcrumbParentButton.title = title
-        breadcrumbParentButton.attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-                .foregroundColor: RedesignTheme.textSecondary
-            ]
-        )
-        breadcrumbParentButton.setAccessibilityLabel("Zurück zu \(title)")
+    /// Save buttons are there only while there is something to save (D5).
+    func showEditing(_ next: DetailEditingState) {
+        guard next != editingState else { return }
+        editingState = next
+        discardButton.setIsHidden(!next.hasChanges)
+        saveButton.setIsHidden(!next.hasChanges)
+        saveAndNextButton.setIsHidden(!next.hasChanges || !next.hasNext)
+        for button in [discardButton, saveButton, saveAndNextButton] {
+            button.isEnabled = !next.isSaving
+            button.alphaValue = next.isSaving ? 0.5 : 1
+        }
+        saveButton.setTitle(next.isSaving ? "Speichert …" : "Speichern")
     }
 
     /// Narrow windows collapse Upload to icon-only only when space is genuinely tight
     /// (e.g. 960 pt window while an upload progress pill is also shown).
     func updateCompactMode(availableWidth: CGFloat) {
         lastAvailableWidth = availableWidth
+        saveAndNextButton.setTitle(availableWidth < Self.compactDetailWidth ? "& Weiter" : Self.saveAndNextTitle)
         applyCompactUploadTitle()
     }
 
@@ -292,25 +273,9 @@ final class TopBarView: NSView, NSPopoverDelegate {
         historyForwardButton.action = #selector(historyForwardClicked)
         historyPill.addItem(historyForwardButton)
 
-        // Detail breadcrumb (clickable parent + separator + document title)
-        breadcrumbParentButton.isBordered = false
-        breadcrumbParentButton.toolTip = "Zurück zur Liste (Esc)"
-        breadcrumbParentButton.target = self
-        breadcrumbParentButton.action = #selector(backToListClicked)
-        breadcrumbParentButton.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(breadcrumbParentButton)
-
-        breadcrumbSepLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        breadcrumbSepLabel.textColor = RedesignTheme.textTertiary
-        breadcrumbSepLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(breadcrumbSepLabel)
-
-        breadcrumbTitleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-        breadcrumbTitleLabel.textColor = RedesignTheme.textPrimary
-        breadcrumbTitleLabel.lineBreakMode = .byTruncatingTail
-        breadcrumbTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        breadcrumbTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(breadcrumbTitleLabel)
+        breadcrumb.onOpenParent = { [weak self] in self?.state.closeDocumentDetail() }
+        breadcrumb.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(breadcrumb)
 
         // Right stack (list / general mode)
         listRightStack.orientation = .horizontal
@@ -395,40 +360,45 @@ final class TopBarView: NSView, NSPopoverDelegate {
         detailRightStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(detailRightStack)
 
-        prevDocButton.toolTip = "Vorheriges Dokument"
-        prevDocButton.setAccessibilityLabel("Vorheriges Dokument")
-        prevDocButton.target = self
-        prevDocButton.action = #selector(prevDocClicked)
-        prevDocButton.translatesAutoresizingMaskIntoConstraints = false
-        detailRightStack.addArrangedSubview(prevDocButton)
+        for (button, action, tooltip) in [
+            (discardButton, #selector(discardClicked), "Alle Änderungen an diesem Dokument zurücknehmen"),
+            (saveButton, #selector(saveClicked), "Änderungen speichern (⌘S)"),
+            (saveAndNextButton, #selector(saveAndNextClicked), "Speichern und das nächste Dokument öffnen")
+        ] {
+            button.toolTip = tooltip
+            button.target = self
+            button.action = action
+            button.isHidden = true
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.heightAnchor.constraint(equalToConstant: RedesignTheme.topbarControlHeight).isActive = true
+            detailRightStack.addArrangedSubview(button)
+        }
+        saveAndNextButton.setAccessibilityLabel(Self.saveAndNextTitle)
 
-        nextDocButton.toolTip = "Nächstes Dokument"
-        nextDocButton.setAccessibilityLabel("Nächstes Dokument")
-        nextDocButton.target = self
-        nextDocButton.action = #selector(nextDocClicked)
-        nextDocButton.translatesAutoresizingMaskIntoConstraints = false
-        detailRightStack.addArrangedSubview(nextDocButton)
-
-        previewWindowButton.toolTip = "In eigenem Fenster öffnen"
-        previewWindowButton.setAccessibilityLabel("PDF in eigenem Fenster öffnen")
-        previewWindowButton.target = self
-        previewWindowButton.action = #selector(previewWindowClicked)
-        previewWindowButton.translatesAutoresizingMaskIntoConstraints = false
-        detailRightStack.addArrangedSubview(previewWindowButton)
-
-        printButton.toolTip = "Drucken (⌘P)"
-        printButton.setAccessibilityLabel("Drucken")
-        printButton.target = self
-        printButton.action = #selector(printClicked)
-        printButton.translatesAutoresizingMaskIntoConstraints = false
-        detailRightStack.addArrangedSubview(printButton)
-
-        exportButton.toolTip = "PDF exportieren (⌘E)"
-        exportButton.setAccessibilityLabel("PDF exportieren")
-        exportButton.target = self
-        exportButton.action = #selector(exportClicked)
-        exportButton.translatesAutoresizingMaskIntoConstraints = false
-        detailRightStack.addArrangedSubview(exportButton)
+        for (pill, name, items) in [
+            (neighboursPill, "Dokumente der Liste", [
+                (prevDocButton, #selector(prevDocClicked), "Vorheriges Dokument"),
+                (nextDocButton, #selector(nextDocClicked), "Nächstes Dokument")
+            ]),
+            (actionsPill, "Aktionen", [
+                (previewWindowButton, #selector(previewWindowClicked), "Im PDF-Fenster öffnen"),
+                (exportButton, #selector(exportClicked), "Laden und sichern (⌘E)"),
+                (shareButton, #selector(shareClicked), "Teilen"),
+                (trashButton, #selector(trashClicked), "In den Papierkorb verschieben"),
+                (moreButton, #selector(moreClicked), "Weitere Aktionen")
+            ])
+        ] as [(SurfacePillGroupView, String, [(PillGroupItemButton, Selector, String)])] {
+            pill.setAccessibilityLabel(name)
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            for (button, action, tooltip) in items {
+                button.toolTip = tooltip
+                button.setAccessibilityLabel(tooltip)
+                button.target = self
+                button.action = action
+                pill.addItem(button)
+            }
+            detailRightStack.addArrangedSubview(pill)
+        }
 
         inspectorButton.toolTip = "Inspektor ein-/ausblenden (⌥⌘I)"
         inspectorButton.setAccessibilityLabel("Inspektor ein-/ausblenden")
@@ -443,6 +413,8 @@ final class TopBarView: NSView, NSPopoverDelegate {
         searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let h = RedesignTheme.topbarControlHeight
+        let breadcrumbEnd = breadcrumb.trailingAnchor.constraint(equalTo: detailRightStack.leadingAnchor, constant: -12)
+        breadcrumbEnd.priority = .defaultLow
 
         NSLayoutConstraint.activate([
             glassBackground.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -454,16 +426,12 @@ final class TopBarView: NSView, NSPopoverDelegate {
             historyPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             historyPill.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            // Left: Detail breadcrumb next to history pill
-            breadcrumbParentButton.leadingAnchor.constraint(equalTo: historyPill.trailingAnchor, constant: 12),
-            breadcrumbParentButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            breadcrumbSepLabel.leadingAnchor.constraint(equalTo: breadcrumbParentButton.trailingAnchor, constant: 6),
-            breadcrumbSepLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            breadcrumbTitleLabel.leadingAnchor.constraint(equalTo: breadcrumbSepLabel.trailingAnchor, constant: 6),
-            breadcrumbTitleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            breadcrumbTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: detailRightStack.leadingAnchor, constant: -12),
+            // Left: path of the document. It gets what the buttons leave and never widens the window.
+            breadcrumb.leadingAnchor.constraint(equalTo: historyPill.trailingAnchor, constant: 12),
+            breadcrumb.topAnchor.constraint(equalTo: topAnchor),
+            breadcrumb.bottomAnchor.constraint(equalTo: bottomAnchor),
+            breadcrumb.widthAnchor.constraint(greaterThanOrEqualToConstant: 0),
+            breadcrumbEnd,
 
             // Right: List mode stack (never overlaps history pill)
             listRightStack.leadingAnchor.constraint(greaterThanOrEqualTo: historyPill.trailingAnchor, constant: 12),
@@ -484,15 +452,6 @@ final class TopBarView: NSView, NSPopoverDelegate {
             detailRightStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
             detailRightStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            prevDocButton.widthAnchor.constraint(equalToConstant: h),
-            prevDocButton.heightAnchor.constraint(equalToConstant: h),
-            nextDocButton.widthAnchor.constraint(equalToConstant: h),
-            nextDocButton.heightAnchor.constraint(equalToConstant: h),
-            previewWindowButton.widthAnchor.constraint(equalToConstant: h),
-            previewWindowButton.heightAnchor.constraint(equalToConstant: h),
-            printButton.widthAnchor.constraint(equalToConstant: h),
-            printButton.heightAnchor.constraint(equalToConstant: h),
-            exportButton.heightAnchor.constraint(equalToConstant: h),
             inspectorButton.widthAnchor.constraint(equalToConstant: h),
             inspectorButton.heightAnchor.constraint(equalToConstant: h)
         ])
@@ -516,7 +475,6 @@ final class TopBarView: NSView, NSPopoverDelegate {
 
     @objc private func historyBackClicked() { state.goBack() }
     @objc private func historyForwardClicked() { state.goForward() }
-    @objc private func backToListClicked() { state.closeDocumentDetail() }
     @objc private func gridClicked() { state.displayMode = .grid }
     @objc private func listClicked() { state.displayMode = .list }
     @objc private func selectModeClicked() { state.toggleSelectionMode() }
@@ -524,9 +482,19 @@ final class TopBarView: NSView, NSPopoverDelegate {
     @objc private func uploadClicked() { onUploadRequest() }
     @objc private func prevDocClicked() { state.openPreviousDocument() }
     @objc private func nextDocClicked() { state.openNextDocument() }
-    @objc private func previewWindowClicked() { onPreviewDocument() }
-    @objc private func printClicked() { onPrintDocument() }
-    @objc private func exportClicked() { onExportDocument() }
+    @objc private func previewWindowClicked() { onDetailAction(.preview, previewWindowButton) }
+    @objc private func exportClicked() { onDetailAction(.export, exportButton) }
+    @objc private func shareClicked() { onDetailAction(.share, shareButton) }
+    @objc private func trashClicked() { onDetailAction(.trash, trashButton) }
+    @objc private func discardClicked() { onDetailAction(.discard, discardButton) }
+    @objc private func saveClicked() { onDetailAction(.save, saveButton) }
+    @objc private func saveAndNextClicked() { onDetailAction(.saveAndNext, saveAndNextButton) }
+    /// The button stays highlighted while its menu is open.
+    @objc private func moreClicked() {
+        moreButton.isActiveState = true
+        onDetailAction(.more, moreButton)
+        moreButton.isActiveState = false
+    }
     @objc private func inspectorClicked() { state.isInspectorOpen.toggle() }
 
     @objc private func uploadProgressPillClicked() {
@@ -642,5 +610,19 @@ final class TopBarView: NSView, NSPopoverDelegate {
             versionInboxPopoverVC = nil
             versionInboxButton.isActiveState = false
         }
+    }
+
+    // MARK: - Checks in the Demo
+
+    var demoSaveTitles: [String] {
+        [discardButton, saveButton, saveAndNextButton].filter { !$0.isHiddenOrHasHiddenAncestor }.map { $0.title }
+    }
+
+    func openMoreMenuForDemo() { moreClicked() }
+
+    /// Visible controls of an open document, from left to right.
+    var demoDetailControls: [NSView] {
+        [historyPill, breadcrumb, discardButton, saveButton, saveAndNextButton, neighboursPill, actionsPill, inspectorButton]
+            .filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 }

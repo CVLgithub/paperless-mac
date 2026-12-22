@@ -69,7 +69,7 @@ enum PDFAnnotationBuilder {
             annotation.contents = text
             annotation.font = NSFont.systemFont(ofSize: CGFloat(fontSize), weight: .medium)
             annotation.fontColor = baseColor
-            annotation.color = NSColor.white.withAlphaComponent(0.90)
+            annotation.color = .clear
             let border = PDFBorder()
             border.lineWidth = 0
             annotation.border = border
@@ -146,6 +146,8 @@ final class PDFPageWorker {
     enum Source {
         case file(URL)
         case data(Data)
+        /// Read page by page as needed, for previews of files that are never written.
+        case mappedFile(URL, password: String?)
     }
 
     private let queue: OperationQueue = {
@@ -165,6 +167,9 @@ final class PDFPageWorker {
             switch source {
             case .file(let url): document = (try? Data(contentsOf: url)).flatMap { PDFDocument(data: $0) }
             case .data(let data): document = PDFDocument(data: data)
+            case .mappedFile(let url, let password):
+                document = (try? Data(contentsOf: url, options: .mappedIfSafe)).flatMap { PDFDocument(data: $0) }
+                if document?.isLocked == true, let password = password { document?.unlock(withPassword: password) }
             }
             guard let opened = document, !opened.isLocked, opened.pageCount == pageCount else { return }
             self?.sourceDocument = opened
@@ -181,10 +186,19 @@ final class PDFPageWorker {
         size: NSSize,
         completion: @escaping (NSImage?) -> Void
     ) -> Operation {
+        render(completion) { $0.editedPage(content)?.thumbnail(of: size, for: .cropBox) }
+    }
+
+    /// Preview of a page as it is in the file.
+    func renderThumbnail(ofPage index: Int, size: NSSize, completion: @escaping (NSImage?) -> Void) -> Operation {
+        render(completion) { $0.sourceDocument?.page(at: index)?.thumbnail(of: size, for: .cropBox) }
+    }
+
+    private func render(_ completion: @escaping (NSImage?) -> Void, _ draw: @escaping (PDFPageWorker) -> NSImage?) -> Operation {
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak self, weak operation] in
             guard let self = self, let operation = operation, !operation.isCancelled else { return }
-            let image = self.editedPage(content)?.thumbnail(of: size, for: .cropBox)
+            let image = draw(self)
             DispatchQueue.main.async {
                 if !operation.isCancelled { completion(image) }
             }

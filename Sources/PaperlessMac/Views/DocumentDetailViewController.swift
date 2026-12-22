@@ -2,41 +2,35 @@ import AppKit
 import PDFKit
 import PaperlessCore
 
-/// Native PDFKit document viewer with floating frosted-glass controls, older-version banner,
-/// password-PDF unlock overlay, PDF page editor sheet, and a full 5-tab editable inspector
-/// (Details, Notes, Versions, OCR Content, Info & History + Share Links).
-final class DocumentDetailViewController: NSViewController,
-    NSTextFieldDelegate,
-    NSSearchFieldDelegate,
-    NSTextViewDelegate,
-    NSMenuDelegate {
+/// What the buttons in the header show about the document being edited (D5, D9).
+struct DetailEditingState: Equatable {
+    var hasChanges = false
+    var isSaving = false
+    /// There is another document in the list to go on with.
+    var hasNext = false
+}
 
-    private enum InspectorTab: Int, CaseIterable {
-        case details = 0
-        case notes = 1
-        case versions = 2
-        case content = 3
-        case info = 4
+/// Buttons in the header that belong to the open document (D9).
+enum DetailAction {
+    case preview, export, share, trash, more
+    case discard, save, saveAndNext
+}
 
-        var title: String {
-            switch self {
-            case .details: return "Details"
-            case .notes: return "Notizen"
-            case .versions: return "Versionen"
-            case .content: return "Inhalt"
-            case .info: return "Info"
-            }
-        }
+/// The open document next to its inspector: one page with everything that can be edited, and two
+/// pages behind it for the recognized text and the file (D1–D10).
+final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, NSSharingServicePickerDelegate {
+
+    enum InspectorPage {
+        case details, content, info
     }
 
-    /// Parts of the inspector outside the details tab. They are filled only while their tab is shown.
+    /// Parts of the inspector that are filled only while they can be seen.
     private enum InspectorSection: CaseIterable {
         case notes, versions, content, metadata, shareLinks, history
 
-        var tab: InspectorTab {
+        var page: InspectorPage {
             switch self {
-            case .notes: return .notes
-            case .versions: return .versions
+            case .notes, .versions: return .details
             case .content: return .content
             case .metadata, .shareLinks, .history: return .info
             }
@@ -44,17 +38,9 @@ final class DocumentDetailViewController: NSViewController,
     }
 
     private struct Lookups: Equatable {
-        let tags: [Tag]
         let correspondents: [Correspondent]
         let documentTypes: [DocumentType]
         let storagePaths: [StoragePath]
-        let customFields: [CustomField]
-    }
-
-    private struct TagChip: Equatable {
-        let id: Int
-        let name: String
-        let color: String?
     }
 
     /// What a click on a suggestion changes.
@@ -71,46 +57,27 @@ final class DocumentDetailViewController: NSViewController,
             case .documentType(_, let name): return "Typ: \(name)"
             case .storagePath(_, let name): return "Pfad: \(name)"
             case .tag(_, let name): return "+ Tag: \(name)"
-            case .date(let date): return "Datum: \(DateFormatting.formatMediumGermanDate(date))"
-            }
-        }
-    }
-
-    /// Contents of the downloaded file, read off the main thread.
-    private enum ViewerContent {
-        case pdf(PDFDocument)
-        case image(PDFDocument)
-        case text(String)
-        case unsupported
-
-        init(contentsOf url: URL) {
-            if let pdf = PDFDocument(url: url) {
-                self = .pdf(pdf)
-            } else if let image = NSImage(contentsOf: url), let page = PDFPage(image: image) {
-                let document = PDFDocument()
-                document.insert(page, at: 0)
-                self = .image(document)
-            } else if let text = try? String(contentsOf: url, encoding: .utf8) {
-                self = .text(text)
-            } else {
-                self = .unsupported
+            case .date(let date): return "Datum: \(GermanDateInput.displayText(for: date))"
             }
         }
     }
 
     private static let viewerQueue = DispatchQueue(label: "de.cvl.paperless-mac.viewer", qos: .userInitiated)
+    private static let pageInset: CGFloat = 18
+    /// Width of everything on the pages of the inspector.
+    private static let contentWidth: CGFloat = RedesignTheme.inspectorWidth - 2 * pageInset
 
-    private let detailInspectorWidth: CGFloat = RedesignTheme.inspectorWidth
+    /// Tells the header whether there is something to save.
+    var onEditingStateChange: ((DetailEditingState) -> Void)?
 
     private let state: AppState
-    private let onExportDocument: () -> Void
     private let studiumSectionBuilder: ((PaperlessDocument) -> NSView?)?
 
     private var currentDocument: PaperlessDocument?
     private var loadedLocalFileURL: URL? {
         didSet { DragFileManager.shared.viewedFile = loadedLocalFileURL }
     }
-    private var lockedPDFDocument: PDFDocument?
+    private var shownPageCount: Int?
 
     // Version & file variant state
     private var documentVersions: [DocumentVersionInfo] = []
@@ -135,236 +102,148 @@ final class DocumentDetailViewController: NSViewController,
     private var isContentComplete = false {
         didSet { ocrTextView.isEditable = isContentComplete }
     }
-    private var isPopulatingForm: Bool = false
-    private var activeTab: InspectorTab = .details
-    private var builtTabs: Set<InspectorTab> = [.details]
+    private var activePage: InspectorPage = .details
     private var staleSections = Set(InspectorSection.allCases)
-    /// History and share links are fetched when their tab is opened.
+    private var isVisibilityCheckScheduled = false
+    /// History and share links are fetched when their page is opened.
     private var isInfoLoaded = false
     /// Counts the files shown, so a late one never replaces a newer one.
     private var viewerGeneration = 0
 
     // What the inspector shows. It is rebuilt only where this differs from the draft.
     private var shownLookups: Lookups?
-    private var lookupEntries: (correspondents: [PopUpMenuFiller.Entry], documentTypes: [PopUpMenuFiller.Entry], storagePaths: [PopUpMenuFiller.Entry]) = ([], [], [])
-    private var shownTagChips: [TagChip]?
+    private var lookupEntries: (correspondents: [ChoiceEntry], documentTypes: [ChoiceEntry], storagePaths: [ChoiceEntry]) = ([], [], [])
     private var shownSuggestions: [Suggestion]?
     private var shownCustomFields: (values: [CustomFieldInstance], definitions: [CustomField])?
-    private var customFieldInputs: [Int: CustomFieldTextField] = [:]
-    private var shownInspectorOpen: Bool?
-    private var tabTitles: [InspectorTab: String] = [:]
+    private var customFieldInputs: [Int: TextValueView] = [:]
+    private var shownInspector: (isOpen: Bool, isFloating: Bool)?
+    private var shownEditingState = DetailEditingState()
 
     // OCR search state
     private var ocrMatchRanges: [NSRange] = []
     private var ocrCurrentMatchIndex: Int = 0
 
-    // MARK: - Viewer Stage Views
+    // MARK: - Views
 
-    private let viewerStage = NSView()
-
-    // Older version banner
-    private let versionBanner = NSView()
-    private var versionBannerHeightConstraint: NSLayoutConstraint?
-    private let versionBannerBottomLine = NSView()
-    private let versionBannerIcon = NSImageView()
-    private let versionBannerLabel = NSTextField(labelWithString: "")
-    private let versionBannerResetButton = PillTextButton(title: "Zur aktuellen Version", primary: false)
-
-    private let viewerContentContainer = NSView()
-    private let thumbnailStrip = PDFThumbnailView()
-    private var thumbnailStripWidthConstraint: NSLayoutConstraint?
-    private let pdfView = PDFView()
-    private let fallbackTextView = OverlayScrollView()
-    private let fallbackTextContent = NSTextView()
-    private let loadingLabel = NSTextField(labelWithString: "Dokument wird geladen …")
-
-    // Password-protected PDF overlay
-    private let passwordOverlayCard = NSView()
-    private let passwordLockIcon = NSImageView()
-    private let passwordTitleLabel = NSTextField(labelWithString: "Dieses PDF ist passwortgeschützt")
-    private let passwordSubtitleLabel = NSTextField(wrappingLabelWithString: "Gib das Passwort ein, um den Inhalt anzuzeigen.")
-    private let passwordField = NSSecureTextField()
-    private let passwordErrorLabel = NSTextField(wrappingLabelWithString: "")
-    private let passwordUnlockButton = PillTextButton(title: "Entsperren", primary: true)
-
-    // Floating Glass Bottom Pill (single NSVisualEffectView)
-    private let viewerPill = GlassSurfaceView(
-        material: .hudWindow,
-        blendingMode: .withinWindow,
-        glassTint: RedesignTheme.bgGlassStrong,
-        solidFallback: RedesignTheme.bgGlassStrongSolid,
-        borderColor: RedesignTheme.borderSubtle,
-        cornerRadius: 19,
-        showsBorder: true
-    )
-    private let prevPageBtn = NSButton()
-    private let pageStatusLabel = NSTextField(labelWithString: "1 / 1")
-    private let nextPageBtn = NSButton()
-    private let zoomOutBtn = NSButton()
-    private let zoomLabel = NSTextField(labelWithString: "100 %")
-    private let zoomInBtn = NSButton()
-    private let zoomFitBtn = NSButton()
-    private let variantSegment = NSSegmentedControl()
-    private let printBtn = NSButton()
-    private let similarDocsBtn = NSButton()
-    private var pillDividers: [NSView] = []
-
-    // MARK: - Right Inspector Views (single NSVisualEffectView)
-
-    private let inspectorPanel = GlassSurfaceView(
-        material: .sidebar,
-        blendingMode: .withinWindow,
-        glassTint: RedesignTheme.bgSidebarGlassTint,
-        solidFallback: RedesignTheme.bgInspectorSolid,
-        borderColor: RedesignTheme.borderSubtle,
+    private let rootView = DetailRootView()
+    private lazy var viewer = DocumentViewerView(isGlassEnabled: state.isGlassEnabled)
+    private let inspector = FloatingSurfaceView(
         cornerRadius: RedesignTheme.radiusXL,
-        showsBorder: true
+        shadow: RedesignTheme.Shadow.panel,
+        glass: GlassSurfaceView(
+            material: .sidebar,
+            blendingMode: .withinWindow,
+            glassTint: RedesignTheme.bgSidebarGlassTint,
+            solidFallback: RedesignTheme.bgInspectorSolid,
+            borderColor: RedesignTheme.borderSubtle,
+            cornerRadius: RedesignTheme.radiusXL,
+            showsBorder: true
+        )
     )
-    private var inspectorWidthConstraint: NSLayoutConstraint?
-    private var stageTrailingToInspectorConstraint: NSLayoutConstraint?
-    private var stageTrailingToEdgeConstraint: NSLayoutConstraint?
 
-    // Inspector tab bar
-    private let tabBarContainer = NSView()
-    private let tabBarDivider = NSView()
-    private var tabButtons: [InspectorTab: NSButton] = [:]
-
-    // Tab content containers
-    private let tabContentArea = NSView()
-
-    // Details tab
+    // Details page
     private let detailsScroll = OverlayScrollView()
     private let detailsStack = NSStackView()
-    private let dragChip = DraggableFileChipView()
-    private let exportQuickBtn = PillTextButton(title: "Exportieren…", primary: false)
-    private let revealQuickBtn = PillTextButton(title: "Im Finder", primary: false)
-    private let similarQuickBtn = PillTextButton(title: "Ähnliche", primary: false)
+    private let titleEditor = TitleEditorView(width: DocumentDetailViewController.contentWidth)
+    private let fileRow = DraggableFileChipView()
+
+    private let correspondentChoice = ChoiceButton(style: .inline, placeholder: "Keiner", accessibilityLabel: "Korrespondent")
+    private let documentTypeChoice = ChoiceButton(style: .inline, placeholder: "Keiner", accessibilityLabel: "Dokumenttyp")
+    private let createdDateView = DateValueView(isOptional: false, accessibilityLabel: "Ausstellungsdatum")
+    private let storagePathChoice = ChoiceButton(style: .inline, placeholder: "Keiner", accessibilityLabel: "Speicherpfad")
+    private let asnView = TextValueView(placeholder: "Keine", accessibilityLabel: "Archivnummer")
+    private let nextAsnButton = PillTextButton(title: "Nächste", style: .neutral, height: 22)
+    private let addedView = StaticValueView()
 
     private let suggestionsContainer = NSView()
     private let suggestionsStack = NSStackView()
 
-    private let titleField = NSTextField()
-    private let createdDateField = NSTextField()
-    private let correspondentPopup = NSPopUpButton()
-    private let documentTypePopup = NSPopUpButton()
-    private let storagePathPopup = NSPopUpButton()
-    private let asnField = NSTextField()
-    private let nextAsnButton = PillTextButton(title: "Nächste", primary: false)
-    private let tagsContainer = NSStackView()
-    private let addTagPopup = NSPopUpButton()
-    private let customFieldsStack = NSStackView()
-    private let addCustomFieldPopup = NSPopUpButton()
-    private let studiumSlotStack = NSStackView()
+    private let studiumDivider = DocumentDetailViewController.makeDivider()
+    private let studiumSlot = NSStackView()
     private var studiumView: NSView?
-    private lazy var correspondentMenu = PopUpMenuFiller(correspondentPopup, placeholder: "Keiner")
-    private lazy var documentTypeMenu = PopUpMenuFiller(documentTypePopup, placeholder: "Keiner")
-    private lazy var storagePathMenu = PopUpMenuFiller(storagePathPopup, placeholder: "Keiner")
 
-    // Notes tab
-    private let notesScroll = OverlayScrollView()
-    private let notesStack = NSStackView()
+    private let tagFlow = TagFlowView(width: DocumentDetailViewController.contentWidth)
+    private lazy var tagPopover = ChoicePopover()
+
+    private let addFieldButton = PillIconButton(icon: .plus, title: "Feld", style: .accentSoft, height: 25, iconSize: 10)
+    private let customFieldRows = ValueRowsView()
+    private let noCustomFieldsLabel = NSTextField(labelWithString: "Keine eigenen Felder zugewiesen")
+    private lazy var fieldPopover = ChoicePopover()
+
+    private let notesHeading = SectionHeadingView("Notizen")
+    private let notesBody = NSStackView()
     private let noteInputScroll = OverlayScrollView()
-    private let noteInputView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 78))
-    private let addNoteButton = PillTextButton(title: "Notiz hinzufügen", primary: true)
+    private let noteInputView = NSTextView(frame: NSRect(x: 0, y: 0, width: 280, height: 58))
+    private let addNoteButton = PillTextButton(title: "Notiz hinzufügen", style: .neutral, height: 28)
     private let notesListStack = NSStackView()
 
-    // Versions tab
-    private let versionsScroll = OverlayScrollView()
-    private let versionsView: DocumentVersionsView
+    private let addVersionButton = PillIconButton(icon: .plus, title: "Neue Version…", style: .neutral, height: 25, iconSize: 10)
+    private lazy var versionsHeading = SectionHeadingView("Versionen", button: addVersionButton)
+    private let versionsBody = NSStackView()
+    private var versionsView: DocumentVersionsView?
 
-    // OCR Content tab
-    private let ocrContainer = NSView()
-    private let ocrSearchField = NSSearchField()
+    // OCR text page
+    private var contentPage: NSView?
+    private let ocrSearchField = PillSearchField(placeholder: "Im Text suchen", height: 32)
     private let ocrMatchLabel = NSTextField(labelWithString: "")
-    private let ocrPrevMatchBtn = NSButton()
-    private let ocrNextMatchBtn = NSButton()
+    private let ocrPrevMatchBtn = PillGroupItemButton(icon: .chevronUp, iconSize: 12, size: 24)
+    private let ocrNextMatchBtn = PillGroupItemButton(icon: .chevronDown, iconSize: 12, size: 24)
     private let ocrScroll = OverlayScrollView()
-    private let ocrTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+    private let ocrTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 280, height: 300))
 
-    // Info & History tab
-    private let infoScroll = OverlayScrollView()
-    private let infoStack = NSStackView()
+    // Info & history page
+    private var infoPage: OverlayScrollView?
     private let metadataStack = NSStackView()
+    private let shareHeading = SectionHeadingView("Freigabelinks")
     private let shareLinksListStack = NSStackView()
-    private let shareVersionPopup = NSPopUpButton()
-    private let shareExpirationPopup = NSPopUpButton()
-    private let createShareLinkBtn = PillTextButton(title: "Link erstellen", primary: true)
+    private let shareVersionChoice = ChoiceButton(style: .pill, placeholder: "", allowsEmpty: false, accessibilityLabel: "Datei für den Freigabelink")
+    private let shareExpirationChoice = ChoiceButton(style: .pill, placeholder: "", allowsEmpty: false, accessibilityLabel: "Gültigkeit des Freigabelinks")
+    private var shareFileVersion = ShareLinkFileVersion.archive
+    private var shareDays = 7
+    private let createShareLinkBtn = PillTextButton(title: "Link erstellen", style: .primary)
     private let historyListStack = NSStackView()
-
-    // Sticky Inspector Footer
-    private let footerDivider = NSView()
-    private let footerContainer = NSView()
-    private let dirtyIndicatorLabel = NSTextField(labelWithString: "")
-    private let discardButton = PillTextButton(title: "Verwerfen", primary: false)
-    private let saveButton = PillTextButton(title: "Speichern", primary: true)
-    private let saveNextButton = PillTextButton(title: "Speichern & Weiter", primary: false)
-    private let trashButton = PillIconButton(icon: .trash, title: nil)
+    private var sharingPicker: NSSharingServicePicker?
+    /// The menu of the header while it is open.
+    private(set) var openMenu: NSMenu?
 
     // MARK: - Init
 
-    init(
-        state: AppState,
-        onExportDocument: @escaping () -> Void,
-        studiumSectionBuilder: ((PaperlessDocument) -> NSView?)? = nil
-    ) {
+    init(state: AppState, studiumSectionBuilder: ((PaperlessDocument) -> NSView?)? = nil) {
         self.state = state
-        self.onExportDocument = onExportDocument
         self.studiumSectionBuilder = studiumSectionBuilder
-        self.versionsView = DocumentVersionsView(state: state)
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     // MARK: - Lifecycle
 
     override func loadView() {
-        let root = DetailAppearanceRootView()
-        root.onAppearanceChange = { [weak self] in
-            self?.applyColors()
+        rootView.addSubview(viewer)
+        rootView.addSubview(inspector)
+        rootView.onLayout = { [weak self] in self?.placeColumns() }
+        rootView.onAppearanceChange = { [weak self] in self?.applyColors() }
+        view = rootView
+
+        inspector.glass.isGlassEnabled = state.isGlassEnabled
+        viewer.onShowLatestVersion = { [weak self] in
+            guard let self = self, let latest = self.latestVersionId else { return }
+            self.selectVersion(latest)
         }
-        self.view = root
+        viewer.onPagesShown = { [weak self] pages in
+            self?.shownPageCount = pages
+            self?.updateFileRow()
+        }
 
-        setupViewerStage(in: root)
-        setupInspector(in: root)
-
-        let stageToInspector = viewerStage.trailingAnchor.constraint(equalTo: inspectorPanel.leadingAnchor, constant: -14)
-        let stageToEdge = viewerStage.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16)
-        stageTrailingToInspectorConstraint = stageToInspector
-        stageTrailingToEdgeConstraint = stageToEdge
-
-        let inspWidth = inspectorPanel.widthAnchor.constraint(equalToConstant: detailInspectorWidth)
-        inspectorWidthConstraint = inspWidth
-
-        NSLayoutConstraint.activate([
-            viewerStage.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
-            viewerStage.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            viewerStage.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
-
-            inspectorPanel.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
-            inspectorPanel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            inspectorPanel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
-            inspWidth
-        ])
-
+        setupDetailsPage()
         updateInspectorVisibility()
-        selectInspectorTab(.details)
         applyColors()
 
         state.confirmLeavingDocument = { [weak self] in self?.confirmDiscardingChanges() ?? true }
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(pdfPageOrScaleChanged),
-            name: .PDFViewPageChanged,
-            object: pdfView
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(pdfPageOrScaleChanged),
-            name: .PDFViewScaleChanged,
-            object: pdfView
-        )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(documentFileDidChange(_:)),
@@ -373,15 +252,11 @@ final class DocumentDetailViewController: NSViewController,
         )
     }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
     // MARK: - Public API
 
     func updateGlass(_ enabled: Bool) {
-        viewerPill.isGlassEnabled = enabled
-        inspectorPanel.isGlassEnabled = enabled
+        viewer.updateGlass(enabled)
+        inspector.glass.isGlassEnabled = enabled
     }
 
     /// Forgets the shown document once it is closed, so reopening it loads everything afresh.
@@ -413,10 +288,12 @@ final class DocumentDetailViewController: NSViewController,
             originalDraft = nil
             draft = nil
             loadedLocalFileURL = nil
-            lockedPDFDocument = nil
+            shownPageCount = nil
             viewerGeneration += 1
-            pdfView.document = nil
-            passwordOverlayCard.isHidden = true
+            viewer.clear()
+            // The next document starts with its details again.
+            showPage(.details)
+            updateEditingState()
             return
         }
 
@@ -459,7 +336,7 @@ final class DocumentDetailViewController: NSViewController,
     }
 
     func printCurrentDocument() {
-        guard let pdfDoc = pdfView.document, !pdfDoc.isLocked else {
+        guard let pdfDoc = viewer.shownDocument, !pdfDoc.isLocked else {
             state.showToast("Kein entsperrtes PDF zum Drucken geladen.", isError: true)
             return
         }
@@ -484,475 +361,279 @@ final class DocumentDetailViewController: NSViewController,
         return orig != cur
     }
 
-    // MARK: - Viewer Stage Setup
+    // MARK: - Columns (D10)
 
-    private func setupViewerStage(in root: NSView) {
-        viewerStage.wantsLayer = true
-        viewerStage.layer?.cornerRadius = RedesignTheme.radiusXL
-        viewerStage.layer?.masksToBounds = true
-        viewerStage.layer?.borderWidth = 1
-        viewerStage.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(viewerStage)
-
-        // Older version banner at top of viewer stage
-        versionBanner.wantsLayer = true
-        versionBanner.isHidden = true
-        versionBanner.translatesAutoresizingMaskIntoConstraints = false
-        viewerStage.addSubview(versionBanner)
-
-        versionBannerIcon.image = VectorIcons.icon(.clock, size: 14, template: true)
-        versionBannerIcon.contentTintColor = RedesignTheme.warning
-        versionBannerIcon.translatesAutoresizingMaskIntoConstraints = false
-        versionBanner.addSubview(versionBannerIcon)
-
-        versionBannerLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        versionBannerLabel.textColor = RedesignTheme.textPrimary
-        versionBannerLabel.lineBreakMode = .byTruncatingTail
-        versionBannerLabel.translatesAutoresizingMaskIntoConstraints = false
-        versionBanner.addSubview(versionBannerLabel)
-
-        versionBannerResetButton.target = self
-        versionBannerResetButton.action = #selector(switchToLatestVersionClicked)
-        versionBannerResetButton.translatesAutoresizingMaskIntoConstraints = false
-        versionBanner.addSubview(versionBannerResetButton)
-
-        versionBannerBottomLine.wantsLayer = true
-        versionBannerBottomLine.translatesAutoresizingMaskIntoConstraints = false
-        versionBanner.addSubview(versionBannerBottomLine)
-
-        let bannerH = versionBanner.heightAnchor.constraint(equalToConstant: 0)
-        versionBannerHeightConstraint = bannerH
-
-        // Viewer content area below banner
-        viewerContentContainer.translatesAutoresizingMaskIntoConstraints = false
-        viewerStage.addSubview(viewerContentContainer)
-
-        thumbnailStrip.pdfView = pdfView
-        thumbnailStrip.thumbnailSize = NSSize(width: 52, height: 70)
-        thumbnailStrip.backgroundColor = .clear
-        thumbnailStrip.translatesAutoresizingMaskIntoConstraints = false
-        viewerContentContainer.addSubview(thumbnailStrip)
-
-        pdfView.displayMode = .singlePageContinuous
-        pdfView.displaysPageBreaks = true
-        pdfView.autoScales = true
-        pdfView.backgroundColor = RedesignTheme.bgViewerCanvas
-        pdfView.translatesAutoresizingMaskIntoConstraints = false
-        viewerContentContainer.addSubview(pdfView)
-
-        fallbackTextContent.isEditable = false
-        fallbackTextContent.font = NSFont.userFixedPitchFont(ofSize: 12.5)
-        fallbackTextContent.textContainerInset = NSSize(width: 20, height: 20)
-        fallbackTextView.documentView = fallbackTextContent
-        fallbackTextView.hasVerticalScroller = true
-        fallbackTextView.borderType = .noBorder
-        fallbackTextView.isHidden = true
-        fallbackTextView.translatesAutoresizingMaskIntoConstraints = false
-        viewerContentContainer.addSubview(fallbackTextView)
-
-        loadingLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        loadingLabel.textColor = RedesignTheme.textSecondary
-        loadingLabel.alignment = .center
-        loadingLabel.translatesAutoresizingMaskIntoConstraints = false
-        viewerContentContainer.addSubview(loadingLabel)
-
-        setupPasswordOverlay(in: viewerContentContainer)
-        setupViewerPill(in: viewerContentContainer)
-
-        let stripW = thumbnailStrip.widthAnchor.constraint(equalToConstant: 80)
-        thumbnailStripWidthConstraint = stripW
-
-        NSLayoutConstraint.activate([
-            versionBanner.topAnchor.constraint(equalTo: viewerStage.topAnchor),
-            versionBanner.leadingAnchor.constraint(equalTo: viewerStage.leadingAnchor),
-            versionBanner.trailingAnchor.constraint(equalTo: viewerStage.trailingAnchor),
-            bannerH,
-
-            versionBannerIcon.leadingAnchor.constraint(equalTo: versionBanner.leadingAnchor, constant: 14),
-            versionBannerIcon.centerYAnchor.constraint(equalTo: versionBanner.centerYAnchor),
-            versionBannerIcon.widthAnchor.constraint(equalToConstant: 15),
-            versionBannerIcon.heightAnchor.constraint(equalToConstant: 15),
-
-            versionBannerLabel.leadingAnchor.constraint(equalTo: versionBannerIcon.trailingAnchor, constant: 8),
-            versionBannerLabel.centerYAnchor.constraint(equalTo: versionBanner.centerYAnchor),
-            versionBannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: versionBannerResetButton.leadingAnchor, constant: -10),
-
-            versionBannerResetButton.trailingAnchor.constraint(equalTo: versionBanner.trailingAnchor, constant: -12),
-            versionBannerResetButton.centerYAnchor.constraint(equalTo: versionBanner.centerYAnchor),
-            versionBannerResetButton.heightAnchor.constraint(equalToConstant: 26),
-
-            versionBannerBottomLine.leadingAnchor.constraint(equalTo: versionBanner.leadingAnchor),
-            versionBannerBottomLine.trailingAnchor.constraint(equalTo: versionBanner.trailingAnchor),
-            versionBannerBottomLine.bottomAnchor.constraint(equalTo: versionBanner.bottomAnchor),
-            versionBannerBottomLine.heightAnchor.constraint(equalToConstant: 1),
-
-            viewerContentContainer.topAnchor.constraint(equalTo: versionBanner.bottomAnchor),
-            viewerContentContainer.leadingAnchor.constraint(equalTo: viewerStage.leadingAnchor),
-            viewerContentContainer.trailingAnchor.constraint(equalTo: viewerStage.trailingAnchor),
-            viewerContentContainer.bottomAnchor.constraint(equalTo: viewerStage.bottomAnchor),
-
-            thumbnailStrip.topAnchor.constraint(equalTo: viewerContentContainer.topAnchor, constant: 8),
-            thumbnailStrip.leadingAnchor.constraint(equalTo: viewerContentContainer.leadingAnchor, constant: 4),
-            thumbnailStrip.bottomAnchor.constraint(equalTo: viewerContentContainer.bottomAnchor, constant: -8),
-            stripW,
-
-            pdfView.topAnchor.constraint(equalTo: viewerContentContainer.topAnchor),
-            pdfView.leadingAnchor.constraint(equalTo: thumbnailStrip.trailingAnchor),
-            pdfView.trailingAnchor.constraint(equalTo: viewerContentContainer.trailingAnchor),
-            pdfView.bottomAnchor.constraint(equalTo: viewerContentContainer.bottomAnchor),
-
-            fallbackTextView.topAnchor.constraint(equalTo: viewerContentContainer.topAnchor, constant: 12),
-            fallbackTextView.leadingAnchor.constraint(equalTo: viewerContentContainer.leadingAnchor, constant: 12),
-            fallbackTextView.trailingAnchor.constraint(equalTo: viewerContentContainer.trailingAnchor, constant: -12),
-            fallbackTextView.bottomAnchor.constraint(equalTo: viewerContentContainer.bottomAnchor, constant: -12),
-
-            loadingLabel.centerXAnchor.constraint(equalTo: pdfView.centerXAnchor),
-            loadingLabel.centerYAnchor.constraint(equalTo: pdfView.centerYAnchor)
-        ])
+    /// By frame, not by constraints: those of a hidden page would still keep the window from getting narrower.
+    private func placeColumns() {
+        let layout = DetailLayout.compute(
+            size: view.bounds.size, inspectorWidth: RedesignTheme.inspectorWidth,
+            isInspectorOpen: state.isInspectorOpen, isFloating: state.isInspectorFloating
+        )
+        let stage = view.roundedToPixels(layout.stage), column = view.roundedToPixels(layout.inspector)
+        if viewer.frame != stage { viewer.frame = stage }
+        if inspector.frame != column { inspector.frame = column }
+        viewer.coveredWidth = state.isInspectorOpen && state.isInspectorFloating ? max(0, stage.maxX - column.minX) : 0
     }
 
-    private func setupPasswordOverlay(in container: NSView) {
-        passwordOverlayCard.wantsLayer = true
-        passwordOverlayCard.layer?.cornerRadius = RedesignTheme.radiusLG
-        passwordOverlayCard.layer?.borderWidth = 1
-        passwordOverlayCard.isHidden = true
-        passwordOverlayCard.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(passwordOverlayCard)
+    private func updateInspectorVisibility() {
+        let next = (isOpen: state.isInspectorOpen, isFloating: state.isInspectorFloating)
+        if let shown = shownInspector, shown == next { return }
+        let isAppearing = next.isOpen && shownInspector?.isOpen == false
+        shownInspector = next
+        inspector.isHidden = !next.isOpen
+        view.needsLayout = true
+        scheduleVisibilityCheck()
+        if isAppearing {
+            Motion.fadeIn(inspector)
+            Motion.slide(inspector, fromX: 24)
+        }
+    }
 
-        let stack = NSStackView()
+    // MARK: - Pages of the Inspector
+
+    /// Opens a page behind the details, and the inspector if need be.
+    func openSubpage(_ page: InspectorPage) {
+        state.isInspectorOpen = true
+        showPage(page)
+    }
+
+    private func showPage(_ page: InspectorPage) {
+        guard page != activePage else { return }
+        activePage = page
+        if page == .content, contentPage == nil { setupContentPage() }
+        if page == .info, infoPage == nil { setupInfoPage() }
+        let pages: [(page: InspectorPage, view: NSView?)] = [(.details, detailsScroll), (.content, contentPage), (.info, infoPage)]
+        pages.forEach { $0.view?.isHidden = $0.page != page }
+        applyColors()
+        staleSections.filter { $0.page == page }.forEach(update)
+        if page == .info { loadInfoIfNeeded() }
+        if let shown = pages.first(where: { $0.page == page })?.view {
+            shown.wantsLayer = true
+            Motion.fadeIn(shown)
+        }
+    }
+
+    /// Brings a section up to date, right away if it can be seen, otherwise when it comes into sight.
+    private func update(_ section: InspectorSection) {
+        staleSections.insert(section)
+        if section.page == .details {
+            scheduleVisibilityCheck()
+        } else if section.page == activePage {
+            fill(section)
+        }
+    }
+
+    private func fill(_ section: InspectorSection) {
+        staleSections.remove(section)
+        switch section {
+        case .notes:
+            if notesBody.arrangedSubviews.isEmpty { setupNotesBody() }
+            rebuildNotesListUI()
+        case .versions:
+            guard let doc = currentDocument else { return }
+            makeVersionsView().configure(document: doc, versions: documentVersions, selectedVersionId: selectedVersionId)
+        case .content:
+            let content = draft?.content ?? ""
+            if ocrTextView.string != content { ocrTextView.string = content }
+        case .metadata:
+            rebuildMetadataUI()
+        case .shareLinks:
+            rebuildShareLinksUI()
+        case .history:
+            rebuildHistoryUI()
+        }
+    }
+
+    /// Notes and versions are at the end of a long page. They are built when somebody gets there.
+    @objc private func scheduleVisibilityCheck() {
+        guard !isVisibilityCheckScheduled else { return }
+        isVisibilityCheckScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.isVisibilityCheckScheduled = false
+            self.fillVisibleSections()
+        }
+    }
+
+    private func fillVisibleSections() {
+        guard activePage == .details, currentDocument != nil, view.window != nil, !inspector.isHiddenOrHasHiddenAncestor else { return }
+        let visible = detailsScroll.contentView.bounds
+        for (section, heading) in [(.notes, notesHeading), (.versions, versionsHeading)] as [(InspectorSection, NSView)]
+        where staleSections.contains(section) {
+            let frame = heading.convert(heading.bounds, to: detailsScroll.documentView)
+            if frame.height > 0, frame.minY < visible.maxY { fill(section) }
+        }
+    }
+
+    // MARK: - Details Page
+
+    private static func makeDivider() -> NSView {
+        let line = HairlineView()
+        line.translatesAutoresizingMaskIntoConstraints = false
+        line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        return line
+    }
+
+    /// A page that scrolls. Everything on it is as wide as the page; only heights are left to be found.
+    private func makeScrollPage(_ scroll: OverlayScrollView, stack: NSStackView) {
         stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 22, left: 24, bottom: 22, right: 24)
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.detachesHiddenViews = true
+        stack.edgeInsets = NSEdgeInsets(top: Self.pageInset, left: Self.pageInset, bottom: Self.pageInset, right: Self.pageInset)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        passwordOverlayCard.addSubview(stack)
 
-        passwordLockIcon.image = VectorIcons.icon(.lock, size: 28, template: true)
-        passwordLockIcon.contentTintColor = RedesignTheme.accentText
-        stack.addArrangedSubview(passwordLockIcon)
+        let content = FlippedInspectorView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        content.postsFrameChangedNotifications = true
 
-        passwordTitleLabel.font = NSFont.systemFont(ofSize: 15, weight: .bold)
-        passwordTitleLabel.textColor = RedesignTheme.textPrimary
-        passwordTitleLabel.alignment = .center
-        stack.addArrangedSubview(passwordTitleLabel)
-
-        passwordSubtitleLabel.font = NSFont.systemFont(ofSize: 12.5)
-        passwordSubtitleLabel.textColor = RedesignTheme.textSecondary
-        passwordSubtitleLabel.alignment = .center
-        passwordSubtitleLabel.preferredMaxLayoutWidth = 260
-        stack.addArrangedSubview(passwordSubtitleLabel)
-
-        passwordField.placeholderString = "Passwort eingeben"
-        passwordField.font = NSFont.systemFont(ofSize: 13)
-        passwordField.delegate = self
-        passwordField.target = self
-        passwordField.action = #selector(unlockPDFClicked)
-        passwordField.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(passwordField)
-
-        passwordErrorLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        passwordErrorLabel.textColor = RedesignTheme.danger
-        passwordErrorLabel.alignment = .center
-        passwordErrorLabel.isHidden = true
-        passwordErrorLabel.preferredMaxLayoutWidth = 260
-        stack.addArrangedSubview(passwordErrorLabel)
-
-        passwordUnlockButton.target = self
-        passwordUnlockButton.action = #selector(unlockPDFClicked)
-        stack.addArrangedSubview(passwordUnlockButton)
+        scroll.documentView = content
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        addPage(scroll)
 
         NSLayoutConstraint.activate([
-            passwordOverlayCard.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            passwordOverlayCard.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            passwordOverlayCard.widthAnchor.constraint(equalToConstant: 320),
-
-            stack.topAnchor.constraint(equalTo: passwordOverlayCard.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: passwordOverlayCard.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: passwordOverlayCard.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: passwordOverlayCard.bottomAnchor),
-
-            passwordField.widthAnchor.constraint(equalToConstant: 256)
+            content.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            content.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            content.widthAnchor.constraint(equalToConstant: RedesignTheme.inspectorWidth),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
     }
 
-    private func setupViewerPill(in container: NSView) {
-        viewerPill.isGlassEnabled = state.isGlassEnabled
-        viewerPill.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(viewerPill)
-
-        configureSmallPillButton(prevPageBtn, icon: .chevronLeft, tooltip: "Vorherige Seite", action: #selector(prevPage))
-        configureSmallPillButton(nextPageBtn, icon: .chevronRight, tooltip: "Nächste Seite", action: #selector(nextPage))
-        configureSmallPillButton(zoomOutBtn, icon: .minus, tooltip: "Verkleinern", action: #selector(zoomOut))
-        configureSmallPillButton(zoomInBtn, icon: .plus, tooltip: "Vergrößern", action: #selector(zoomIn))
-        configureSmallPillButton(zoomFitBtn, icon: .fitPage, tooltip: "An Fenster anpassen", action: #selector(zoomFit))
-        configureSmallPillButton(printBtn, icon: .print, tooltip: "Drucken (⌘P)", action: #selector(printClicked))
-        configureSmallPillButton(similarDocsBtn, icon: .sparkle, tooltip: "Ähnliche Dokumente anzeigen", action: #selector(similarDocsClicked))
-
-        pageStatusLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        pageStatusLabel.textColor = RedesignTheme.textPrimary
-
-        zoomLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        zoomLabel.textColor = RedesignTheme.textSecondary
-
-        variantSegment.segmentCount = 2
-        variantSegment.setLabel("Archiv", forSegment: 0)
-        variantSegment.setLabel("Original", forSegment: 1)
-        variantSegment.selectedSegment = 0
-        variantSegment.trackingMode = .selectOne
-        variantSegment.segmentStyle = .capsule
-        variantSegment.controlSize = .small
-        variantSegment.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        variantSegment.toolTip = "Zwischen Archivversion und Originaldatei umschalten"
-        variantSegment.target = self
-        variantSegment.action = #selector(variantSegmentChanged)
-
-        let div1 = makePillDivider()
-        let div2 = makePillDivider()
-        let div3 = makePillDivider()
-        pillDividers = [div1, div2, div3]
-
-        let pillStack = NSStackView(views: [
-            prevPageBtn, pageStatusLabel, nextPageBtn,
-            div1,
-            zoomOutBtn, zoomLabel, zoomInBtn, zoomFitBtn,
-            div2,
-            variantSegment,
-            div3,
-            printBtn, similarDocsBtn
-        ])
-        pillStack.orientation = .horizontal
-        pillStack.alignment = .centerY
-        pillStack.spacing = 4
-        pillStack.translatesAutoresizingMaskIntoConstraints = false
-        // In narrow windows drop the actions that are also available in the top bar/inspector.
-        pillStack.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        pillStack.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: 700), for: similarDocsBtn)
-        pillStack.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: 710), for: printBtn)
-        viewerPill.addSubview(pillStack)
-
-        NSLayoutConstraint.activate([
-            viewerPill.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            viewerPill.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 8),
-            viewerPill.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -8),
-            viewerPill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16),
-            viewerPill.heightAnchor.constraint(equalToConstant: 38),
-
-            pillStack.leadingAnchor.constraint(equalTo: viewerPill.leadingAnchor, constant: 10),
-            pillStack.trailingAnchor.constraint(equalTo: viewerPill.trailingAnchor, constant: -10),
-            pillStack.centerYAnchor.constraint(equalTo: viewerPill.centerYAnchor)
-        ])
+    /// The glass cuts pages off at its round corners.
+    private func addPage(_ page: NSView) {
+        page.frame = inspector.glass.bounds
+        page.autoresizingMask = [.width, .height]
+        inspector.glass.addSubview(page)
     }
 
-    private func makePillDivider() -> NSView {
-        let divider = NSView()
-        divider.wantsLayer = true
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            divider.widthAnchor.constraint(equalToConstant: 1),
-            divider.heightAnchor.constraint(equalToConstant: 16)
-        ])
-        return divider
+    private func add(_ view: NSView, to stack: NSStackView, spacingAfter: CGFloat? = nil) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
+        if let spacing = spacingAfter { stack.setCustomSpacing(spacing, after: view) }
     }
 
-    private func configureSmallPillButton(_ button: NSButton, icon: VectorIcons.Name, tooltip: String, action: Selector) {
-        button.isBordered = false
-        button.image = VectorIcons.icon(icon, size: 13, template: true)
-        button.contentTintColor = RedesignTheme.textPrimary
-        button.toolTip = tooltip
-        button.target = self
-        button.action = action
-        button.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: 24),
-            button.heightAnchor.constraint(equalToConstant: 24)
-        ])
-    }
+    private func setupDetailsPage() {
+        makeScrollPage(detailsScroll, stack: detailsStack)
+        detailsScroll.contentView.postsBoundsChangedNotifications = true
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(scheduleVisibilityCheck), name: NSView.boundsDidChangeNotification, object: detailsScroll.contentView)
+        center.addObserver(self, selector: #selector(scheduleVisibilityCheck), name: NSView.frameDidChangeNotification, object: detailsScroll.documentView)
 
-    // MARK: - Inspector Setup
-
-    private func setupInspector(in root: NSView) {
-        inspectorPanel.isGlassEnabled = state.isGlassEnabled
-        inspectorPanel.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(inspectorPanel)
-
-        setupInspectorTabBar(in: inspectorPanel)
-        setupInspectorFooter(in: inspectorPanel)
-
-        tabContentArea.translatesAutoresizingMaskIntoConstraints = false
-        inspectorPanel.addSubview(tabContentArea)
-
-        setupDetailsTab(in: tabContentArea)
-
-        NSLayoutConstraint.activate([
-            tabContentArea.topAnchor.constraint(equalTo: tabBarDivider.bottomAnchor),
-            tabContentArea.leadingAnchor.constraint(equalTo: inspectorPanel.leadingAnchor),
-            tabContentArea.trailingAnchor.constraint(equalTo: inspectorPanel.trailingAnchor),
-            tabContentArea.bottomAnchor.constraint(equalTo: footerDivider.topAnchor)
-        ])
-    }
-
-    private func setupInspectorTabBar(in panel: NSView) {
-        tabBarContainer.wantsLayer = true
-        tabBarContainer.layer?.cornerRadius = 11
-        tabBarContainer.translatesAutoresizingMaskIntoConstraints = false
-        panel.addSubview(tabBarContainer)
-
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.distribution = .fillProportionally
-        stack.alignment = .centerY
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        tabBarContainer.addSubview(stack)
-
-        for tab in InspectorTab.allCases {
-            let btn = NSButton()
-            btn.isBordered = false
-            btn.wantsLayer = true
-            btn.layer?.cornerRadius = 8
-            btn.title = tab.title
-            btn.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-            btn.tag = tab.rawValue
-            btn.target = self
-            btn.action = #selector(inspectorTabClicked(_:))
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            btn.heightAnchor.constraint(equalToConstant: 26).isActive = true
-            stack.addArrangedSubview(btn)
-            tabButtons[tab] = btn
+        let stack = detailsStack
+        func addDivider(_ divider: NSView = DocumentDetailViewController.makeDivider()) {
+            if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(16, after: last) }
+            add(divider, to: stack, spacingAfter: 16)
         }
 
-        tabBarDivider.wantsLayer = true
-        tabBarDivider.translatesAutoresizingMaskIntoConstraints = false
-        panel.addSubview(tabBarDivider)
+        // Title and file (D2, D3)
+        add(SectionHeadingView("Titel"), to: stack, spacingAfter: 4)
+        titleEditor.onChange = { [weak self] in
+            self?.draft?.title = $0
+            self?.updateEditingState()
+        }
+        add(titleEditor, to: stack, spacingAfter: 2)
+        add(fileRow, to: stack)
 
-        NSLayoutConstraint.activate([
-            tabBarContainer.topAnchor.constraint(equalTo: panel.topAnchor, constant: 10),
-            tabBarContainer.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 10),
-            tabBarContainer.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -10),
-            tabBarContainer.heightAnchor.constraint(equalToConstant: 32),
+        // Information (D3)
+        addDivider()
+        add(SectionHeadingView("Informationen"), to: stack, spacingAfter: 8)
+        setupInformationRows(in: stack)
+        setupSuggestions(in: stack)
 
-            stack.topAnchor.constraint(equalTo: tabBarContainer.topAnchor, constant: 3),
-            stack.bottomAnchor.constraint(equalTo: tabBarContainer.bottomAnchor, constant: -3),
-            stack.leadingAnchor.constraint(equalTo: tabBarContainer.leadingAnchor, constant: 3),
-            stack.trailingAnchor.constraint(equalTo: tabBarContainer.trailingAnchor, constant: -3),
+        // Study event, only if there is one to show
+        addDivider(studiumDivider)
+        studiumSlot.orientation = .vertical
+        studiumSlot.alignment = .leading
+        add(studiumSlot, to: stack)
+        studiumSlot.isHidden = true
+        studiumDivider.isHidden = true
 
-            tabBarDivider.topAnchor.constraint(equalTo: tabBarContainer.bottomAnchor, constant: 10),
-            tabBarDivider.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
-            tabBarDivider.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
-            tabBarDivider.heightAnchor.constraint(equalToConstant: 1)
-        ])
+        // Tags (D4)
+        addDivider()
+        add(SectionHeadingView("Tags"), to: stack, spacingAfter: 9)
+        tagFlow.onRemove = { [weak self] in self?.removeTag($0) }
+        tagFlow.addButton.target = self
+        tagFlow.addButton.action = #selector(addTagClicked)
+        add(tagFlow, to: stack)
+
+        // Custom fields
+        addDivider()
+        addFieldButton.setAccessibilityLabel("Eigenes Feld hinzufügen")
+        addFieldButton.target = self
+        addFieldButton.action = #selector(addFieldClicked)
+        add(SectionHeadingView("Eigene Felder", button: addFieldButton), to: stack, spacingAfter: 8)
+        noCustomFieldsLabel.font = ValueStyle.labelFont
+        noCustomFieldsLabel.textColor = RedesignTheme.textTertiary
+        add(noCustomFieldsLabel, to: stack)
+        add(customFieldRows, to: stack)
+
+        // Notes and versions get their contents later
+        addDivider()
+        add(notesHeading, to: stack)
+        for body in [notesBody, versionsBody] {
+            body.orientation = .vertical
+            body.alignment = .leading
+            body.spacing = 8
+            body.isHidden = true
+        }
+        add(notesBody, to: stack)
+
+        addDivider()
+        addVersionButton.toolTip = "Neue Dateiversion für dieses Dokument hochladen"
+        addVersionButton.target = self
+        addVersionButton.action = #selector(addVersionClicked)
+        add(versionsHeading, to: stack)
+        add(versionsBody, to: stack)
     }
 
-    private func setupInspectorFooter(in panel: NSView) {
-        footerDivider.wantsLayer = true
-        footerDivider.translatesAutoresizingMaskIntoConstraints = false
-        panel.addSubview(footerDivider)
+    private func setupInformationRows(in stack: NSStackView) {
+        correspondentChoice.onSelect = { [weak self] in self?.edit(\.correspondent, $0) }
+        documentTypeChoice.onSelect = { [weak self] in self?.edit(\.documentType, $0) }
+        storagePathChoice.onSelect = { [weak self] in self?.edit(\.storagePath, $0) }
+        createdDateView.onChange = { [weak self] in self?.edit(\.createdDate, $0) }
+        createdDateView.onEndEditing = { [weak self] in
+            // A document always has a date: an empty field means the one it had.
+            guard let self = self, let original = self.originalDraft, self.draft?.createdDate.isEmpty == true else { return }
+            self.draft?.createdDate = original.createdDate
+            self.showDraft()
+        }
+        asnView.onChange = { [weak self] in self?.edit(\.archiveSerialNumberText, $0) }
+        nextAsnButton.toolTip = "Nächste freie Archivnummer eintragen"
+        nextAsnButton.setAccessibilityLabel("Nächste freie Archivnummer eintragen")
+        nextAsnButton.target = self
+        nextAsnButton.action = #selector(fetchNextASNClicked)
 
-        footerContainer.translatesAutoresizingMaskIntoConstraints = false
-        panel.addSubview(footerContainer)
-
-        dirtyIndicatorLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        dirtyIndicatorLabel.textColor = RedesignTheme.warning
-        dirtyIndicatorLabel.stringValue = ""
-        dirtyIndicatorLabel.translatesAutoresizingMaskIntoConstraints = false
-        footerContainer.addSubview(dirtyIndicatorLabel)
-
-        discardButton.target = self
-        discardButton.action = #selector(discardChangesClicked)
-        discardButton.toolTip = "Ungespeicherte Änderungen verwerfen"
-
-        saveButton.target = self
-        saveButton.action = #selector(saveChangesClicked)
-        saveButton.toolTip = "Änderungen speichern"
-
-        saveNextButton.target = self
-        saveNextButton.action = #selector(saveAndNextClicked)
-        saveNextButton.toolTip = "Speichern und nächstes Dokument öffnen"
-
-        trashButton.contentTintColor = RedesignTheme.danger
-        trashButton.target = self
-        trashButton.action = #selector(moveToTrashClicked)
-        trashButton.toolTip = "Dokument in den Papierkorb verschieben"
-
-        let row1 = NSStackView(views: [saveButton, saveNextButton])
-        row1.orientation = .horizontal
-        row1.distribution = .fill
-        row1.alignment = .centerY
-        row1.spacing = 6
-        row1.translatesAutoresizingMaskIntoConstraints = false
-        footerContainer.addSubview(row1)
-
-        let row2Spacer = NSView()
-        row2Spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row2 = NSStackView(views: [discardButton, row2Spacer, trashButton])
-        row2.orientation = .horizontal
-        row2.alignment = .centerY
-        row2.spacing = 6
-        row2.translatesAutoresizingMaskIntoConstraints = false
-        footerContainer.addSubview(row2)
-
-        NSLayoutConstraint.activate([
-            footerDivider.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
-            footerDivider.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
-            footerDivider.bottomAnchor.constraint(equalTo: footerContainer.topAnchor),
-            footerDivider.heightAnchor.constraint(equalToConstant: 1),
-
-            footerContainer.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
-            footerContainer.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
-            footerContainer.bottomAnchor.constraint(equalTo: panel.bottomAnchor),
-
-            dirtyIndicatorLabel.topAnchor.constraint(equalTo: footerContainer.topAnchor, constant: 6),
-            dirtyIndicatorLabel.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor, constant: 12),
-            dirtyIndicatorLabel.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor, constant: -12),
-
-            row1.topAnchor.constraint(equalTo: dirtyIndicatorLabel.bottomAnchor, constant: 5),
-            row1.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor, constant: 12),
-            row1.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor, constant: -12),
-
-            row2.topAnchor.constraint(equalTo: row1.bottomAnchor, constant: 6),
-            row2.leadingAnchor.constraint(equalTo: footerContainer.leadingAnchor, constant: 12),
-            row2.trailingAnchor.constraint(equalTo: footerContainer.trailingAnchor, constant: -12),
-            row2.bottomAnchor.constraint(equalTo: footerContainer.bottomAnchor, constant: -10),
-
-            discardButton.heightAnchor.constraint(equalToConstant: 28),
-            saveButton.heightAnchor.constraint(equalToConstant: 30),
-            saveNextButton.heightAnchor.constraint(equalToConstant: 30),
-            trashButton.widthAnchor.constraint(equalToConstant: 28),
-            trashButton.heightAnchor.constraint(equalToConstant: 28)
+        let rows = ValueRowsView()
+        rows.show([
+            ValueRowView(label: "Korrespondent", control: correspondentChoice),
+            ValueRowView(label: "Dokumenttyp", control: documentTypeChoice),
+            ValueRowView(label: "Ausgestellt", control: createdDateView),
+            ValueRowView(label: "Speicherpfad", control: storagePathChoice),
+            ValueRowView(label: "Archivnummer", control: asnView, button: nextAsnButton),
+            ValueRowView(label: "Hinzugefügt", control: addedView)
         ])
+        add(rows, to: stack)
     }
 
-    // MARK: - Tab 1: Details
+    private func edit<Value: Equatable>(_ field: WritableKeyPath<DocumentDraft, Value>, _ value: Value) {
+        draft?[keyPath: field] = value
+        showSuggestions()
+        updateEditingState()
+    }
 
-    private func setupDetailsTab(in area: NSView) {
-        configureVerticalScroll(detailsScroll, stack: detailsStack, in: area)
-
-        // Draggable file chip
-        dragChip.translatesAutoresizingMaskIntoConstraints = false
-        detailsStack.addArrangedSubview(dragChip)
-        dragChip.widthAnchor.constraint(equalTo: detailsStack.widthAnchor, constant: -28).isActive = true
-
-        // Quick actions row
-        exportQuickBtn.target = self
-        exportQuickBtn.action = #selector(exportClicked)
-        revealQuickBtn.target = self
-        revealQuickBtn.action = #selector(revealInFinderClicked)
-        similarQuickBtn.target = self
-        similarQuickBtn.action = #selector(similarDocsClicked)
-
-        let quickRow = NSStackView(views: [exportQuickBtn, revealQuickBtn, similarQuickBtn])
-        quickRow.orientation = .horizontal
-        quickRow.alignment = .centerY
-        quickRow.spacing = 6
-        detailsStack.addArrangedSubview(quickRow)
-
-        // Suggestions section (hidden when empty)
+    private func setupSuggestions(in stack: NSStackView) {
         suggestionsContainer.wantsLayer = true
         suggestionsContainer.layer?.cornerRadius = RedesignTheme.radiusSM
         suggestionsContainer.layer?.borderWidth = 1
         suggestionsContainer.isHidden = true
-        suggestionsContainer.translatesAutoresizingMaskIntoConstraints = false
 
         suggestionsStack.orientation = .vertical
         suggestionsStack.alignment = .leading
@@ -966,228 +647,109 @@ final class DocumentDetailViewController: NSViewController,
             suggestionsStack.trailingAnchor.constraint(equalTo: suggestionsContainer.trailingAnchor),
             suggestionsStack.bottomAnchor.constraint(equalTo: suggestionsContainer.bottomAnchor)
         ])
-        detailsStack.addArrangedSubview(suggestionsContainer)
-        suggestionsContainer.widthAnchor.constraint(equalTo: detailsStack.widthAnchor, constant: -28).isActive = true
-
-        detailsStack.addArrangedSubview(makeInspectorDivider())
-
-        // Editable Fields
-        titleField.placeholderString = "Dokumenttitel"
-        titleField.font = NSFont.systemFont(ofSize: 13)
-        titleField.delegate = self
-        detailsStack.addArrangedSubview(makeFieldGroup(label: "Titel", control: titleField))
-
-        createdDateField.placeholderString = "YYYY-MM-DD"
-        createdDateField.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
-        createdDateField.delegate = self
-        detailsStack.addArrangedSubview(makeFieldGroup(label: "Erstellungsdatum", control: createdDateField))
-
-        for menu in [correspondentMenu, documentTypeMenu, storagePathMenu] {
-            menu.onMissedUpdate = { [weak self] in self?.showDraft() }
-        }
-        correspondentPopup.target = self
-        correspondentPopup.action = #selector(correspondentChanged)
-        detailsStack.addArrangedSubview(makeFieldGroup(label: "Korrespondent", control: correspondentPopup))
-
-        documentTypePopup.target = self
-        documentTypePopup.action = #selector(documentTypeChanged)
-        detailsStack.addArrangedSubview(makeFieldGroup(label: "Dokumenttyp", control: documentTypePopup))
-
-        storagePathPopup.target = self
-        storagePathPopup.action = #selector(storagePathChanged)
-        detailsStack.addArrangedSubview(makeFieldGroup(label: "Speicherpfad", control: storagePathPopup))
-
-        // ASN row
-        asnField.placeholderString = "Keine"
-        asnField.font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
-        asnField.delegate = self
-        nextAsnButton.target = self
-        nextAsnButton.action = #selector(fetchNextASNClicked)
-        nextAsnButton.toolTip = "Nächste freie Archiv-Seriennummer abrufen"
-
-        let asnRow = NSStackView(views: [asnField, nextAsnButton])
-        asnRow.orientation = .horizontal
-        asnRow.alignment = .centerY
-        asnRow.spacing = 6
-        nextAsnButton.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        detailsStack.addArrangedSubview(makeFieldGroup(label: "Archiv-Seriennummer (ASN)", control: asnRow))
-
-        detailsStack.addArrangedSubview(makeInspectorDivider())
-
-        // Tags section
-        let tagsLabel = makeSectionFieldLabel("Tags")
-        detailsStack.addArrangedSubview(tagsLabel)
-
-        tagsContainer.orientation = .vertical
-        tagsContainer.alignment = .leading
-        tagsContainer.spacing = 5
-        tagsContainer.translatesAutoresizingMaskIntoConstraints = false
-        detailsStack.addArrangedSubview(tagsContainer)
-        tagsContainer.widthAnchor.constraint(equalTo: detailsStack.widthAnchor, constant: -28).isActive = true
-
-        addTagPopup.pullsDown = false
-        addTagPopup.menu?.delegate = self
-        addTagPopup.target = self
-        addTagPopup.action = #selector(addTagPopupSelected)
-        addTagPopup.translatesAutoresizingMaskIntoConstraints = false
-        detailsStack.addArrangedSubview(addTagPopup)
-        addTagPopup.widthAnchor.constraint(equalTo: detailsStack.widthAnchor, constant: -28).isActive = true
-
-        detailsStack.addArrangedSubview(makeInspectorDivider())
-
-        // Custom Fields section
-        let cfLabel = makeSectionFieldLabel("Benutzerdefinierte Felder")
-        detailsStack.addArrangedSubview(cfLabel)
-
-        customFieldsStack.orientation = .vertical
-        customFieldsStack.alignment = .leading
-        customFieldsStack.spacing = 10
-        customFieldsStack.translatesAutoresizingMaskIntoConstraints = false
-        detailsStack.addArrangedSubview(customFieldsStack)
-        customFieldsStack.widthAnchor.constraint(equalTo: detailsStack.widthAnchor, constant: -28).isActive = true
-
-        addCustomFieldPopup.pullsDown = false
-        addCustomFieldPopup.menu?.delegate = self
-        addCustomFieldPopup.target = self
-        addCustomFieldPopup.action = #selector(addCustomFieldPopupSelected)
-        addCustomFieldPopup.translatesAutoresizingMaskIntoConstraints = false
-        detailsStack.addArrangedSubview(addCustomFieldPopup)
-        addCustomFieldPopup.widthAnchor.constraint(equalTo: detailsStack.widthAnchor, constant: -28).isActive = true
-
-        // Studium slot (optional, populated by studiumSectionBuilder)
-        studiumSlotStack.orientation = .vertical
-        studiumSlotStack.alignment = .leading
-        studiumSlotStack.spacing = 10
-        studiumSlotStack.isHidden = true
-        studiumSlotStack.translatesAutoresizingMaskIntoConstraints = false
-        detailsStack.addArrangedSubview(studiumSlotStack)
-        studiumSlotStack.widthAnchor.constraint(equalTo: detailsStack.widthAnchor, constant: -28).isActive = true
+        add(suggestionsContainer, to: stack)
     }
 
-    // MARK: - Tab 2: Notes
-
-    private func setupNotesTab(in area: NSView) {
-        configureVerticalScroll(notesScroll, stack: notesStack, in: area)
-
-        let heading = NSTextField(labelWithString: "Notizen")
-        heading.font = NSFont.systemFont(ofSize: 13.5, weight: .bold)
-        heading.textColor = RedesignTheme.textPrimary
-        notesStack.addArrangedSubview(heading)
-
+    private func setupNotesBody() {
         noteInputView.isEditable = true
         noteInputView.isRichText = false
         noteInputView.font = NSFont.systemFont(ofSize: 12.5)
         noteInputView.textColor = RedesignTheme.textPrimary
-        noteInputView.backgroundColor = RedesignTheme.bgSurface
         noteInputView.insertionPointColor = RedesignTheme.accent
-        noteInputView.textContainerInset = NSSize(width: 6, height: 6)
-        noteInputView.minSize = NSSize(width: 0, height: 74)
+        noteInputView.textContainerInset = NSSize(width: 6, height: 7)
+        noteInputView.minSize = NSSize(width: 0, height: 56)
         noteInputView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         noteInputView.isVerticallyResizable = true
         noteInputView.isHorizontallyResizable = false
         noteInputView.autoresizingMask = [.width]
         noteInputView.textContainer?.widthTracksTextView = true
-        noteInputView.textContainer?.containerSize = NSSize(width: detailInspectorWidth - 40, height: CGFloat.greatestFiniteMagnitude)
+        noteInputView.setAccessibilityLabel("Neue Notiz")
 
-        noteInputScroll.documentView = noteInputView
-        noteInputScroll.hasVerticalScroller = true
-        noteInputScroll.autohidesScrollers = true
-        noteInputScroll.borderType = .noBorder
-        noteInputScroll.wantsLayer = true
-        noteInputScroll.layer?.cornerRadius = RedesignTheme.radiusSM
-        noteInputScroll.layer?.borderWidth = 1
-        noteInputScroll.translatesAutoresizingMaskIntoConstraints = false
-        notesStack.addArrangedSubview(noteInputScroll)
-        NSLayoutConstraint.activate([
-            noteInputScroll.widthAnchor.constraint(equalTo: notesStack.widthAnchor, constant: -28),
-            noteInputScroll.heightAnchor.constraint(equalToConstant: 78)
-        ])
+        configureTextBox(noteInputScroll, containing: noteInputView)
+        noteInputScroll.heightAnchor.constraint(equalToConstant: 58).isActive = true
+        add(noteInputScroll, to: notesBody)
 
         addNoteButton.target = self
         addNoteButton.action = #selector(addNoteClicked)
-        notesStack.addArrangedSubview(addNoteButton)
+        notesBody.addArrangedSubview(addNoteButton)
 
-        notesStack.addArrangedSubview(makeInspectorDivider())
-
-        notesListStack.orientation = .vertical
-        notesListStack.alignment = .leading
-        notesListStack.spacing = 8
-        notesListStack.translatesAutoresizingMaskIntoConstraints = false
-        notesStack.addArrangedSubview(notesListStack)
-        notesListStack.widthAnchor.constraint(equalTo: notesStack.widthAnchor, constant: -28).isActive = true
+        configureList(notesListStack)
+        add(notesListStack, to: notesBody)
+        notesBody.isHidden = false
+        applyColors()
     }
 
-    // MARK: - Tab 3: Versions
+    private func configureTextBox(_ scroll: OverlayScrollView, containing text: NSTextView) {
+        scroll.documentView = text
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.wantsLayer = true
+        scroll.layer?.cornerRadius = RedesignTheme.radiusSM
+        scroll.layer?.borderWidth = 1
+    }
 
-    private func setupVersionsTab(in area: NSView) {
-        let wrapStack = NSStackView()
-        configureVerticalScroll(versionsScroll, stack: wrapStack, in: area)
+    private func configureList(_ stack: NSStackView) {
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+    }
 
-        versionsView.translatesAutoresizingMaskIntoConstraints = false
-        versionsView.onSelectVersion = { [weak self] versionId in
+    private func makeVersionsView() -> DocumentVersionsView {
+        if let known = versionsView { return known }
+        let created = DocumentVersionsView(state: state)
+        versionsView = created
+        created.onSelectVersion = { [weak self] versionId in
             self?.selectVersion(versionId)
         }
-        versionsView.onVersionsChanged = { [weak self] updatedVersions, preferredId in
+        created.onVersionsChanged = { [weak self] updatedVersions, preferredId in
             guard let self = self else { return }
             self.documentVersions = DocumentVersionsView.sortNewestFirst(updatedVersions)
-            let nextId = preferredId ?? self.documentVersions.first?.id
-            self.selectedVersionId = nextId
+            self.selectedVersionId = preferredId ?? self.documentVersions.first?.id
             self.updateVersionBanner()
-            self.updateTabBadges()
+            self.updateCounts()
             if let doc = self.currentDocument {
                 self.update(.versions)
                 self.loadViewerFile(for: doc)
                 self.loadMetadata(for: doc)
             }
         }
-        wrapStack.addArrangedSubview(versionsView)
-        versionsView.widthAnchor.constraint(equalTo: wrapStack.widthAnchor, constant: -28).isActive = true
+        add(created, to: versionsBody)
+        versionsBody.isHidden = false
+        return created
     }
 
-    // MARK: - Tab 4: OCR Content
+    // MARK: - Page with the Recognized Text
 
-    private func setupOCRTab(in area: NSView) {
-        ocrContainer.isHidden = true
-        ocrContainer.translatesAutoresizingMaskIntoConstraints = false
-        area.addSubview(ocrContainer)
+    private func setupContentPage() {
+        let page = NSView()
+        contentPage = page
+        addPage(page)
 
-        ocrSearchField.placeholderString = "Im OCR-Text suchen…"
-        ocrSearchField.font = NSFont.systemFont(ofSize: 12)
-        ocrSearchField.sendsSearchStringImmediately = true
-        ocrSearchField.delegate = self
-        ocrSearchField.translatesAutoresizingMaskIntoConstraints = false
-        ocrContainer.addSubview(ocrSearchField)
+        let header = SubpageHeaderView(title: "Erkannter Text (OCR)") { [weak self] in self?.showPage(.details) }
+
+        ocrSearchField.onTextChange = { [weak self] _ in self?.performOCRSearch() }
+        ocrSearchField.onClear = { [weak self] in self?.performOCRSearch() }
+        ocrSearchField.onSubmit = { [weak self] _ in self?.nextOCRMatchClicked() }
 
         ocrMatchLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         ocrMatchLabel.textColor = RedesignTheme.textTertiary
-        ocrMatchLabel.translatesAutoresizingMaskIntoConstraints = false
-        ocrContainer.addSubview(ocrMatchLabel)
 
-        ocrPrevMatchBtn.isBordered = false
-        ocrPrevMatchBtn.image = VectorIcons.icon(.chevronLeft, size: 12, template: true)
-        ocrPrevMatchBtn.contentTintColor = RedesignTheme.textSecondary
-        ocrPrevMatchBtn.toolTip = "Vorheriger Treffer"
-        ocrPrevMatchBtn.isEnabled = false
-        ocrPrevMatchBtn.target = self
-        ocrPrevMatchBtn.action = #selector(prevOCRMatchClicked)
-        ocrPrevMatchBtn.translatesAutoresizingMaskIntoConstraints = false
-        ocrContainer.addSubview(ocrPrevMatchBtn)
+        for (button, name, action) in [
+            (ocrPrevMatchBtn, "Vorheriger Treffer", #selector(prevOCRMatchClicked)),
+            (ocrNextMatchBtn, "Nächster Treffer", #selector(nextOCRMatchClicked))
+        ] {
+            button.toolTip = name
+            button.setAccessibilityLabel(name)
+            button.isEnabled = false
+            button.target = self
+            button.action = action
+        }
 
-        ocrNextMatchBtn.isBordered = false
-        ocrNextMatchBtn.image = VectorIcons.icon(.chevronRight, size: 12, template: true)
-        ocrNextMatchBtn.contentTintColor = RedesignTheme.textSecondary
-        ocrNextMatchBtn.toolTip = "Nächster Treffer"
-        ocrNextMatchBtn.isEnabled = false
-        ocrNextMatchBtn.target = self
-        ocrNextMatchBtn.action = #selector(nextOCRMatchClicked)
-        ocrNextMatchBtn.translatesAutoresizingMaskIntoConstraints = false
-        ocrContainer.addSubview(ocrNextMatchBtn)
-
-        ocrTextView.isEditable = false
+        ocrTextView.isEditable = isContentComplete
         ocrTextView.isRichText = false
         ocrTextView.font = NSFont.userFixedPitchFont(ofSize: 11.5) ?? NSFont.systemFont(ofSize: 12)
         ocrTextView.textColor = RedesignTheme.textPrimary
-        ocrTextView.backgroundColor = RedesignTheme.bgSurface
         ocrTextView.insertionPointColor = RedesignTheme.accent
         ocrTextView.textContainerInset = NSSize(width: 10, height: 10)
         ocrTextView.minSize = NSSize(width: 0, height: 120)
@@ -1196,209 +758,85 @@ final class DocumentDetailViewController: NSViewController,
         ocrTextView.isHorizontallyResizable = false
         ocrTextView.autoresizingMask = [.width]
         ocrTextView.textContainer?.widthTracksTextView = true
-        ocrTextView.textContainer?.containerSize = NSSize(width: detailInspectorWidth - 44, height: CGFloat.greatestFiniteMagnitude)
+        ocrTextView.setAccessibilityLabel("Erkannter Text")
         ocrTextView.delegate = self
+        configureTextBox(ocrScroll, containing: ocrTextView)
 
-        ocrScroll.documentView = ocrTextView
-        ocrScroll.hasVerticalScroller = true
-        ocrScroll.autohidesScrollers = true
-        ocrScroll.borderType = .noBorder
-        ocrScroll.wantsLayer = true
-        ocrScroll.layer?.cornerRadius = RedesignTheme.radiusSM
-        ocrScroll.layer?.borderWidth = 1
-        ocrScroll.translatesAutoresizingMaskIntoConstraints = false
-        ocrContainer.addSubview(ocrScroll)
-
+        for view in [header, ocrSearchField, ocrMatchLabel, ocrPrevMatchBtn, ocrNextMatchBtn, ocrScroll] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            page.addSubview(view)
+        }
+        let inset = Self.pageInset
         NSLayoutConstraint.activate([
-            ocrContainer.topAnchor.constraint(equalTo: area.topAnchor),
-            ocrContainer.leadingAnchor.constraint(equalTo: area.leadingAnchor),
-            ocrContainer.trailingAnchor.constraint(equalTo: area.trailingAnchor),
-            ocrContainer.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+            header.topAnchor.constraint(equalTo: page.topAnchor, constant: inset),
+            header.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: inset),
+            header.widthAnchor.constraint(equalToConstant: Self.contentWidth),
 
-            ocrSearchField.topAnchor.constraint(equalTo: ocrContainer.topAnchor, constant: 12),
-            ocrSearchField.leadingAnchor.constraint(equalTo: ocrContainer.leadingAnchor, constant: 12),
-            ocrSearchField.trailingAnchor.constraint(equalTo: ocrContainer.trailingAnchor, constant: -12),
+            ocrSearchField.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+            ocrSearchField.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            ocrSearchField.trailingAnchor.constraint(equalTo: header.trailingAnchor),
 
-            ocrMatchLabel.topAnchor.constraint(equalTo: ocrSearchField.bottomAnchor, constant: 6),
-            ocrMatchLabel.leadingAnchor.constraint(equalTo: ocrContainer.leadingAnchor, constant: 14),
+            ocrMatchLabel.centerYAnchor.constraint(equalTo: ocrNextMatchBtn.centerYAnchor),
+            ocrMatchLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 4),
 
-            ocrNextMatchBtn.trailingAnchor.constraint(equalTo: ocrContainer.trailingAnchor, constant: -12),
-            ocrNextMatchBtn.centerYAnchor.constraint(equalTo: ocrMatchLabel.centerYAnchor),
-            ocrNextMatchBtn.widthAnchor.constraint(equalToConstant: 22),
-            ocrNextMatchBtn.heightAnchor.constraint(equalToConstant: 22),
-
+            ocrNextMatchBtn.topAnchor.constraint(equalTo: ocrSearchField.bottomAnchor, constant: 6),
+            ocrNextMatchBtn.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             ocrPrevMatchBtn.trailingAnchor.constraint(equalTo: ocrNextMatchBtn.leadingAnchor, constant: -2),
-            ocrPrevMatchBtn.centerYAnchor.constraint(equalTo: ocrMatchLabel.centerYAnchor),
-            ocrPrevMatchBtn.widthAnchor.constraint(equalToConstant: 22),
-            ocrPrevMatchBtn.heightAnchor.constraint(equalToConstant: 22),
+            ocrPrevMatchBtn.centerYAnchor.constraint(equalTo: ocrNextMatchBtn.centerYAnchor),
 
-            ocrScroll.topAnchor.constraint(equalTo: ocrMatchLabel.bottomAnchor, constant: 8),
-            ocrScroll.leadingAnchor.constraint(equalTo: ocrContainer.leadingAnchor, constant: 12),
-            ocrScroll.trailingAnchor.constraint(equalTo: ocrContainer.trailingAnchor, constant: -12),
-            ocrScroll.bottomAnchor.constraint(equalTo: ocrContainer.bottomAnchor, constant: -12)
+            ocrScroll.topAnchor.constraint(equalTo: ocrNextMatchBtn.bottomAnchor, constant: 6),
+            ocrScroll.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            ocrScroll.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            ocrScroll.bottomAnchor.constraint(equalTo: page.bottomAnchor, constant: -inset)
         ])
     }
 
-    // MARK: - Tab 5: Info & History & Share Links
+    // MARK: - Page with File, Links and History
 
-    private func setupInfoTab(in area: NSView) {
-        configureVerticalScroll(infoScroll, stack: infoStack, in: area)
+    private func setupInfoPage() {
+        let scroll = OverlayScrollView()
+        let stack = NSStackView()
+        infoPage = scroll
+        makeScrollPage(scroll, stack: stack)
 
-        let metaHeading = NSTextField(labelWithString: "Datei-Metadaten")
-        metaHeading.font = NSFont.systemFont(ofSize: 13.5, weight: .bold)
-        metaHeading.textColor = RedesignTheme.textPrimary
-        infoStack.addArrangedSubview(metaHeading)
+        func addDivider() {
+            if let last = stack.arrangedSubviews.last { stack.setCustomSpacing(16, after: last) }
+            add(DocumentDetailViewController.makeDivider(), to: stack, spacingAfter: 16)
+        }
 
-        metadataStack.orientation = .vertical
-        metadataStack.alignment = .leading
-        metadataStack.spacing = 6
-        metadataStack.translatesAutoresizingMaskIntoConstraints = false
-        infoStack.addArrangedSubview(metadataStack)
-        metadataStack.widthAnchor.constraint(equalTo: infoStack.widthAnchor, constant: -28).isActive = true
+        add(SubpageHeaderView(title: "Datei-Metadaten & Info") { [weak self] in self?.showPage(.details) }, to: stack, spacingAfter: 10)
+        add(SectionHeadingView("Datei"), to: stack)
+        configureList(metadataStack)
+        add(metadataStack, to: stack)
 
-        infoStack.addArrangedSubview(makeInspectorDivider())
+        addDivider()
+        add(shareHeading, to: stack)
+        configureList(shareLinksListStack)
+        add(shareLinksListStack, to: stack)
 
-        let shareHeading = NSTextField(labelWithString: "Freigabelinks")
-        shareHeading.font = NSFont.systemFont(ofSize: 13.5, weight: .bold)
-        shareHeading.textColor = RedesignTheme.textPrimary
-        infoStack.addArrangedSubview(shareHeading)
-
-        shareLinksListStack.orientation = .vertical
-        shareLinksListStack.alignment = .leading
-        shareLinksListStack.spacing = 6
-        shareLinksListStack.translatesAutoresizingMaskIntoConstraints = false
-        infoStack.addArrangedSubview(shareLinksListStack)
-        shareLinksListStack.widthAnchor.constraint(equalTo: infoStack.widthAnchor, constant: -28).isActive = true
-
-        // New share link form
-        let newShareTitle = makeSectionFieldLabel("Neuer Freigabelink")
-        infoStack.addArrangedSubview(newShareTitle)
-
-        shareVersionPopup.removeAllItems()
-        shareVersionPopup.addItems(withTitles: [
-            ShareLinkFileVersion.archive.displayLabel,
-            ShareLinkFileVersion.original.displayLabel
-        ])
-
-        shareExpirationPopup.removeAllItems()
-        shareExpirationPopup.addItems(withTitles: ["1 Tag", "7 Tage", "30 Tage", "Nie"])
-        shareExpirationPopup.selectItem(at: 1) // 7 Tage default
-
-        let shareFormRow = NSStackView(views: [shareVersionPopup, shareExpirationPopup])
-        shareFormRow.orientation = .horizontal
-        shareFormRow.distribution = .fillEqually
-        shareFormRow.spacing = 6
-        shareFormRow.translatesAutoresizingMaskIntoConstraints = false
-        infoStack.addArrangedSubview(shareFormRow)
-        shareFormRow.widthAnchor.constraint(equalTo: infoStack.widthAnchor, constant: -28).isActive = true
+        shareVersionChoice.show([
+            ChoiceEntry(id: 0, title: ShareLinkFileVersion.archive.displayLabel),
+            ChoiceEntry(id: 1, title: ShareLinkFileVersion.original.displayLabel)
+        ], selectedID: 0)
+        shareVersionChoice.onSelect = { [weak self] in self?.shareFileVersion = $0 == 1 ? .original : .archive }
+        shareExpirationChoice.show([
+            ChoiceEntry(id: 1, title: "1 Tag"), ChoiceEntry(id: 7, title: "7 Tage"),
+            ChoiceEntry(id: 30, title: "30 Tage"), ChoiceEntry(id: 0, title: "Unbegrenzt")
+        ], selectedID: shareDays)
+        shareExpirationChoice.onSelect = { [weak self] in self?.shareDays = $0 ?? 0 }
+        let form = NSStackView(views: [shareVersionChoice, shareExpirationChoice])
+        form.orientation = .horizontal
+        form.spacing = 6
+        stack.addArrangedSubview(form)
 
         createShareLinkBtn.target = self
         createShareLinkBtn.action = #selector(createShareLinkClicked)
-        infoStack.addArrangedSubview(createShareLinkBtn)
+        stack.addArrangedSubview(createShareLinkBtn)
 
-        infoStack.addArrangedSubview(makeInspectorDivider())
-
-        let historyHeading = NSTextField(labelWithString: "Verlauf")
-        historyHeading.font = NSFont.systemFont(ofSize: 13.5, weight: .bold)
-        historyHeading.textColor = RedesignTheme.textPrimary
-        infoStack.addArrangedSubview(historyHeading)
-
-        historyListStack.orientation = .vertical
-        historyListStack.alignment = .leading
-        historyListStack.spacing = 6
-        historyListStack.translatesAutoresizingMaskIntoConstraints = false
-        infoStack.addArrangedSubview(historyListStack)
-        historyListStack.widthAnchor.constraint(equalTo: infoStack.widthAnchor, constant: -28).isActive = true
-    }
-
-    // MARK: - Layout Helpers
-
-    private func configureVerticalScroll(_ scroll: NSScrollView, stack: NSStackView, in parent: NSView) {
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 16, right: 14)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let docView = FlippedInspectorView()
-        docView.translatesAutoresizingMaskIntoConstraints = false
-        docView.addSubview(stack)
-
-        scroll.documentView = docView
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.isHidden = true
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        parent.addSubview(scroll)
-
-        NSLayoutConstraint.activate([
-            scroll.topAnchor.constraint(equalTo: parent.topAnchor),
-            scroll.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
-
-            docView.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            docView.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
-            docView.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-
-            stack.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: docView.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: docView.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: docView.bottomAnchor)
-        ])
-    }
-
-    private func makeSectionFieldLabel(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        label.textColor = RedesignTheme.textSecondary
-        return label
-    }
-
-    private func makeFieldGroup(label: String, control: NSView) -> NSStackView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = makeSectionFieldLabel(label)
-        control.translatesAutoresizingMaskIntoConstraints = false
-
-        stack.addArrangedSubview(title)
-        stack.addArrangedSubview(control)
-
-        let width = detailInspectorWidth - 28
-        stack.widthAnchor.constraint(equalToConstant: width).isActive = true
-        control.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        return stack
-    }
-
-    private func makeInspectorDivider() -> NSView {
-        let line = InspectorDividerView()
-        line.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            line.heightAnchor.constraint(equalToConstant: 1),
-            line.widthAnchor.constraint(equalToConstant: detailInspectorWidth - 28)
-        ])
-        return line
-    }
-
-    private func updateInspectorVisibility() {
-        let open = state.isInspectorOpen
-        guard open != shownInspectorOpen else { return }
-        let isFirst = shownInspectorOpen == nil
-        shownInspectorOpen = open
-        inspectorPanel.isHidden = !open
-        // One of the two is off at any time, otherwise they contradict each other for a moment.
-        (open ? stageTrailingToEdgeConstraint : stageTrailingToInspectorConstraint)?.isActive = false
-        (open ? stageTrailingToInspectorConstraint : stageTrailingToEdgeConstraint)?.isActive = true
-        if open && !isFirst {
-            Motion.fadeIn(inspectorPanel)
-            Motion.slide(inspectorPanel, fromX: 24)
-        }
+        addDivider()
+        add(SectionHeadingView("Verlauf"), to: stack)
+        configureList(historyListStack)
+        add(historyListStack, to: stack)
     }
 
     // MARK: - Document Loading
@@ -1407,7 +845,7 @@ final class DocumentDetailViewController: NSViewController,
         currentDocument = document
         isContentComplete = false
         loadedLocalFileURL = nil
-        lockedPDFDocument = nil
+        shownPageCount = nil
         showOriginal = false
         suggestions = nil
         notes = document.notes ?? []
@@ -1440,20 +878,16 @@ final class DocumentDetailViewController: NSViewController,
         originalDraft = initialDraft
         draft = initialDraft
 
-        variantSegment.selectedSegment = 0
-        variantSegment.setEnabled(true, forSegment: 0)
-        variantSegment.setEnabled(true, forSegment: 1)
-
         updateVersionBanner()
-        updateDragChip(for: document, isReady: false)
         InspectorSection.allCases.forEach(update)
         showStudiumSection(for: document)
         showDraft()
-        updateTabBadges()
+        updateCounts()
+        scrollToTop()
 
         loadViewerFile(for: document)
         fetchRemoteDocumentDetails(for: document)
-        if activeTab == .info { loadInfoIfNeeded() }
+        if activePage == .info { loadInfoIfNeeded() }
     }
 
     private func effectiveVersionParamForAPI() -> Int? {
@@ -1463,20 +897,18 @@ final class DocumentDetailViewController: NSViewController,
         return selected
     }
 
+    private func scrollToTop() {
+        for scroll in [detailsScroll, infoPage].compactMap({ $0 }) {
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
     private func loadViewerFile(for document: PaperlessDocument) {
         loadedLocalFileURL = nil
-        lockedPDFDocument = nil
-        passwordOverlayCard.isHidden = true
-        passwordField.stringValue = ""
-        passwordErrorLabel.isHidden = true
-
-        pdfView.document = nil
-        pdfView.isHidden = false
-        fallbackTextView.isHidden = true
-        viewerPill.isHidden = true
-        loadingLabel.isHidden = false
-        loadingLabel.stringValue = "Dokument wird geladen …"
-        updateDragChip(for: document, isReady: false)
+        shownPageCount = nil
+        viewer.showMessage("Dokument wird geladen …")
+        updateFileRow()
 
         viewerGeneration += 1
         let generation = viewerGeneration
@@ -1490,96 +922,19 @@ final class DocumentDetailViewController: NSViewController,
             switch result {
             case .success(let fileURL):
                 self.loadedLocalFileURL = fileURL
-                self.updateDragChip(for: document, isReady: true)
+                self.updateFileRow()
                 // Large files take a while to open.
                 Self.viewerQueue.async { [weak self] in
-                    let content = ViewerContent(contentsOf: fileURL)
+                    let content = DocumentViewerView.Content(contentsOf: fileURL)
                     DispatchQueue.main.async {
                         guard let self = self, self.viewerGeneration == generation else { return }
-                        self.show(content)
+                        self.viewer.show(content, file: fileURL)
                     }
                 }
             case .failure(let error):
-                self.loadingLabel.stringValue = error.userMessage
-                self.hideThumbnailStrip()
+                self.viewer.showMessage(error.userMessage)
             }
         }
-    }
-
-    private func show(_ content: ViewerContent) {
-        switch content {
-        case .pdf(let document):
-            loadingLabel.isHidden = true
-            if document.isLocked {
-                presentPasswordOverlay(for: document)
-            } else {
-                displayUnlockedPDF(document)
-            }
-        case .image(let document):
-            loadingLabel.isHidden = true
-            displayUnlockedPDF(document)
-        case .text(let text):
-            loadingLabel.isHidden = true
-            pdfView.isHidden = true
-            fallbackTextView.isHidden = false
-            fallbackTextContent.string = text
-            hideThumbnailStrip()
-            updatePillForNonPDF()
-        case .unsupported:
-            loadingLabel.stringValue = "Vorschau für dieses Dateiformat nicht verfügbar. Datei kann exportiert oder herausgezogen werden."
-            hideThumbnailStrip()
-            updatePillForNonPDF()
-        }
-    }
-
-    private func hideThumbnailStrip() {
-        thumbnailStripWidthConstraint?.constant = 0
-        thumbnailStrip.isHidden = true
-    }
-
-    private func presentPasswordOverlay(for pdfDoc: PDFDocument) {
-        lockedPDFDocument = pdfDoc
-        pdfView.document = nil
-        pdfView.isHidden = true
-        fallbackTextView.isHidden = true
-        viewerPill.isHidden = true
-        hideThumbnailStrip()
-
-        passwordField.stringValue = ""
-        passwordErrorLabel.stringValue = ""
-        passwordErrorLabel.isHidden = true
-        passwordOverlayCard.isHidden = false
-        view.window?.makeFirstResponder(passwordField)
-    }
-
-    private func displayUnlockedPDF(_ pdfDoc: PDFDocument) {
-        lockedPDFDocument = nil
-        passwordOverlayCard.isHidden = true
-        pdfView.isHidden = false
-        fallbackTextView.isHidden = true
-        pdfView.document = pdfDoc
-        pdfView.autoScales = true
-        viewerPill.isHidden = false
-        zoomOutBtn.isEnabled = true
-        zoomInBtn.isEnabled = true
-        zoomFitBtn.isEnabled = true
-        printBtn.isEnabled = true
-        let showThumbs = pdfDoc.pageCount > 1
-        thumbnailStripWidthConstraint?.constant = showThumbs ? 80 : 0
-        thumbnailStrip.isHidden = !showThumbs
-        pdfPageOrScaleChanged()
-    }
-
-    private func updatePillForNonPDF() {
-        viewerPill.isHidden = false
-        pageStatusLabel.stringValue = "–"
-        zoomLabel.stringValue = "–"
-        prevPageBtn.isEnabled = false
-        nextPageBtn.isEnabled = false
-        zoomOutBtn.isEnabled = false
-        zoomInBtn.isEnabled = false
-        zoomFitBtn.isEnabled = false
-        printBtn.isEnabled = false
     }
 
     private func fetchRemoteDocumentDetails(for document: PaperlessDocument) {
@@ -1593,6 +948,7 @@ final class DocumentDetailViewController: NSViewController,
                 // Fields edited in the meantime stay as they are, the others follow the server.
                 self.adoptServerDraft(DocumentDraft.from(fullDoc), sent: self.originalDraft)
                 self.isContentComplete = true
+                self.update(.content)
                 self.update(.metadata)
                 self.state.adoptFullDocument(fullDoc)
             }
@@ -1633,7 +989,7 @@ final class DocumentDetailViewController: NSViewController,
         notes = newNotes
         guard isChanged else { return }
         update(.notes)
-        updateTabBadges()
+        updateCounts()
     }
 
     private func fetchVersions(docID: Int) {
@@ -1654,7 +1010,7 @@ final class DocumentDetailViewController: NSViewController,
         }
         updateVersionBanner()
         update(.versions)
-        updateTabBadges()
+        updateCounts()
     }
 
     private func loadMetadata(for document: PaperlessDocument) {
@@ -1664,7 +1020,7 @@ final class DocumentDetailViewController: NSViewController,
             guard let self = self, self.currentDocument?.id == docID else { return }
             if case .success(let meta) = result {
                 self.metadata = meta
-                self.updateVariantToggleAvailability(with: meta)
+                self.updateFileRow()
                 self.update(.metadata)
             }
         }
@@ -1694,153 +1050,105 @@ final class DocumentDetailViewController: NSViewController,
     /// The document was changed on the server, so its history has a new entry.
     private func reloadInfo() {
         isInfoLoaded = false
-        if activeTab == .info { loadInfoIfNeeded() }
+        if activePage == .info { loadInfoIfNeeded() }
     }
 
-    // MARK: - Inspector Sections
-
-    /// Brings a section up to date, right away if it can be seen, otherwise when its tab is opened.
-    private func update(_ section: InspectorSection) {
-        guard section.tab == activeTab, builtTabs.contains(activeTab) else {
-            staleSections.insert(section)
-            return
-        }
-        staleSections.remove(section)
-        switch section {
-        case .notes:
-            rebuildNotesListUI()
-        case .versions:
-            guard let doc = currentDocument else { return }
-            versionsView.configure(document: doc, versions: documentVersions, selectedVersionId: selectedVersionId)
-        case .content:
-            let content = draft?.content ?? ""
-            if ocrTextView.string != content { ocrTextView.string = content }
-        case .metadata:
-            rebuildMetadataUI()
-        case .shareLinks:
-            rebuildShareLinksUI()
-        case .history:
-            rebuildHistoryUI()
-        }
-    }
-
-    private func buildTabIfNeeded(_ tab: InspectorTab) {
-        guard builtTabs.insert(tab).inserted else { return }
-        switch tab {
-        case .details: break
-        case .notes: setupNotesTab(in: tabContentArea)
-        case .versions: setupVersionsTab(in: tabContentArea)
-        case .content: setupOCRTab(in: tabContentArea)
-        case .info: setupInfoTab(in: tabContentArea)
-        }
-        applyColors()
-    }
-
-    // MARK: - Version Banner & Variant Toggle
+    // MARK: - Versions & Variants
 
     private func selectVersion(_ versionId: Int) {
         guard let doc = currentDocument else { return }
         selectedVersionId = versionId
         updateVersionBanner()
         update(.versions)
-        updateTabBadges()
+        updateCounts()
         loadViewerFile(for: doc)
         loadMetadata(for: doc)
     }
 
     private func updateVersionBanner() {
-        let isOlderVersion: Bool
-        if documentVersions.count > 1,
-           let selected = selectedVersionId,
-           let latest = latestVersionId,
-           selected != latest,
-           let idx = documentVersions.firstIndex(where: { $0.id == selected }) {
-            isOlderVersion = true
-            let versionInfo = documentVersions[idx]
-            let versionNumber = documentVersions.count - idx
-            var parts = ["Version \(versionNumber) von \(documentVersions.count)"]
-            if let lbl = versionInfo.versionLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
-                parts.append(lbl)
-            }
-            if let added = versionInfo.added, !added.isEmpty {
-                parts.append(DateFormatting.formatMediumGermanDate(added))
-            }
-            versionBannerLabel.stringValue = "Ältere Version wird angezeigt (\(parts.joined(separator: " · ")))"
-        } else {
-            isOlderVersion = false
+        guard documentVersions.count > 1, let selected = selectedVersionId, selected != latestVersionId,
+              let index = documentVersions.firstIndex(where: { $0.id == selected }) else {
+            viewer.setVersionBanner(nil)
+            return
         }
-
-        versionBanner.isHidden = !isOlderVersion
-        versionBannerHeightConstraint?.constant = isOlderVersion ? 40 : 0
+        let version = documentVersions[index]
+        var parts = ["Version \(documentVersions.count - index) von \(documentVersions.count)"]
+        if let label = version.versionLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            parts.append(label)
+        }
+        if let added = version.added, !added.isEmpty { parts.append(DateFormatting.formatMediumGermanDate(added)) }
+        viewer.setVersionBanner("Ältere Version wird angezeigt (\(parts.joined(separator: " · ")))")
     }
 
-    private func updateVariantToggleAvailability(with meta: DocumentMetadata) {
-        let hasArchive = meta.hasArchiveVersion ?? (currentDocument?.archivedFileName != nil)
-        variantSegment.setEnabled(hasArchive, forSegment: 0)
-        variantSegment.setEnabled(true, forSegment: 1)
-        if !hasArchive {
-            // The server already delivers the original here. Changing `showOriginal` would make a
-            // running download look outdated and leave the viewer stuck in its loading state.
-            variantSegment.selectedSegment = 1
-        }
+    private var hasArchiveVersion: Bool {
+        metadata?.hasArchiveVersion ?? (currentDocument?.archivedFileName != nil)
     }
 
-    // MARK: - Form Population & UI Builders
+    /// Without an archive version the server delivers the original anyway.
+    private var isShowingOriginal: Bool { showOriginal || !hasArchiveVersion }
 
-    private func updateDragChip(for document: PaperlessDocument, isReady: Bool) {
-        let filename = FilenameBuilder.suggestedFilename(for: document)
-        dragChip.configure(
+    private func showVariant(original: Bool) {
+        guard let doc = currentDocument, original != isShowingOriginal else { return }
+        showOriginal = original
+        loadViewerFile(for: doc)
+    }
+
+    private func updateCounts() {
+        notesHeading.setCount(notes.count)
+        versionsHeading.setCount(documentVersions.count > 1 ? documentVersions.count : nil)
+    }
+
+    // MARK: - Showing the Draft
+
+    private func updateFileRow() {
+        guard let document = currentDocument else { return }
+        let size = isShowingOriginal ? metadata?.originalSize : (metadata?.archiveSize ?? metadata?.originalSize)
+        // The archive version is always a PDF.
+        let type = isShowingOriginal ? (metadata?.originalMimeType ?? document.mimeType) : "application/pdf"
+        fileRow.configure(
             document: document,
             state: state,
-            filename: filename,
-            isLocallyReady: isReady
+            text: FileSummary.text(
+                mimeType: type,
+                fileName: document.originalFileName,
+                pageCount: shownPageCount ?? document.pageCount,
+                size: size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
+            ),
+            isLocallyReady: loadedLocalFileURL != nil
         )
-        revealQuickBtn.isEnabled = isReady
     }
 
     /// Shows the draft. Controls that show the right thing already are left alone, so typing,
-    /// focus and open menus survive updates from the background.
+    /// focus and open lists survive updates from the background.
     private func showDraft() {
         guard let draft = draft else { return }
-        isPopulatingForm = true
-        defer { isPopulatingForm = false }
-
-        titleField.setText(draft.title)
-        createdDateField.setText(draft.createdDate)
-        asnField.setText(draft.archiveSerialNumberText)
+        titleEditor.show(draft.title)
 
         updateLookups()
-        correspondentMenu.show(lookupEntries.correspondents, selectedID: draft.correspondent)
-        documentTypeMenu.show(lookupEntries.documentTypes, selectedID: draft.documentType)
-        storagePathMenu.show(lookupEntries.storagePaths, selectedID: draft.storagePath)
+        correspondentChoice.show(lookupEntries.correspondents, selectedID: draft.correspondent)
+        documentTypeChoice.show(lookupEntries.documentTypes, selectedID: draft.documentType)
+        createdDateView.show(iso: draft.createdDate)
+        storagePathChoice.show(lookupEntries.storagePaths, selectedID: draft.storagePath)
+        asnView.show(draft.archiveSerialNumberText)
+        addedView.show(DateFormatting.formatGermanDateTime(currentDocument?.added))
 
         showTags()
         showCustomFields()
         showSuggestions()
         update(.content)
-        updateFooterButtons()
+        updateEditingState()
     }
 
     private func updateLookups() {
         let lookups = Lookups(
-            tags: state.tags,
-            correspondents: state.correspondents,
-            documentTypes: state.documentTypes,
-            storagePaths: state.storagePaths,
-            customFields: state.customFields
+            correspondents: state.correspondents, documentTypes: state.documentTypes, storagePaths: state.storagePaths
         )
         guard lookups != shownLookups else { return }
         shownLookups = lookups
-
-        func entries(_ items: [(id: Int, name: String)]) -> [PopUpMenuFiller.Entry] {
-            items
-                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-                .map { PopUpMenuFiller.Entry(id: $0.id, title: $0.name) }
-        }
         lookupEntries = (
-            entries(lookups.correspondents.map { ($0.id, $0.name) }),
-            entries(lookups.documentTypes.map { ($0.id, $0.name) }),
-            entries(lookups.storagePaths.map { ($0.id, $0.name) })
+            ChoiceEntry.sorted(lookups.correspondents.map { ChoiceEntry(id: $0.id, title: $0.name) }),
+            ChoiceEntry.sorted(lookups.documentTypes.map { ChoiceEntry(id: $0.id, title: $0.name) }),
+            ChoiceEntry.sorted(lookups.storagePaths.map { ChoiceEntry(id: $0.id, title: $0.name) })
         )
     }
 
@@ -1855,81 +1163,40 @@ final class DocumentDetailViewController: NSViewController,
         showDraft()
     }
 
-    // MARK: - NSMenuDelegate
-
-    /// The lists of what can be added are long and differ per document, so they are built on opening.
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        let entries: [PopUpMenuFiller.Entry]
-        if menu === addTagPopup.menu {
-            entries = availableTags.map { PopUpMenuFiller.Entry(id: $0.id, title: $0.name) }
-        } else if menu === addCustomFieldPopup.menu {
-            entries = availableCustomFields.map {
-                PopUpMenuFiller.Entry(id: $0.id, title: "\($0.name) (\($0.dataType.displayName))")
-            }
-        } else {
-            return
-        }
-        while menu.numberOfItems > 1 { menu.removeItem(at: menu.numberOfItems - 1) }
-        for entry in entries.sorted(by: { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }) {
-            menu.addItem(PopUpMenuFiller.item(title: entry.title, tag: entry.id))
-        }
+    private func updateEditingState() {
+        let next = DetailEditingState(
+            hasChanges: hasUnsavedChanges, isSaving: isSavingDocument, hasNext: state.canNavigateNextDocument
+        )
+        guard next != shownEditingState else { return }
+        shownEditingState = next
+        (studiumView as? StudiumDocumentEventView)?.setHasUnsavedChanges(next.hasChanges)
+        onEditingStateChange?(next)
     }
 
-    private var availableTags: [Tag] {
-        let used = Set(draft?.tags ?? [])
-        return state.tags.filter { !used.contains($0.id) }
-    }
-
-    private var availableCustomFields: [CustomField] {
-        let used = Set((draft?.customFields ?? []).map { $0.field })
-        return state.customFields.filter { !used.contains($0.id) }
-    }
-
-    private func showPlaceholder(_ title: String, in popup: NSPopUpButton, isEnabled: Bool) {
-        if popup.numberOfItems == 0 {
-            popup.menu?.addItem(PopUpMenuFiller.item(title: title, tag: -1))
-        } else if popup.item(at: 0)?.title != title {
-            popup.item(at: 0)?.title = title
-        }
-        if popup.indexOfSelectedItem != 0 { popup.selectItem(at: 0) }
-        if popup.isEnabled != isEnabled { popup.isEnabled = isEnabled }
-    }
-
-    // MARK: - Suggestions UI
+    // MARK: - Suggestions
 
     private func showSuggestions() {
         let items = currentSuggestions()
         guard items != shownSuggestions else { return }
         shownSuggestions = items
         clearStack(suggestionsStack)
+        suggestionsContainer.setIsHidden(items.isEmpty)
+        guard !items.isEmpty else { return }
 
-        guard !items.isEmpty else {
-            suggestionsContainer.isHidden = true
-            return
-        }
-
-        suggestionsContainer.isHidden = false
-        let header = NSStackView()
+        let icon = NSImageView()
+        icon.image = VectorIcons.icon(.sparkle, size: 12, template: true)
+        icon.contentTintColor = RedesignTheme.accentText
+        let title = NSTextField(labelWithString: "Vorschläge (Klick übernimmt)")
+        title.font = SectionHeadingView.font
+        title.textColor = RedesignTheme.accentText
+        let header = NSStackView(views: [icon, title])
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 5
-
-        let sparkIcon = NSImageView()
-        sparkIcon.image = VectorIcons.icon(.sparkle, size: 12, template: true)
-        sparkIcon.contentTintColor = RedesignTheme.accentText
-        header.addArrangedSubview(sparkIcon)
-
-        let title = NSTextField(labelWithString: "Vorschläge (Klick übernimmt)")
-        title.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        title.textColor = RedesignTheme.accentText
-        header.addArrangedSubview(title)
         suggestionsStack.addArrangedSubview(header)
 
         for item in items {
-            let btn = DetailChipButton(title: item.label, dotColor: nil, showsRemove: false) { [weak self] in
-                self?.apply(item)
-            }
-            suggestionsStack.addArrangedSubview(btn)
+            suggestionsStack.addArrangedSubview(DetailChipButton(title: item.label) { [weak self] in self?.apply(item) })
         }
     }
 
@@ -1949,7 +1216,7 @@ final class DocumentDetailViewController: NSViewController,
             if let name = state.tag(for: id)?.name { items.append(.tag(id, name: name)) }
         }
         for rawDate in sug.dates ?? [] {
-            let shortDate = rawDate.count >= 10 ? String(rawDate.prefix(10)) : rawDate
+            let shortDate = String(rawDate.prefix(10))
             if !shortDate.isEmpty && draft.createdDate != shortDate { items.append(.date(shortDate)) }
         }
         return items
@@ -1966,60 +1233,12 @@ final class DocumentDetailViewController: NSViewController,
         showDraft()
     }
 
-    // MARK: - Tags UI
+    // MARK: - Tags (D4)
 
     private func showTags() {
-        showPlaceholder(
-            availableTags.isEmpty ? "Alle Tags zugewiesen" : "Tag hinzufügen…",
-            in: addTagPopup,
-            isEnabled: !availableTags.isEmpty
-        )
-        let resolvedTags = (draft?.tags ?? []).compactMap { state.tag(for: $0) }.map {
-            TagChip(id: $0.id, name: $0.name, color: $0.color)
-        }
-        guard resolvedTags != shownTagChips else { return }
-        shownTagChips = resolvedTags
-        clearStack(tagsContainer)
-
-        if resolvedTags.isEmpty {
-            let empty = NSTextField(labelWithString: "Keine Tags zugewiesen")
-            empty.font = NSFont.systemFont(ofSize: 12)
-            empty.textColor = RedesignTheme.textTertiary
-            tagsContainer.addArrangedSubview(empty)
-        } else {
-            let maxWidth = detailInspectorWidth - 30
-            var currentRow = NSStackView()
-            currentRow.orientation = .horizontal
-            currentRow.alignment = .centerY
-            currentRow.spacing = 5
-            var currentRowWidth: CGFloat = 0
-
-            for tag in resolvedTags {
-                let color = NSColor.fromHex(tag.color) ?? RedesignTheme.accent
-                let chip = DetailChipButton(
-                    title: tag.name,
-                    dotColor: color,
-                    showsRemove: true,
-                    onClick: { [weak self] in
-                        self?.removeTag(tag.id)
-                    }
-                )
-                let chipWidth = chip.intrinsicContentSize.width
-                if currentRowWidth > 0 && currentRowWidth + chipWidth + 5 > maxWidth {
-                    tagsContainer.addArrangedSubview(currentRow)
-                    currentRow = NSStackView()
-                    currentRow.orientation = .horizontal
-                    currentRow.alignment = .centerY
-                    currentRow.spacing = 5
-                    currentRowWidth = 0
-                }
-                currentRow.addArrangedSubview(chip)
-                currentRowWidth += chipWidth + 5
-            }
-            if !currentRow.arrangedSubviews.isEmpty {
-                tagsContainer.addArrangedSubview(currentRow)
-            }
-        }
+        tagFlow.show((draft?.tags ?? []).compactMap { state.tag(for: $0) }.map {
+            TagFlowView.Chip(id: $0.id, name: $0.name, color: $0.color)
+        })
     }
 
     private func addTag(_ tagID: Int) {
@@ -2034,159 +1253,166 @@ final class DocumentDetailViewController: NSViewController,
         showDraft()
     }
 
-    // MARK: - Custom Fields UI
-
-    private func showCustomFields() {
-        guard let draft = draft else { return }
-        showPlaceholder(
-            availableCustomFields.isEmpty ? "Keine weiteren Felder verfügbar" : "Feld hinzufügen…",
-            in: addCustomFieldPopup,
-            isEnabled: !availableCustomFields.isEmpty
+    @objc private func addTagClicked() {
+        let used = Set(draft?.tags ?? [])
+        let entries = state.tags.filter { !used.contains($0.id) }.map { ChoiceEntry(id: $0.id, title: $0.name, color: $0.color) }
+        tagPopover.toggle(
+            from: tagFlow.addButton,
+            options: ChoicePopover.Options(
+                entries: ChoiceEntry.sorted(entries), selectedID: -1, emptyTitle: nil,
+                searchPlaceholder: "Tag suchen", emptyListText: "Alle Tags sind zugewiesen"
+            ),
+            onPick: { [weak self] id in
+                guard let self = self, let id = id else { return }
+                self.addTag(id)
+                self.showDraft()
+            },
+            onCreate: state.hasPermission("add_tag") ? { [weak self] in self?.createTag(named: $0) } : nil
         )
-        if let shown = shownCustomFields, shown.values == draft.customFields, shown.definitions == state.customFields {
+    }
+
+    /// Makes the tag on the server and gives it to the document that asked for it.
+    private func createTag(named name: String) {
+        // The list offers only unused tags, so the name may belong to one the document has already.
+        if let known = state.tags.first(where: { $0.name.compare(name, options: .caseInsensitive) == .orderedSame }) {
+            addTag(known.id)
+            showDraft()
             return
         }
-        shownCustomFields = (draft.customFields, state.customFields)
-        let focusedField = (view.window?.firstResponder as? NSTextView)?.delegate as? CustomFieldTextField
-        let focusedID = focusedField?.customFieldID
-        clearStack(customFieldsStack)
-        defer {
-            if let id = focusedID, let field = customFieldInputs[id] { view.window?.makeFirstResponder(field) }
-        }
-        customFieldInputs = [:]
-
-        if draft.customFields.isEmpty {
-            let empty = NSTextField(labelWithString: "Keine benutzerdefinierten Felder")
-            empty.font = NSFont.systemFont(ofSize: 12)
-            empty.textColor = RedesignTheme.textTertiary
-            customFieldsStack.addArrangedSubview(empty)
-        } else {
-            let rowWidth = detailInspectorWidth - 28
-            for instance in draft.customFields {
-                let fieldDef = state.customField(for: instance.field)
-                let fieldName = fieldDef?.name ?? "Feld #\(instance.field)"
-                let dataType = fieldDef?.dataType ?? .string
-
-                let block = NSStackView()
-                block.orientation = .vertical
-                block.alignment = .leading
-                block.spacing = 4
-                block.translatesAutoresizingMaskIntoConstraints = false
-
-                let header = NSStackView()
-                header.orientation = .horizontal
-                header.alignment = .centerY
-                header.spacing = 4
-                header.translatesAutoresizingMaskIntoConstraints = false
-
-                let nameLbl = NSTextField(labelWithString: fieldName)
-                nameLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-                nameLbl.textColor = RedesignTheme.textPrimary
-                nameLbl.lineBreakMode = .byTruncatingTail
-
-                let typeLbl = NSTextField(labelWithString: dataType.displayName)
-                typeLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
-                typeLbl.textColor = RedesignTheme.textTertiary
-
-                let spacer = NSView()
-                spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-                let removeBtn = DetailActionIconButton(icon: .close, size: 10, tint: RedesignTheme.textTertiary, tooltip: "\(fieldName) entfernen") { [weak self] in
-                    self?.removeCustomField(fieldID: instance.field)
-                }
-
-                header.addArrangedSubview(nameLbl)
-                header.addArrangedSubview(typeLbl)
-                header.addArrangedSubview(spacer)
-                header.addArrangedSubview(removeBtn)
-                block.addArrangedSubview(header)
-                header.widthAnchor.constraint(equalToConstant: rowWidth).isActive = true
-
-                let control = makeCustomFieldControl(instance: instance, definition: fieldDef, dataType: dataType)
-                control.translatesAutoresizingMaskIntoConstraints = false
-                block.addArrangedSubview(control)
-                if !(control is NSButton) {
-                    control.widthAnchor.constraint(equalToConstant: rowWidth).isActive = true
-                }
-
-                customFieldsStack.addArrangedSubview(block)
+        let documentID = currentDocument?.id
+        state.createTag(named: name) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let tag):
+                self.state.showToast("Tag „\(tag.name)“ angelegt.")
+                guard self.currentDocument?.id == documentID else { return }
+                self.addTag(tag.id)
+                self.showDraft()
+            case .failure(let error):
+                self.state.showToast(error.userMessage, isError: true)
             }
         }
     }
 
+    // MARK: - Custom Fields
+
+    private func showCustomFields() {
+        guard let draft = draft else { return }
+        if let shown = shownCustomFields, shown.values == draft.customFields, shown.definitions == state.customFields {
+            return
+        }
+        shownCustomFields = (draft.customFields, state.customFields)
+        let editedID = customFieldInputs.first { $0.value.isEditing }?.key
+        customFieldInputs = [:]
+        customFieldRows.show(draft.customFields.map(makeCustomFieldRow))
+        customFieldRows.setIsHidden(draft.customFields.isEmpty)
+        noCustomFieldsLabel.setIsHidden(!draft.customFields.isEmpty)
+        if let id = editedID, let input = customFieldInputs[id] { view.window?.makeFirstResponder(input.field) }
+
+        let canAdd = !availableCustomFields.isEmpty
+        addFieldButton.isEnabled = canAdd
+        addFieldButton.alphaValue = canAdd ? 1 : 0.45
+        addFieldButton.toolTip = canAdd ? "Eigenes Feld hinzufügen" : "Keine weiteren Felder verfügbar"
+    }
+
+    private var availableCustomFields: [CustomField] {
+        let used = Set((draft?.customFields ?? []).map { $0.field })
+        return state.customFields.filter { !used.contains($0.id) }
+    }
+
+    private func makeCustomFieldRow(for instance: CustomFieldInstance) -> ValueRowView {
+        let definition = state.customField(for: instance.field)
+        let name = definition?.name ?? "Feld #\(instance.field)"
+        let remove = DetailActionIconButton(
+            icon: .close, size: 9, tint: RedesignTheme.textTertiary, tooltip: "\(name) entfernen"
+        ) { [weak self] in self?.removeCustomField(fieldID: instance.field) }
+        return ValueRowView(
+            label: name,
+            control: makeCustomFieldControl(instance: instance, definition: definition, name: name),
+            removeButton: remove
+        )
+    }
+
     private func makeCustomFieldControl(
-        instance: CustomFieldInstance,
-        definition: CustomField?,
-        dataType: CustomFieldDataType
-    ) -> NSView {
+        instance: CustomFieldInstance, definition: CustomField?, name: String
+    ) -> NSView & ValueControl {
+        let fieldID = instance.field
+        let dataType = definition?.dataType ?? .string
         switch dataType {
         case .boolean:
-            let check = CustomFieldCheckButton(
-                title: "Aktiviert",
-                fieldID: instance.field,
-                target: self,
-                action: #selector(customFieldCheckboxChanged(_:))
-            )
-            check.state = (instance.value.boolValue == true) ? .on : .off
-            check.font = NSFont.systemFont(ofSize: 12.5)
+            let check = CheckValueView(accessibilityLabel: name)
+            check.show(instance.value.boolValue == true)
+            check.onChange = { [weak self] in self?.setCustomFieldValue(fieldID: fieldID, value: .bool($0)) }
             return check
 
         case .select:
-            let popup = CustomFieldPopUpButton(fieldID: instance.field)
+            // Options have texts as ids, the list works with their positions.
             let options = definition?.extraData?.selectOptions ?? []
-            popup.selectOptionIDs = options.map { $0.id }
-            popup.removeAllItems()
-            popup.addItem(withTitle: "Keine Auswahl")
-            var selectedIdx = 0
-            let currentStr = instance.value.stringValue ?? instance.value.intValue.map { String($0) }
-            for (idx, opt) in options.enumerated() {
-                popup.addItem(withTitle: opt.label)
-                if opt.id == currentStr || opt.label == currentStr {
-                    selectedIdx = idx + 1
-                }
+            let current = instance.value.stringValue ?? instance.value.intValue.map { String($0) }
+            let choice = ChoiceButton(style: .inline, placeholder: "Keine Auswahl", accessibilityLabel: name)
+            choice.show(
+                options.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element.label) },
+                selectedID: options.firstIndex { $0.id == current || $0.label == current }
+            )
+            choice.onSelect = { [weak self] index in
+                let value = index.flatMap { options.indices.contains($0) ? AnyCodableValue.string(options[$0].id) : nil }
+                self?.setCustomFieldValue(fieldID: fieldID, value: value ?? .null)
             }
-            popup.selectItem(at: selectedIdx)
-            popup.target = self
-            popup.action = #selector(customFieldSelectChanged(_:))
-            return popup
+            return choice
+
+        case .date:
+            let date = DateValueView(isOptional: true, accessibilityLabel: name)
+            date.show(iso: instance.value.isNull ? "" : instance.value.displayString)
+            date.onChange = { [weak self] in
+                self?.setCustomFieldValue(fieldID: fieldID, value: $0.isEmpty ? .null : .string($0))
+            }
+            customFieldInputs[fieldID] = date
+            return date
 
         default:
-            let textField = CustomFieldTextField()
-            textField.customFieldID = instance.field
-            textField.customFieldType = dataType
-            customFieldInputs[instance.field] = textField
-            textField.font = NSFont.systemFont(ofSize: 12.5)
-            textField.delegate = self
-
-            switch dataType {
-            case .date:
-                textField.placeholderString = "YYYY-MM-DD"
-                textField.stringValue = instance.value.isNull ? "" : instance.value.displayString
-            case .integer:
-                textField.placeholderString = "0"
-                textField.stringValue = instance.value.intValue.map { String($0) } ?? (instance.value.stringValue ?? "")
-            case .float:
-                textField.placeholderString = "0.0"
-                textField.stringValue = instance.value.doubleValue.map { String($0) } ?? (instance.value.stringValue ?? "")
-            case .monetary:
-                let cur = definition?.extraData?.defaultCurrency ?? "EUR"
-                textField.placeholderString = "\(cur)0.00"
-                textField.stringValue = instance.value.isNull ? "" : instance.value.displayString
-            case .url:
-                textField.placeholderString = "https://"
-                textField.stringValue = instance.value.isNull ? "" : instance.value.displayString
-            case .documentlink:
-                textField.placeholderString = "Dokument-IDs (z. B. 12, 18)"
-                if let arr = instance.value.arrayValue {
-                    textField.stringValue = arr.compactMap { $0.intValue.map { String($0) } }.joined(separator: ", ")
-                } else {
-                    textField.stringValue = ""
-                }
-            default:
-                textField.placeholderString = "Wert eingeben"
-                textField.stringValue = instance.value.isNull ? "" : instance.value.displayString
+            let input = TextValueView(placeholder: placeholder(for: dataType, definition), accessibilityLabel: name)
+            input.show(text(of: instance.value, dataType))
+            input.onChange = { [weak self] in
+                self?.setCustomFieldValue(fieldID: fieldID, value: Self.value(of: $0, dataType))
             }
-            return textField
+            customFieldInputs[fieldID] = input
+            return input
+        }
+    }
+
+    private func placeholder(for dataType: CustomFieldDataType, _ definition: CustomField?) -> String {
+        switch dataType {
+        case .integer: return "0"
+        case .float: return "0.0"
+        case .monetary: return "\(definition?.extraData?.defaultCurrency ?? "EUR")0.00"
+        case .url: return "https://"
+        case .documentlink: return "Dokument-IDs, z. B. 12, 18"
+        default: return "Kein Wert"
+        }
+    }
+
+    private func text(of value: AnyCodableValue, _ dataType: CustomFieldDataType) -> String {
+        switch dataType {
+        case .integer: return value.intValue.map { String($0) } ?? value.stringValue ?? ""
+        case .float: return value.doubleValue.map { String($0) } ?? value.stringValue ?? ""
+        case .documentlink:
+            return (value.arrayValue ?? []).compactMap { $0.intValue.map { String($0) } }.joined(separator: ", ")
+        default: return value.isNull ? "" : value.displayString
+        }
+    }
+
+    private static func value(of text: String, _ dataType: CustomFieldDataType) -> AnyCodableValue {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty { return dataType == .documentlink ? .array([]) : .null }
+        switch dataType {
+        case .integer:
+            return Int(raw).map { .int($0) } ?? .string(raw)
+        case .float:
+            return Double(raw.replacingOccurrences(of: ",", with: ".")).map { .double($0) } ?? .string(raw)
+        case .documentlink:
+            return .array(raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.map { .int($0) })
+        default:
+            return .string(text)
         }
     }
 
@@ -2201,44 +1427,61 @@ final class DocumentDetailViewController: NSViewController,
         d.customFields[idx] = CustomFieldInstance(field: fieldID, value: value)
         draft = d
         shownCustomFields?.values = d.customFields
-        updateFooterButtons()
+        updateEditingState()
     }
 
-    // MARK: - Studium Slot
+    @objc private func addFieldClicked() {
+        let entries = availableCustomFields.map { ChoiceEntry(id: $0.id, title: "\($0.name) (\($0.dataType.displayName))") }
+        fieldPopover.toggle(
+            from: addFieldButton,
+            options: ChoicePopover.Options(
+                entries: ChoiceEntry.sorted(entries), selectedID: -1, emptyTitle: nil, searchPlaceholder: "Feld suchen"
+            ),
+            onPick: { [weak self] id in
+                if let id = id { self?.addCustomField(id) }
+            }
+        )
+    }
+
+    private func addCustomField(_ fieldID: Int) {
+        guard var d = draft, !d.customFields.contains(where: { $0.field == fieldID }) else { return }
+        let value: AnyCodableValue
+        switch state.customField(for: fieldID)?.dataType {
+        case .boolean: value = .bool(false)
+        case .documentlink: value = .array([])
+        default: value = .null
+        }
+        d.customFields.append(CustomFieldInstance(field: fieldID, value: value))
+        draft = d
+        showDraft()
+    }
+
+    // MARK: - Study Event
 
     private func showStudiumSection(for document: PaperlessDocument) {
         if let shown = studiumView as? StudiumDocumentEventView {
             shown.update(document: document)
             return
         }
-        clearStack(studiumSlotStack)
-        guard let builder = studiumSectionBuilder, let customView = builder(document) else {
-            studiumSlotStack.isHidden = true
-            return
-        }
-        studiumView = customView
-        studiumSlotStack.isHidden = false
-        studiumSlotStack.addArrangedSubview(makeInspectorDivider())
-        customView.translatesAutoresizingMaskIntoConstraints = false
-        studiumSlotStack.addArrangedSubview(customView)
-        customView.widthAnchor.constraint(equalTo: studiumSlotStack.widthAnchor).isActive = true
+        clearStack(studiumSlot)
+        let section = studiumSectionBuilder?(document)
+        studiumView = section
+        studiumSlot.isHidden = section == nil
+        studiumDivider.isHidden = section == nil
+        guard let shown = section else { return }
+        add(shown, to: studiumSlot)
+        (shown as? StudiumDocumentEventView)?.setHasUnsavedChanges(hasUnsavedChanges)
     }
 
     // MARK: - Notes UI
 
     private func rebuildNotesListUI() {
         clearStack(notesListStack)
+        // The heading tells how many there are.
+        notesListStack.isHidden = notes.isEmpty && !isLoadingNotes
 
         if isLoadingNotes && notes.isEmpty {
             let lbl = NSTextField(labelWithString: "Notizen werden geladen …")
-            lbl.font = NSFont.systemFont(ofSize: 12)
-            lbl.textColor = RedesignTheme.textTertiary
-            notesListStack.addArrangedSubview(lbl)
-            return
-        }
-
-        if notes.isEmpty {
-            let lbl = NSTextField(labelWithString: "Noch keine Notizen vorhanden.")
             lbl.font = NSFont.systemFont(ofSize: 12)
             lbl.textColor = RedesignTheme.textTertiary
             notesListStack.addArrangedSubview(lbl)
@@ -2396,7 +1639,7 @@ final class DocumentDetailViewController: NSViewController,
             actionsRow.alignment = .centerY
             actionsRow.spacing = 6
 
-            let copyBtn = DetailChipButton(title: "Link kopieren", dotColor: nil, showsRemove: false) { [weak self] in
+            let copyBtn = DetailChipButton(title: "Link kopieren") { [weak self] in
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(fullURL, forType: .string)
                 self?.state.showToast("Freigabelink in die Zwischenablage kopiert.")
@@ -2418,7 +1661,7 @@ final class DocumentDetailViewController: NSViewController,
                 stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
                 stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
                 stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-                urlField.widthAnchor.constraint(lessThanOrEqualToConstant: detailInspectorWidth - 52)
+                urlField.widthAnchor.constraint(lessThanOrEqualToConstant: Self.contentWidth - 20)
             ])
 
             shareLinksListStack.addArrangedSubview(card)
@@ -2531,99 +1774,6 @@ final class DocumentDetailViewController: NSViewController,
         }
     }
 
-    // MARK: - Tab Switching & Footer State
-
-    private func selectInspectorTab(_ tab: InspectorTab) {
-        activeTab = tab
-        buildTabIfNeeded(tab)
-        detailsScroll.isHidden = (tab != .details)
-        notesScroll.isHidden = (tab != .notes)
-        versionsScroll.isHidden = (tab != .versions)
-        ocrContainer.isHidden = (tab != .content)
-        infoScroll.isHidden = (tab != .info)
-        staleSections.filter { $0.tab == tab }.forEach(update)
-        if tab == .info { loadInfoIfNeeded() }
-        updateTabAppearance()
-    }
-
-    private func updateTabBadges() {
-        let titles: [InspectorTab: String] = [
-            .notes: notes.isEmpty ? "Notizen" : "Not. (\(notes.count))",
-            .versions: documentVersions.count > 1 ? "Vers. (\(documentVersions.count))" : "Versionen"
-        ]
-        guard titles != tabTitles else { return }
-        tabTitles = titles
-        updateTabAppearance()
-    }
-
-    private func updateFooterButtons() {
-        let dirty = hasUnsavedChanges
-        setEnabled(discardButton, dirty && !isSavingDocument)
-        setEnabled(saveButton, dirty && !isSavingDocument)
-        setEnabled(saveNextButton, (dirty || state.canNavigateNextDocument) && !isSavingDocument)
-        setEnabled(trashButton, (currentDocument != nil) && !isSavingDocument)
-
-        let text = isSavingDocument ? "Änderungen werden gespeichert …" : (dirty ? "Ungespeicherte Änderungen" : "")
-        guard dirtyIndicatorLabel.stringValue != text else { return }
-        dirtyIndicatorLabel.stringValue = text
-        dirtyIndicatorLabel.textColor = isSavingDocument ? RedesignTheme.accentText : RedesignTheme.warning
-    }
-
-    private func setEnabled(_ button: NSButton, _ isEnabled: Bool) {
-        let alpha: CGFloat = isEnabled ? 1.0 : 0.45
-        if button.isEnabled != isEnabled { button.isEnabled = isEnabled }
-        if button.alphaValue != alpha { button.alphaValue = alpha }
-    }
-
-    // MARK: - Dynamic Appearance
-
-    private func applyColors() {
-        let appearance = view.effectiveAppearance
-        viewerStage.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgViewerCanvas, for: appearance)
-        viewerStage.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        pdfView.backgroundColor = RedesignTheme.bgViewerCanvas
-
-        versionBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.warningSoft, for: appearance)
-        versionBannerBottomLine.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.warningBorder, for: appearance)
-
-        passwordOverlayCard.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
-        passwordOverlayCard.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: appearance)
-
-        tabBarContainer.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSegmented, for: appearance)
-        tabBarDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        footerDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-
-        suggestionsContainer.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.08), for: appearance)
-        suggestionsContainer.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.24), for: appearance)
-
-        noteInputScroll.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: appearance)
-        noteInputView.backgroundColor = RedesignTheme.bgSurface
-        ocrScroll.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: appearance)
-        ocrTextView.backgroundColor = RedesignTheme.bgSurface
-
-        let divCG = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        for div in pillDividers {
-            div.layer?.backgroundColor = divCG
-        }
-        updateTabAppearance()
-    }
-
-    private func updateTabAppearance() {
-        let appearance = view.effectiveAppearance
-        for (tab, btn) in tabButtons {
-            let isActive = (tab == activeTab)
-            btn.layer?.backgroundColor = isActive
-                ? RedesignTheme.resolveCGColor(RedesignTheme.bgSegmentedActive, for: appearance)
-                : NSColor.clear.cgColor
-            let font = NSFont.systemFont(ofSize: 11, weight: isActive ? .semibold : .medium)
-            let color = isActive ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
-            btn.attributedTitle = NSAttributedString(
-                string: tabTitles[tab] ?? tab.title,
-                attributes: [.font: font, .foregroundColor: color]
-            )
-        }
-    }
-
     // MARK: - Save / Discard / Trash
 
     private struct PatchValidationError: Error {
@@ -2642,10 +1792,11 @@ final class DocumentDetailViewController: NSViewController,
 
         let trimmedDate = cur.createdDate.trimmingCharacters(in: .whitespacesAndNewlines)
         let origDate = orig.createdDate.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedDate != origDate {
-            if !trimmedDate.isEmpty {
-                patch.created = .value(trimmedDate)
+        if trimmedDate != origDate, !trimmedDate.isEmpty {
+            guard GermanDateInput.isValid(iso: trimmedDate) else {
+                return .failure(PatchValidationError(message: "„\(trimmedDate)“ ist kein Datum. Bitte wie 22.12.2026 eingeben."))
             }
+            patch.created = .value(trimmedDate)
         }
 
         if cur.correspondent != orig.correspondent {
@@ -2666,7 +1817,7 @@ final class DocumentDetailViewController: NSViewController,
             } else if let intVal = Int(trimmedASN), intVal >= 0 {
                 patch.archiveSerialNumber = .value(intVal)
             } else {
-                return .failure(PatchValidationError(message: "Ungültige Archiv-Seriennummer (nur positive Ganzzahlen erlaubt)."))
+                return .failure(PatchValidationError(message: "Ungültige Archivnummer (nur positive Ganzzahlen erlaubt)."))
             }
         }
 
@@ -2675,6 +1826,12 @@ final class DocumentDetailViewController: NSViewController,
         }
 
         if cur.customFields != orig.customFields {
+            for field in cur.customFields where state.customField(for: field.field)?.dataType == .date {
+                if let text = field.value.stringValue, !text.isEmpty, !GermanDateInput.isValid(iso: text) {
+                    let name = state.customField(for: field.field)?.name ?? "Eigenes Feld"
+                    return .failure(PatchValidationError(message: "\(name): „\(text)“ ist kein Datum. Bitte wie 22.12.2026 eingeben."))
+                }
+            }
             patch.customFields = .value(cur.customFields)
         }
 
@@ -2692,7 +1849,7 @@ final class DocumentDetailViewController: NSViewController,
         return .null
     }
 
-    private func saveCurrentDocument(openNextAfter: Bool) {
+    func saveCurrentDocument(openNextAfter: Bool) {
         guard let doc = currentDocument, !isSavingDocument else { return }
 
         if !hasUnsavedChanges {
@@ -2720,7 +1877,7 @@ final class DocumentDetailViewController: NSViewController,
         }
 
         isSavingDocument = true
-        updateFooterButtons()
+        updateEditingState()
         let sentDraft = draft
 
         // Saving may drop the document from the current list (e.g. inbox), so remember its neighbour.
@@ -2751,85 +1908,77 @@ final class DocumentDetailViewController: NSViewController,
             case .failure(let error):
                 self.state.showToast(error.userMessage, isError: true)
             }
-            self.updateFooterButtons()
+            self.updateEditingState()
         }
     }
 
-    // MARK: - Viewer Controls Actions
+    // MARK: - Actions of the Header (D9)
 
-    @objc private func pdfPageOrScaleChanged() {
-        guard let doc = pdfView.document else { return }
-        let total = max(1, doc.pageCount)
-        let current = pdfView.currentPage.map { doc.index(for: $0) + 1 } ?? 1
-        pageStatusLabel.stringValue = "\(current) / \(total)"
-        prevPageBtn.isEnabled = current > 1
-        nextPageBtn.isEnabled = current < total
-
-        let pct = Int((pdfView.scaleFactor * 100).rounded())
-        zoomLabel.stringValue = "\(pct) %"
-    }
-
-    @objc private func prevPage() { pdfView.goToPreviousPage(nil) }
-    @objc private func nextPage() { pdfView.goToNextPage(nil) }
-    @objc private func zoomOut() {
-        pdfView.autoScales = false
-        pdfView.scaleFactor = max(0.35, pdfView.scaleFactor / 1.2)
-    }
-    @objc private func zoomIn() {
-        pdfView.autoScales = false
-        pdfView.scaleFactor = min(4.0, pdfView.scaleFactor * 1.2)
-    }
-    @objc private func zoomFit() {
-        pdfView.autoScales = true
-        pdfPageOrScaleChanged()
-    }
-
-    @objc private func variantSegmentChanged() {
-        guard let doc = currentDocument else { return }
-        let wantOriginal = (variantSegment.selectedSegment == 1)
-        guard wantOriginal != showOriginal else { return }
-        showOriginal = wantOriginal
-        loadViewerFile(for: doc)
-    }
-
-    @objc private func switchToLatestVersionClicked() {
-        guard let latest = latestVersionId else { return }
-        selectVersion(latest)
-    }
-
-    @objc private func unlockPDFClicked() {
-        guard let pdfDoc = lockedPDFDocument else { return }
-        let pw = passwordField.stringValue
-        if pdfDoc.unlock(withPassword: pw) {
-            displayUnlockedPDF(pdfDoc)
-        } else {
-            passwordErrorLabel.stringValue = "Falsches Passwort. Bitte erneut versuchen."
-            passwordErrorLabel.isHidden = false
-            passwordField.selectText(nil)
-            NSSound.beep()
+    /// - Parameter button: Where menus and the sharing list open.
+    func perform(_ action: DetailAction, from button: NSView) {
+        switch action {
+        case .preview, .export: break // belongs to the window
+        case .share: share(from: button)
+        case .trash: moveToTrash()
+        case .more:
+            let menu = makeMoreMenu()
+            openMenu = menu
+            menu.popUp(
+                positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.height + 6 : -6), in: button
+            )
+            openMenu = nil
+        case .discard: discardChanges()
+        case .save: saveCurrentDocument(openNextAfter: false)
+        case .saveAndNext: saveCurrentDocument(openNextAfter: true)
         }
     }
 
-    @objc private func printClicked() {
-        printCurrentDocument()
+    /// Everything that is needed less often. The PDF editor is not here: it belongs to the PDF window (X6).
+    func makeMoreMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ icon: VectorIcons.Name, _ action: Selector, isEnabled: Bool = true, isOn: Bool = false) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.image = VectorIcons.icon(icon, size: 15, template: true)
+            item.isEnabled = isEnabled
+            item.state = isOn ? .on : .off
+            menu.addItem(item)
+        }
+        add("Im Finder zeigen", .folder, #selector(revealInFinderClicked), isEnabled: loadedLocalFileURL != nil)
+        menu.addItem(.separator())
+        add("Archivversion anzeigen", .document, #selector(showArchiveClicked), isEnabled: hasArchiveVersion, isOn: !isShowingOriginal)
+        add("Original anzeigen", .files, #selector(showOriginalClicked), isOn: isShowingOriginal)
+        add("Drucken…", .print, #selector(printClicked), isEnabled: viewer.shownDocument != nil)
+        add("Ähnliche Dokumente", .sparkle, #selector(similarDocsClicked))
+        menu.addItem(.separator())
+        add("OCR-Text anzeigen", .textTool, #selector(showContentClicked))
+        add("Datei-Metadaten & Info", .info, #selector(showInfoClicked))
+        return menu
     }
+
+    @objc private func showArchiveClicked() { showVariant(original: false) }
+    @objc private func showOriginalClicked() { showVariant(original: true) }
+    @objc private func printClicked() { printCurrentDocument() }
+    @objc private func showContentClicked() { openSubpage(.content) }
+    @objc private func showInfoClicked() { openSubpage(.info) }
 
     @objc private func similarDocsClicked() {
         guard let doc = currentDocument else { return }
         state.showSimilarDocuments(to: doc.id)
     }
 
-    @objc private func exportClicked() {
-        onExportDocument()
+    @objc private func revealInFinderClicked() {
+        withLocalFile { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     }
 
-    @objc private func revealInFinderClicked() {
-        guard let shown = loadedLocalFileURL, let document = currentDocument else { return }
-        if DragFileManager.shared.use(shown) {
-            NSWorkspace.shared.activateFileViewerSelecting([shown])
+    /// Hands over the file on screen. If it is gone, for example because the cache was emptied, it is loaded again.
+    private func withLocalFile(_ use: @escaping (URL) -> Void) {
+        guard let document = currentDocument else { return }
+        if let shown = loadedLocalFileURL, DragFileManager.shared.use(shown) {
+            use(shown)
             return
         }
-        // The file is gone, for example because the cache was emptied: load it again.
         let generation = viewerGeneration
         DragFileManager.shared.ensureLocalFile(
             for: document,
@@ -2841,97 +1990,64 @@ final class DocumentDetailViewController: NSViewController,
             switch result {
             case .success(let url):
                 self.loadedLocalFileURL = url
-                NSWorkspace.shared.activateFileViewerSelecting([url])
+                use(url)
             case .failure(let error):
                 self.state.showToast(error.userMessage, isError: true)
             }
         }
+    }
+
+    // MARK: - Sharing
+
+    private func share(from button: NSView) {
+        withLocalFile { [weak self, weak button] url in
+            guard let self = self, let button = button, button.window != nil else { return }
+            let picker = NSSharingServicePicker(items: [url])
+            picker.delegate = self
+            self.sharingPicker = picker
+            picker.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
+    }
+
+    func sharingServicePicker(
+        _ sharingServicePicker: NSSharingServicePicker, sharingServicesForItems items: [Any],
+        proposedSharingServices proposedServices: [NSSharingService]
+    ) -> [NSSharingService] {
+        let link = NSSharingService(
+            title: "Freigabelink erstellen…", image: VectorIcons.icon(.link, size: 16, template: true), alternateImage: nil
+        ) { [weak self] in self?.openShareLinks() }
+        return [link] + proposedServices
+    }
+
+    private func openShareLinks() {
+        openSubpage(.info)
+        guard let page = infoPage else { return }
+        page.layoutSubtreeIfNeeded()
+        shareHeading.scrollToVisible(shareHeading.bounds.insetBy(dx: 0, dy: -160))
     }
 
     // MARK: - Inspector Actions
 
-    @objc private func inspectorTabClicked(_ sender: NSButton) {
-        if let tab = InspectorTab(rawValue: sender.tag) {
-            selectInspectorTab(tab)
-        }
-    }
-
-    @objc private func correspondentChanged() {
-        guard !isPopulatingForm else { return }
-        let tag = correspondentPopup.selectedItem?.tag ?? -1
-        draft?.correspondent = (tag >= 0) ? tag : nil
-        showSuggestions()
-        updateFooterButtons()
-    }
-
-    @objc private func documentTypeChanged() {
-        guard !isPopulatingForm else { return }
-        let tag = documentTypePopup.selectedItem?.tag ?? -1
-        draft?.documentType = (tag >= 0) ? tag : nil
-        showSuggestions()
-        updateFooterButtons()
-    }
-
-    @objc private func storagePathChanged() {
-        guard !isPopulatingForm else { return }
-        let tag = storagePathPopup.selectedItem?.tag ?? -1
-        draft?.storagePath = (tag >= 0) ? tag : nil
-        showSuggestions()
-        updateFooterButtons()
-    }
-
     @objc private func fetchNextASNClicked() {
         nextAsnButton.isEnabled = false
+        let documentID = currentDocument?.id
         state.fetchNextASN { [weak self] result in
             guard let self = self else { return }
             self.nextAsnButton.isEnabled = true
+            guard self.currentDocument?.id == documentID else { return }
             switch result {
             case .success(let nextASN):
-                let str = String(nextASN)
-                self.asnField.stringValue = str
-                self.draft?.archiveSerialNumberText = str
-                self.updateFooterButtons()
+                self.draft?.archiveSerialNumberText = String(nextASN)
+                self.showDraft()
             case .failure(let error):
                 self.state.showToast(error.userMessage, isError: true)
             }
         }
     }
 
-    @objc private func addTagPopupSelected() {
-        let tagID = addTagPopup.selectedItem?.tag ?? -1
-        guard tagID >= 0 else { return }
-        addTag(tagID)
-        showDraft()
-    }
-
-    @objc private func addCustomFieldPopupSelected() {
-        let fieldID = addCustomFieldPopup.selectedItem?.tag ?? -1
-        guard fieldID >= 0, var d = draft else { return }
-        guard !d.customFields.contains(where: { $0.field == fieldID }) else { return }
-
-        let def = state.customField(for: fieldID)
-        let defaultVal: AnyCodableValue
-        switch def?.dataType {
-        case .boolean: defaultVal = .bool(false)
-        case .documentlink: defaultVal = .array([])
-        default: defaultVal = .null
-        }
-        d.customFields.append(CustomFieldInstance(field: fieldID, value: defaultVal))
-        draft = d
-        showDraft()
-    }
-
-    @objc private func customFieldCheckboxChanged(_ sender: CustomFieldCheckButton) {
-        setCustomFieldValue(fieldID: sender.customFieldID, value: .bool(sender.state == .on))
-    }
-
-    @objc private func customFieldSelectChanged(_ sender: CustomFieldPopUpButton) {
-        let idx = sender.indexOfSelectedItem
-        if idx <= 0 || idx - 1 >= sender.selectOptionIDs.count {
-            setCustomFieldValue(fieldID: sender.customFieldID, value: .null)
-        } else {
-            setCustomFieldValue(fieldID: sender.customFieldID, value: .string(sender.selectOptionIDs[idx - 1]))
-        }
+    @objc private func addVersionClicked() {
+        if staleSections.contains(.versions) { fill(.versions) }
+        makeVersionsView().startAddingVersion()
     }
 
     @objc private func addNoteClicked() {
@@ -2941,8 +2057,9 @@ final class DocumentDetailViewController: NSViewController,
 
         addNoteButton.isEnabled = false
         state.addDocumentNote(documentId: doc.id, note: text) { [weak self] result in
-            guard let self = self, self.currentDocument?.id == doc.id else { return }
+            guard let self = self else { return }
             self.addNoteButton.isEnabled = true
+            guard self.currentDocument?.id == doc.id else { return }
             switch result {
             case .success(let updatedNotes):
                 self.noteInputView.string = ""
@@ -2970,19 +2087,13 @@ final class DocumentDetailViewController: NSViewController,
 
     @objc private func createShareLinkClicked() {
         guard let doc = currentDocument else { return }
-        let fileVersion: ShareLinkFileVersion = (shareVersionPopup.indexOfSelectedItem == 1) ? .original : .archive
-        let expirationDate: Date?
-        switch shareExpirationPopup.indexOfSelectedItem {
-        case 0: expirationDate = Calendar.current.date(byAdding: .day, value: 1, to: Date())
-        case 1: expirationDate = Calendar.current.date(byAdding: .day, value: 7, to: Date())
-        case 2: expirationDate = Calendar.current.date(byAdding: .day, value: 30, to: Date())
-        default: expirationDate = nil
-        }
+        let expirationDate = shareDays > 0 ? Calendar.current.date(byAdding: .day, value: shareDays, to: Date()) : nil
 
         createShareLinkBtn.isEnabled = false
-        state.createShareLink(documentId: doc.id, fileVersion: fileVersion, expiration: expirationDate) { [weak self] result in
-            guard let self = self, self.currentDocument?.id == doc.id else { return }
+        state.createShareLink(documentId: doc.id, fileVersion: shareFileVersion, expiration: expirationDate) { [weak self] result in
+            guard let self = self else { return }
             self.createShareLinkBtn.isEnabled = true
+            guard self.currentDocument?.id == doc.id else { return }
             switch result {
             case .success(let link):
                 self.shareLinks.insert(link, at: 0)
@@ -3012,23 +2123,17 @@ final class DocumentDetailViewController: NSViewController,
         }
     }
 
-    @objc private func discardChangesClicked() {
-        guard let orig = originalDraft else { return }
+    private func discardChanges() {
+        guard let orig = originalDraft, !isSavingDocument else { return }
+        // Ends typing first: a field being edited keeps what is in it.
+        view.window?.makeFirstResponder(nil)
         draft = orig
         showDraft()
         state.showToast("Änderungen verworfen.")
     }
 
-    @objc private func saveChangesClicked() {
-        saveCurrentDocument(openNextAfter: false)
-    }
-
-    @objc private func saveAndNextClicked() {
-        saveCurrentDocument(openNextAfter: true)
-    }
-
-    @objc private func moveToTrashClicked() {
-        guard let doc = currentDocument else { return }
+    private func moveToTrash() {
+        guard let doc = currentDocument, !isSavingDocument else { return }
 
         let alert = NSAlert()
         alert.messageText = "In den Papierkorb verschieben?"
@@ -3059,6 +2164,65 @@ final class DocumentDetailViewController: NSViewController,
             executeTrash()
         }
     }
+
+    // MARK: - Appearance
+
+    private func applyColors() {
+        let appearance = view.effectiveAppearance
+        func color(_ color: NSColor) -> CGColor { RedesignTheme.resolveCGColor(color, for: appearance) }
+        suggestionsContainer.layer?.backgroundColor = color(RedesignTheme.accent.faded(0.08))
+        suggestionsContainer.layer?.borderColor = color(RedesignTheme.accent.faded(0.24))
+        noteInputScroll.layer?.borderColor = color(RedesignTheme.borderMedium)
+        noteInputView.backgroundColor = RedesignTheme.bgSurface
+        ocrScroll.layer?.borderColor = color(RedesignTheme.borderMedium)
+        ocrTextView.backgroundColor = RedesignTheme.bgSurface
+    }
+
+    // MARK: - Checks in the Demo
+
+    var demoViewer: DocumentViewerView { viewer }
+    var demoFileText: String { fileRow.shownText }
+    var demoPage: InspectorPage { activePage }
+    var demoInspectorFrame: NSRect { inspector.isHidden ? .zero : inspector.frame }
+    /// Which parts at the end of the page have contents.
+    var demoBuiltSections: [Bool] { [!notesBody.arrangedSubviews.isEmpty, versionsView != nil] }
+
+    func scrollInspectorForDemo(to offset: CGFloat) {
+        guard let content = detailsScroll.documentView else { return }
+        let limit = max(0, content.frame.height - detailsScroll.contentView.bounds.height)
+        detailsScroll.contentView.scroll(to: NSPoint(x: 0, y: min(offset, limit)))
+        detailsScroll.reflectScrolledClipView(detailsScroll.contentView)
+    }
+
+    /// Types into the title the way a user does, so all callbacks run.
+    func typeTitleForDemo(_ text: String) {
+        view.window?.makeFirstResponder(titleEditor.field)
+        guard let editor = titleEditor.field.currentEditor() as? NSTextView else { return }
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        view.window?.makeFirstResponder(nil)
+    }
+
+    func typeDateForDemo(_ text: String) -> String? {
+        view.window?.makeFirstResponder(createdDateView.field)
+        guard let editor = createdDateView.field.currentEditor() as? NSTextView else { return nil }
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        let typed = draft?.createdDate
+        view.window?.makeFirstResponder(nil)
+        return typed
+    }
+
+    var demoDateText: String { createdDateView.text }
+    var demoTagCount: Int { draft?.tags.count ?? 0 }
+    var openTagPicker: ChoicePickerController? { tagPopover.picker }
+    func openTagPickerForDemo() -> ChoicePickerController? {
+        addTagClicked()
+        return openTagPicker
+    }
+    func goBackForDemo() { showPage(.details) }
+    func closeTagPickerForDemo() { tagPopover.close() }
+    func createTagForDemo(_ name: String) { createTag(named: name) }
 
     // MARK: - OCR Search
 
@@ -3119,67 +2283,12 @@ final class DocumentDetailViewController: NSViewController,
         focusOCRMatch(at: ocrCurrentMatchIndex + 1)
     }
 
-    // MARK: - NSTextFieldDelegate
-
-    func controlTextDidChange(_ obj: Notification) {
-        guard !isPopulatingForm, let field = obj.object as? NSTextField else { return }
-
-        if field === ocrSearchField {
-            performOCRSearch()
-            return
-        }
-        if field === passwordField {
-            passwordErrorLabel.isHidden = true
-            return
-        }
-        if field === titleField {
-            draft?.title = field.stringValue
-            updateFooterButtons()
-            return
-        }
-        if field === createdDateField {
-            draft?.createdDate = field.stringValue
-            updateFooterButtons()
-            return
-        }
-        if field === asnField {
-            draft?.archiveSerialNumberText = field.stringValue
-            updateFooterButtons()
-            return
-        }
-        if let cfField = field as? CustomFieldTextField {
-            let raw = cfField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parsedValue: AnyCodableValue
-            if raw.isEmpty {
-                parsedValue = (cfField.customFieldType == .documentlink) ? .array([]) : .null
-            } else {
-                switch cfField.customFieldType {
-                case .integer:
-                    if let n = Int(raw) { parsedValue = .int(n) } else { parsedValue = .string(raw) }
-                case .float:
-                    let normalized = raw.replacingOccurrences(of: ",", with: ".")
-                    if let d = Double(normalized) { parsedValue = .double(d) } else { parsedValue = .string(raw) }
-                case .documentlink:
-                    let ids = raw
-                        .split(separator: ",")
-                        .compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                    parsedValue = .array(ids.map { .int($0) })
-                default:
-                    parsedValue = .string(cfField.stringValue)
-                }
-            }
-            setCustomFieldValue(fieldID: cfField.customFieldID, value: parsedValue)
-        }
-    }
-
     // MARK: - NSTextViewDelegate
 
     func textDidChange(_ notification: Notification) {
-        guard !isPopulatingForm, let textView = notification.object as? NSTextView else { return }
-        if textView === ocrTextView {
-            draft?.content = textView.string
-            updateFooterButtons()
-        }
+        guard let textView = notification.object as? NSTextView, textView === ocrTextView else { return }
+        draft?.content = textView.string
+        updateEditingState()
     }
 }
 
@@ -3189,7 +2298,8 @@ private final class FlippedInspectorView: NSView {
     override var isFlipped: Bool { true }
 }
 
-private final class DetailAppearanceRootView: NSView {
+private final class DetailRootView: NSView {
+    var onLayout: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
@@ -3199,38 +2309,21 @@ private final class DetailAppearanceRootView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override var isFlipped: Bool { true }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange?()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil { onAppearanceChange?() }
-    }
-}
-
-private final class InspectorDividerView: NSView {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        applyColor()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColor()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        applyColor()
-    }
-
-    private func applyColor() {
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: effectiveAppearance)
     }
 }
 
@@ -3257,99 +2350,39 @@ private final class DetailSurfaceCard: NSView {
     }
 }
 
-private final class DetailChipButton: NSView {
-    private let dotColor: NSColor?
+/// Small pill for a suggestion or a copy action.
+private final class DetailChipButton: NSButton {
+    private static let titleFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
     private let onClick: () -> Void
-    private let dotView = NSView()
-    private let textLabel = NSTextField(labelWithString: "")
-    private let removeLabel = NSTextField(labelWithString: "×")
-    private let showsRemove: Bool
+    private var hover: HoverTracker?
+    private var isHovered = false { didSet { applyColors() } }
 
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
-
-    init(title: String, dotColor: NSColor?, showsRemove: Bool, onClick: @escaping () -> Void) {
-        self.dotColor = dotColor
-        self.showsRemove = showsRemove
+    init(title: String, onClick: @escaping () -> Void) {
         self.onClick = onClick
         super.init(frame: .zero)
+        isBordered = false
         wantsLayer = true
-        layer?.cornerRadius = 11
+        layer?.cornerRadius = 11.5
         layer?.borderWidth = 1
-
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 5
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
-        if let dotColor = dotColor {
-            dotView.wantsLayer = true
-            dotView.layer?.cornerRadius = 4
-            dotView.layer?.backgroundColor = dotColor.cgColor
-            dotView.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                dotView.widthAnchor.constraint(equalToConstant: 8),
-                dotView.heightAnchor.constraint(equalToConstant: 8)
-            ])
-            stack.addArrangedSubview(dotView)
-        }
-
-        textLabel.stringValue = title
-        textLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        textLabel.textColor = RedesignTheme.textPrimary
-        textLabel.lineBreakMode = .byTruncatingTail
-        stack.addArrangedSubview(textLabel)
-
-        if showsRemove {
-            removeLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-            removeLabel.textColor = RedesignTheme.textTertiary
-            stack.addArrangedSubview(removeLabel)
-        }
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 23),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor)
+        attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: Self.titleFont, .foregroundColor: RedesignTheme.textPrimary
         ])
-
+        (cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
+        toolTip = title
+        target = self
+        action = #selector(clicked)
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        hover = HoverTracker(self) { [weak self] in self?.isHovered = $0 }
         applyColors()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override var intrinsicContentSize: NSSize {
-        let textW = (textLabel.stringValue as NSString).size(withAttributes: [
-            .font: NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        ]).width
-        let dotW: CGFloat = (dotColor != nil) ? 13 : 0
-        let remW: CGFloat = showsRemove ? 13 : 0
-        return NSSize(width: ceil(textW + dotW + remW + 20), height: 23)
+        NSSize(width: ValueStyle.width(of: title, font: Self.titleFont) + 20, height: 23)
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
-    override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
-    override func mouseUp(with event: NSEvent) {
-        let pt = convert(event.locationInWindow, from: nil)
-        if bounds.contains(pt) {
-            onClick()
-        }
-    }
+    @objc private func clicked() { onClick() }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -3358,12 +2391,9 @@ private final class DetailChipButton: NSView {
 
     private func applyColors() {
         let appearance = effectiveAppearance
-        let bg = isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgPill
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)
+        let color = isHovered ? RedesignTheme.bgPillHover : RedesignTheme.bgSurface
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(color, for: appearance)
         layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        if let dotColor = dotColor {
-            dotView.layer?.backgroundColor = RedesignTheme.resolveCGColor(dotColor, for: appearance)
-        }
     }
 }
 
@@ -3377,6 +2407,7 @@ private final class DetailActionIconButton: NSButton {
         image = VectorIcons.icon(icon, size: size, template: true)
         contentTintColor = tint
         toolTip = tooltip
+        setAccessibilityLabel(tooltip)
         target = self
         action = #selector(clicked)
         translatesAutoresizingMaskIntoConstraints = false
@@ -3389,137 +2420,4 @@ private final class DetailActionIconButton: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func clicked() { onClick() }
-}
-
-private final class CustomFieldTextField: NSTextField {
-    var customFieldID: Int = 0
-    var customFieldType: CustomFieldDataType = .string
-}
-
-private final class CustomFieldCheckButton: NSButton {
-    let customFieldID: Int
-
-    init(title: String, fieldID: Int, target: AnyObject?, action: Selector?) {
-        self.customFieldID = fieldID
-        super.init(frame: .zero)
-        setButtonType(.switch)
-        self.title = title
-        self.target = target
-        self.action = action
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-private final class CustomFieldPopUpButton: NSPopUpButton {
-    let customFieldID: Int
-    var selectOptionIDs: [String] = []
-
-    init(fieldID: Int) {
-        self.customFieldID = fieldID
-        super.init(frame: .zero, pullsDown: false)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-/// Prominent draggable file chip in the Inspector so users can drag the real local PDF file
-/// straight into Finder, Mail, or any browser upload drop zone.
-final class DraggableFileChipView: NSView, NSDraggingSource {
-    private let iconView = NSImageView()
-    private let nameLabel = NSTextField(labelWithString: "")
-    private let hintLabel = NSTextField(labelWithString: "")
-
-    private var document: PaperlessDocument?
-    private weak var state: AppState?
-    private var mouseDownPoint: NSPoint?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = RedesignTheme.radiusSM
-        layer?.borderWidth = 1
-
-        iconView.image = VectorIcons.icon(.dragFile, size: 18, template: true)
-        iconView.contentTintColor = RedesignTheme.accentText
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(iconView)
-
-        nameLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
-        nameLabel.textColor = RedesignTheme.textPrimary
-        nameLabel.lineBreakMode = .byTruncatingMiddle
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(nameLabel)
-
-        hintLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
-        hintLabel.textColor = RedesignTheme.textSecondary
-        hintLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(hintLabel)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 50),
-
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 20),
-            iconView.heightAnchor.constraint(equalToConstant: 20),
-
-            nameLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
-            nameLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-
-            hintLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            hintLabel.trailingAnchor.constraint(equalTo: nameLabel.trailingAnchor),
-            hintLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 2)
-        ])
-
-        applyColors()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(document: PaperlessDocument, state: AppState, filename: String, isLocallyReady: Bool) {
-        self.document = document
-        self.state = state
-        nameLabel.stringValue = filename
-        hintLabel.stringValue = isLocallyReady
-            ? "Bereit zum Ziehen (Finder, Mail, Browser)"
-            : "Datei wird für Drag & Drop vorbereitet …"
-        applyColors()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
-    private func applyColors() {
-        let appearance = effectiveAppearance
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.30), for: appearance)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        mouseDownPoint = convert(event.locationInWindow, from: nil)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let start = mouseDownPoint,
-              let document = document,
-              let state = state else { return }
-        let current = convert(event.locationInWindow, from: nil)
-        let dist = hypot(current.x - start.x, current.y - start.y)
-        guard dist >= 4 else { return }
-        mouseDownPoint = nil
-
-        let writer = DragFileManager.shared.makePasteboardWriter(for: document, state: state)
-        let item = NSDraggingItem(pasteboardWriter: writer)
-        let dragImage = VectorIcons.icon(.document, size: 32, template: false)
-        item.setDraggingFrame(NSRect(x: current.x - 16, y: current.y - 16, width: 32, height: 32), contents: dragImage)
-        beginDraggingSession(with: [item], event: event, source: self)
-    }
-
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        return .copy
-    }
 }

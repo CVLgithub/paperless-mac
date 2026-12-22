@@ -417,11 +417,14 @@ final class PillGroupItemButton: NSButton {
     }
 
     private let itemSize: CGFloat
+    private let tint: NSColor?
     private var isHovered = false
     private var tracking: NSTrackingArea?
 
-    init(icon: VectorIcons.Name, iconSize: CGFloat = 14, size: CGFloat = 28) {
+    /// - Parameter tint: Colour of the icon if it is to stand out, such as red for the trash.
+    init(icon: VectorIcons.Name, iconSize: CGFloat = 14, size: CGFloat = 28, tint: NSColor? = nil) {
         self.itemSize = size
+        self.tint = tint
         super.init(frame: .zero)
         isBordered = false
         wantsLayer = true
@@ -471,7 +474,7 @@ final class PillGroupItemButton: NSButton {
             layer?.backgroundColor = (isHovered && isEnabled)
                 ? RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
                 : NSColor.clear.cgColor
-            contentTintColor = (isHovered && isEnabled) ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
+            contentTintColor = tint ?? ((isHovered && isEnabled) ? RedesignTheme.textPrimary : RedesignTheme.textSecondary)
         }
     }
 }
@@ -486,6 +489,8 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
     var onSubmit: ((String) -> Void)?
     var onClear: (() -> Void)?
     var onCancel: (() -> Void)?
+    /// ↑ and ↓ move through the list that belongs to the field, by -1 and 1.
+    var onMove: ((Int) -> Void)?
 
     private let pillHeight: CGFloat
     private let shortcutHint: String?
@@ -728,6 +733,10 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
             onSubmit?(textField.stringValue)
             return true
         }
+        if let onMove = onMove {
+            if commandSelector == #selector(NSResponder.moveDown(_:)) { onMove(1); return true }
+            if commandSelector == #selector(NSResponder.moveUp(_:)) { onMove(-1); return true }
+        }
         if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
             if !textField.stringValue.isEmpty {
                 textField.stringValue = ""
@@ -743,7 +752,7 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
     }
 }
 
-private final class FocusReportingTextField: NSTextField {
+class FocusReportingTextField: NSTextField {
     var onFocusChange: ((Bool) -> Void)?
 
     override func becomeFirstResponder() -> Bool {

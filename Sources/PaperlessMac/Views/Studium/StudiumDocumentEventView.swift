@@ -1,7 +1,7 @@
 import AppKit
 import PaperlessCore
 
-/// Compact Studium assignment card embedded in the Document Detail Inspector.
+/// Study event of the document, a section of the inspector (D1).
 /// Displays the document's assigned event or assignment problem, active hints with
 /// Level-2 dismiss buttons, title-rename shortcut, and manual/automatic assignment controls.
 final class StudiumDocumentEventView: NSView {
@@ -12,10 +12,11 @@ final class StudiumDocumentEventView: NSView {
     private var assignment: StudiumDocumentAssignment?
     private var isLoading: Bool = false
     private var isBusy: Bool = false
+    private var hasUnsavedChanges = false
 
     private let rootStack = NSStackView()
     private let headerRow = NSStackView()
-    private let headingLabel = NSTextField(labelWithString: "STUDIUM · TERMIN")
+    private let headingLabel = NSTextField(labelWithString: "Termin")
     private let spinner = NSProgressIndicator()
 
     private let eventTitleRow = NSStackView()
@@ -29,6 +30,10 @@ final class StudiumDocumentEventView: NSView {
     private let problemLabel = NSTextField(wrappingLabelWithString: "")
 
     private let hintsStack = NSStackView()
+
+    private let unsavedLabel = NSTextField(
+        wrappingLabelWithString: "Ungespeicherte Änderungen: erst speichern oder verwerfen, dann den Termin ändern."
+    )
 
     private let actionsRow = NSStackView()
     private let chooseButton = StudiumActionPillButton(title: "Termin wählen…", style: .accentSoft, icon: .calendar)
@@ -61,6 +66,13 @@ final class StudiumDocumentEventView: NSView {
         reload()
     }
 
+    /// The server changes the document along with its event, which must not mix with edits in progress.
+    func setHasUnsavedChanges(_ hasChanges: Bool) {
+        guard hasChanges != hasUnsavedChanges else { return }
+        hasUnsavedChanges = hasChanges
+        updateUI()
+    }
+
     func reload() {
         isLoading = true
         spinner.startAnimation(nil)
@@ -84,10 +96,6 @@ final class StudiumDocumentEventView: NSView {
     // MARK: - Setup
 
     private func setup() {
-        wantsLayer = true
-        layer?.cornerRadius = RedesignTheme.radiusMD
-        layer?.borderWidth = 1
-
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
         rootStack.spacing = 8
@@ -96,14 +104,14 @@ final class StudiumDocumentEventView: NSView {
         addSubview(rootStack)
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
+            rootStack.topAnchor.constraint(equalTo: topAnchor),
+            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
 
         // Header
-        headingLabel.font = RedesignTheme.fontSidebarSection
+        headingLabel.font = SectionHeadingView.font
         headingLabel.textColor = RedesignTheme.textTertiary
 
         spinner.style = .spinning
@@ -118,7 +126,7 @@ final class StudiumDocumentEventView: NSView {
         rootStack.addArrangedSubview(headerRow)
 
         // Event title row
-        eventTitleLabel.font = RedesignTheme.fontCardTitle
+        eventTitleLabel.font = ValueStyle.valueFont
         eventTitleLabel.textColor = RedesignTheme.textPrimary
         eventTitleLabel.maximumNumberOfLines = 2
 
@@ -173,6 +181,11 @@ final class StudiumDocumentEventView: NSView {
         rootStack.addArrangedSubview(hintsStack)
         hintsStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
+        unsavedLabel.font = RedesignTheme.fontMeta
+        unsavedLabel.textColor = RedesignTheme.textTertiary
+        unsavedLabel.isHidden = true
+        rootStack.addArrangedSubview(unsavedLabel)
+
         // Action buttons
         chooseButton.pillHeight = 26
         chooseButton.target = self
@@ -205,9 +218,12 @@ final class StudiumDocumentEventView: NSView {
     // MARK: - Rendering
 
     private func updateUI() {
-        chooseButton.isEnabled = !isBusy
-        autoButton.isEnabled = !isBusy
-        renameButton.isEnabled = !isBusy
+        let canChange = !isBusy && !hasUnsavedChanges
+        for button in [chooseButton, autoButton, renameButton] { button.isEnabled = canChange }
+        unsavedLabel.isHidden = !hasUnsavedChanges
+        let hasEvent = assignment?.event != nil
+        chooseButton.title = hasEvent ? "Ändern" : "Termin wählen…"
+        chooseButton.pillStyle = hasEvent ? .neutral : .accentSoft
 
         guard let assignment = assignment else {
             colorDot.isHidden = true
@@ -251,9 +267,8 @@ final class StudiumDocumentEventView: NSView {
         if let source = assignment.source {
             sourceChip.isHidden = false
             sourceChip.configure(
-                text: source == .manual ? "Manuell" : "Automatisch",
-                tone: source == .manual ? .accent : .neutral,
-                tooltip: source.germanLabel
+                text: source.germanLabel,
+                tone: source == .manual ? .accent : .neutral
             )
         } else {
             sourceChip.isHidden = true
@@ -290,26 +305,34 @@ final class StudiumDocumentEventView: NSView {
 
         hintsStack.isHidden = activeHints.isEmpty
         let canDismiss = state.studiumApiState.isLevel2
+        let canChange = !isBusy && !hasUnsavedChanges
 
         for hint in activeHints {
             let row = NSStackView()
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 6
+            row.orientation = .vertical
+            row.alignment = .leading
+            row.spacing = 1
 
-            let chip = StudiumChipView(
-                text: hint.shortLabel,
-                tone: .warning,
-                icon: .warning,
-                tooltip: hint.explanation
-            )
-            row.addArrangedSubview(chip)
+            let icon = NSImageView()
+            icon.image = VectorIcons.icon(.info, size: 13, template: true)
+            icon.contentTintColor = RedesignTheme.warning
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let text = NSTextField(wrappingLabelWithString: hint.explanation)
+            text.font = RedesignTheme.fontMeta
+            text.textColor = RedesignTheme.textSecondary
+            text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let line = NSStackView(views: [icon, text])
+            line.orientation = .horizontal
+            line.alignment = .top
+            line.spacing = 6
+            row.addArrangedSubview(line)
 
             if canDismiss {
                 let dismissBtn = DocEventClosureButton(title: "Hinweis ausblenden") { [weak self] in
                     self?.dismissHint(hint, currentAssignment: assignment)
                 }
-                dismissBtn.isEnabled = !isBusy
+                dismissBtn.isEnabled = canChange
                 row.addArrangedSubview(dismissBtn)
             }
 
@@ -404,8 +427,6 @@ final class StudiumDocumentEventView: NSView {
 
     private func applyAppearance() {
         let appearance = effectiveAppearance
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
-        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         problemBox.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: appearance)
         problemBox.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
     }

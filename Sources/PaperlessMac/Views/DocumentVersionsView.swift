@@ -16,12 +16,6 @@ final class DocumentVersionsView: NSView {
     var onVersionsChanged: (([DocumentVersionInfo], Int?) -> Void)?
 
     private let rootStack = NSStackView()
-    private let headerRow = NSStackView()
-    private let headingLabel = NSTextField(labelWithString: "Versionen")
-    private let countBadge = NSView()
-    private let countBadgeLabel = NSTextField(labelWithString: "0")
-    private let addButton = PillIconButton(icon: .plus, title: "Neue Version…")
-
     private let listStack = NSStackView()
     private let emptyHintLabel = NSTextField(wrappingLabelWithString: "Nur die Originalversion vorhanden.")
 
@@ -97,40 +91,10 @@ final class DocumentVersionsView: NSView {
 
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
-        rootStack.spacing = 10
+        rootStack.spacing = 8
+        rootStack.detachesHiddenViews = true
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rootStack)
-
-        // Header
-        headerRow.orientation = .horizontal
-        headerRow.alignment = .centerY
-        headerRow.spacing = 8
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-
-        headingLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .bold)
-        headingLabel.textColor = RedesignTheme.textPrimary
-
-        countBadge.wantsLayer = true
-        countBadge.layer?.cornerRadius = 9
-        countBadge.translatesAutoresizingMaskIntoConstraints = false
-        countBadgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        countBadgeLabel.textColor = RedesignTheme.textSecondary
-        countBadgeLabel.alignment = .center
-        countBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        countBadge.addSubview(countBadgeLabel)
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        addButton.target = self
-        addButton.action = #selector(addVersionClicked)
-        addButton.toolTip = "Neue Dateiversion für dieses Dokument hochladen"
-
-        headerRow.addArrangedSubview(headingLabel)
-        headerRow.addArrangedSubview(countBadge)
-        headerRow.addArrangedSubview(spacer)
-        headerRow.addArrangedSubview(addButton)
-        rootStack.addArrangedSubview(headerRow)
 
         // Version rows list
         listStack.orientation = .vertical
@@ -178,16 +142,8 @@ final class DocumentVersionsView: NSView {
             rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             listStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             statusBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-
-            countBadge.heightAnchor.constraint(equalToConstant: 18),
-            countBadgeLabel.leadingAnchor.constraint(equalTo: countBadge.leadingAnchor, constant: 6),
-            countBadgeLabel.trailingAnchor.constraint(equalTo: countBadge.trailingAnchor, constant: -6),
-            countBadgeLabel.centerYAnchor.constraint(equalTo: countBadge.centerYAnchor),
-
-            addButton.heightAnchor.constraint(equalToConstant: 28),
 
             statusSpinner.leadingAnchor.constraint(equalTo: statusBanner.leadingAnchor, constant: 10),
             statusSpinner.centerYAnchor.constraint(equalTo: statusBanner.centerYAnchor),
@@ -214,9 +170,6 @@ final class DocumentVersionsView: NSView {
             sub.removeFromSuperview()
         }
         rowViews.removeAll()
-
-        countBadgeLabel.stringValue = "\(versions.count)"
-        countBadge.isHidden = versions.isEmpty
 
         let total = versions.count
         for (idx, version) in versions.enumerated() {
@@ -251,7 +204,6 @@ final class DocumentVersionsView: NSView {
     }
 
     private func updateStatusBanner() {
-        addButton.isEnabled = !isUploadingVersion
         if isUploadingVersion {
             statusBanner.isHidden = false
             statusSpinner.isHidden = false
@@ -280,7 +232,6 @@ final class DocumentVersionsView: NSView {
 
     private func applyColors() {
         let appearance = effectiveAppearance
-        countBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
         if uploadErrorMessage != nil && !isUploadingVersion {
             statusBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: appearance)
             statusBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
@@ -303,7 +254,8 @@ final class DocumentVersionsView: NSView {
         updateStatusBanner()
     }
 
-    @objc private func addVersionClicked() {
+    /// Asks for a name and a file. The button for it is in the heading of the inspector.
+    func startAddingVersion() {
         guard let doc = document, !isUploadingVersion else { return }
 
         let alert = NSAlert()

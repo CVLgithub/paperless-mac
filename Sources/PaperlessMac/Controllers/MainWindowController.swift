@@ -37,19 +37,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         state: state,
         hostWindowProvider: { [weak self] in self?.window }
     )
-    private lazy var detailVC = DocumentDetailViewController(
-        state: state,
-        onExportDocument: { [weak self] in
-            if let doc = self?.state.openDocument { self?.exportDocument(doc) }
-        },
-        studiumSectionBuilder: { [state = self.state, weak self] doc in
-            StudiumDocumentEventView(
-                state: state,
-                document: doc,
-                hostWindowProvider: { self?.window }
-            )
-        }
-    )
+    private lazy var detailVC: DocumentDetailViewController = {
+        let controller = DocumentDetailViewController(
+            state: state,
+            studiumSectionBuilder: { [state = self.state, weak self] doc in
+                StudiumDocumentEventView(
+                    state: state,
+                    document: doc,
+                    hostWindowProvider: { self?.window }
+                )
+            }
+        )
+        controller.onEditingStateChange = { [weak self] in self?.topBar.showEditing($0) }
+        return controller
+    }()
     private lazy var tasksVC = TasksViewController(
         state: state,
         onOpenDocumentID: { [weak self] docID in self?.state.openDocumentDetail(byID: docID) }
@@ -125,28 +126,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.center()
 
         var openLoginClosure: (() -> Void)?
-        var exportCurrentClosure: (() -> Void)?
         var uploadRequestClosure: (([URL]) -> Void)?
-        var printCurrentClosure: (() -> Void)?
-        var previewCurrentClosure: (() -> Void)?
+        var detailActionClosure: ((DetailAction, NSView) -> Void)?
 
         self.sidebarVC = SidebarViewController(state: state)
 
         self.topBar = TopBarView(
             state: state,
             onConnectRequest: { openLoginClosure?() },
-            onExportDocument: { exportCurrentClosure?() },
             onUploadRequest: { uploadRequestClosure?([]) },
-            onPrintDocument: { printCurrentClosure?() },
-            onPreviewDocument: { previewCurrentClosure?() }
+            onDetailAction: { detailActionClosure?($0, $1) }
         )
 
         super.init(window: window)
         window.delegate = self
 
         window.onEscapeKey = { [weak self] in
-            if self?.state.openDocument != nil {
-                self?.state.closeDocumentDetail()
+            if let state = self?.state, state.openDocument != nil {
+                // What floats above the document goes first.
+                if state.isInspectorFloating && state.isInspectorOpen {
+                    state.isInspectorOpen = false
+                } else {
+                    state.closeDocumentDetail()
+                }
                 return true
             }
             if self?.state.isSelectionMode == true {
@@ -159,22 +161,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.onNavigateForward = { [weak self] in self?.state.goForward() }
 
         openLoginClosure = { [weak self] in self?.presentLoginSheet(showsCancel: true) }
-        exportCurrentClosure = { [weak self] in
-            if let doc = self?.state.openDocument {
-                self?.exportDocument(doc)
-            }
-        }
         uploadRequestClosure = { [weak self] urls in
             self?.presentUploadDialog(initialURLs: urls)
         }
-        printCurrentClosure = { [weak self] in
-            self?.printCurrentDocument()
-        }
-        previewCurrentClosure = { [weak self] in
-            if let doc = self?.state.openDocument {
-                self?.openPreviewWindow(for: doc)
-            }
-        }
+        detailActionClosure = { [weak self] in self?.perform($0, from: $1) }
 
         setupLayout()
         window.hidesSystemButtons = true
@@ -545,6 +535,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         detailVC.saveCurrentDocument()
     }
 
+    /// Buttons in the header that belong to the open document (D9).
+    private func perform(_ action: DetailAction, from button: NSView) {
+        guard let document = state.openDocument, pageViews[.detail] != nil else { return }
+        switch action {
+        case .preview: openPreviewWindow(for: document)
+        case .export: exportDocument(document)
+        default: detailVC.perform(action, from: button)
+        }
+    }
+
     func openPreviewWindow(for document: PaperlessDocument) {
         PreviewWindowManager.shared.open(document: document, state: state)
     }
@@ -553,6 +553,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let sidebar = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
         let width = (window?.contentView?.bounds.width ?? 0) - sidebar - 2 * RedesignTheme.shellGap
         guard width > 0 else { return }
+        if let windowWidth = window?.contentView?.bounds.width { state.setWindowWidth(windowWidth) }
         topBar.updateCompactMode(availableWidth: width)
         if bulkBarPresenter != nil { bulkActionBar.updateCompactMode(availableWidth: width) }
     }
@@ -1272,6 +1273,207 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         run(0)
     }
 
+    /// Lets the window server take a picture: PDFKit draws in layers that `cacheDisplay` cannot see.
+    private static func capture(_ arguments: [String], to file: URL) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-x"] + arguments + [file.path]
+        guard (try? process.run()) != nil else { return }
+        let deadline = Date().addingTimeInterval(10)
+        while process.isRunning && Date() < deadline { usleep(50_000) }
+        if process.isRunning { process.terminate() }
+    }
+
+    /// Step 5 verification: header, viewer and inspector of an open document (B3, B4, D1–D10).
+    private func checkDetailPage(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window,
+              let invoice = state.documents.first(where: { $0.id == 1002 }),
+              let annual = state.documents.first(where: { $0.id == 1001 }) else {
+            print("Detail page: WRONG (documents are missing)")
+            completion(false)
+            return
+        }
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+        let saveTitles = ["Verwerfen", "Speichern", "Speichern & Weiter"]
+        var failures: [String] = []
+        var dateBefore = "", tagsBefore = 0
+
+        func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
+            if !isRight { failures.append("\(name) \(detail())") }
+        }
+        func composited(_ filename: String, of other: NSWindow? = nil) {
+            state.flushPendingChanges()
+            window.layoutIfNeeded()
+            Self.capture(
+                ["-o", "-l", String((other ?? window).windowNumber)], to: outputDirectory.appendingPathComponent(filename)
+            )
+        }
+        func resize(_ width: CGFloat, _ height: CGFloat) { window.setContentSize(NSSize(width: width, height: height)) }
+        /// Nothing in the header may lie on top of its neighbour or stick out.
+        func checkHeader(_ name: String) {
+            state.flushPendingChanges()
+            window.layoutIfNeeded()
+            var end: CGFloat = 0
+            for control in topBar.demoDetailControls {
+                let frame = control.convert(control.bounds, to: topBar)
+                check("header \(name)", frame.minX >= end - 0.5, "\(type(of: control)) \(frame) starts before \(end)")
+                if !(control is BreadcrumbView) { check("height \(name)", frame.height == 34, "\(frame.height)") }
+                end = frame.maxX
+            }
+            check("header end \(name)", end <= topBar.bounds.width - 19, "\(end) of \(topBar.bounds.width)")
+        }
+
+        let steps: [(delay: TimeInterval, action: () -> Void)] = [
+            (1.2, {
+                resize(1320, 840)
+                window.appearance = light
+                self.state.isSidebarCollapsed = false
+                self.state.displayMode = .grid
+                self.state.selectDestination(.allDocuments)
+                self.state.isInspectorOpen = true
+                self.state.openDocumentDetail(invoice)
+            }),
+            (0.4, {
+                let detail = self.detailVC, viewer = detail.demoViewer
+                check("no save buttons", self.topBar.demoSaveTitles.isEmpty, "\(self.topBar.demoSaveTitles)")
+                check("file row", detail.demoFileText.hasPrefix("PDF · 2 Seiten · "), detail.demoFileText)
+                check("page number", viewer.demoPill.text.contains("Seite 1 von 2"), viewer.demoPill.text)
+                check("previews", viewer.demoStrip.drawn == [0, 1] && viewer.demoStrip.current == 0, "\(viewer.demoStrip)")
+                check("inspector column", detail.demoInspectorFrame.width == 332 && !self.state.isInspectorFloating,
+                      "\(detail.demoInspectorFrame)")
+                let titles = detail.makeMoreMenu().items.map { $0.title }.filter { !$0.isEmpty }
+                check("menu", titles == [
+                    "Im Finder zeigen", "Archivversion anzeigen", "Original anzeigen", "Drucken…", "Ähnliche Dokumente",
+                    "OCR-Text anzeigen", "Datei-Metadaten & Info"
+                ], "\(titles)")
+                checkHeader("wide")
+
+                dateBefore = detail.demoDateText
+                check("date shown", GermanDateInput.isoDate(from: dateBefore, currentYear: 2026) != nil, dateBefore)
+                let typed = detail.typeDateForDemo("5.3.2026")
+                check("date typed", typed == "2026-03-05", typed ?? "nothing")
+                check("date tidied", detail.demoDateText == "05.03.2026", detail.demoDateText)
+                detail.typeTitleForDemo("Handwerkerrechnung Herdanschluss (geprüft)")
+                viewer.showPageForDemo(1)
+                window.appearance = dark
+                check("save buttons", self.topBar.demoSaveTitles == saveTitles, "\(self.topBar.demoSaveTitles)")
+                checkHeader("with changes")
+            }),
+            (0.4, {
+                check("second page", self.detailVC.demoViewer.demoPill.text.contains("Seite 2 von 2")
+                        && self.detailVC.demoViewer.demoStrip.current == 1, self.detailVC.demoViewer.demoPill.text)
+                snap("05c-detail-dark-unsaved.png")
+                composited("05d-detail-dark-unsaved-composited.png")
+                self.perform(.discard, from: self.topBar)
+                check("discarded", self.detailVC.demoDateText == dateBefore && self.topBar.demoSaveTitles.isEmpty)
+                self.detailVC.typeTitleForDemo("Handwerkerrechnung geprüft")
+                self.perform(.save, from: self.topBar)
+            }),
+            (0.6, {
+                check("saved", self.state.openDocument?.title == "Handwerkerrechnung geprüft" && self.topBar.demoSaveTitles.isEmpty,
+                      "\(self.state.openDocument?.title ?? "–"), \(self.topBar.demoSaveTitles)")
+                self.detailVC.typeTitleForDemo("Handwerkerrechnung Herdanschluss")
+                self.perform(.save, from: self.topBar)
+            }),
+            (0.5, {
+                window.appearance = light
+                self.detailVC.openSubpage(.content)
+            }),
+            (0.5, {
+                check("text page", self.detailVC.demoPage == .content)
+                snap("05e-inspector-text-light.png")
+                self.detailVC.openSubpage(.info)
+            }),
+            (0.5, {
+                check("info page", self.detailVC.demoPage == .info)
+                snap("05f-inspector-info-light.png")
+                self.detailVC.goBackForDemo()
+                check("back to details", self.detailVC.demoPage == .details)
+
+                // The menu keeps the run loop to itself until it is closed.
+                let timer = Timer(timeInterval: 0.8, repeats: false) { _ in
+                    Self.capture([], to: outputDirectory.appendingPathComponent("15-more-menu-screen.png"))
+                    self.detailVC.openMenu?.cancelTracking()
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                self.topBar.openMoreMenuForDemo()
+            }),
+            (1.2, {
+                // Edits left over would ask before the next document opens.
+                self.perform(.discard, from: self.topBar)
+                self.state.openDocumentDetail(annual)
+            }),
+            (0.6, { self.detailVC.scrollInspectorForDemo(to: 10_000) }),
+            (0.6, { self.detailVC.scrollInspectorForDemo(to: 10_000) }),
+            (0.6, {
+                check("notes and versions", self.detailVC.demoBuiltSections == [true, true], "\(self.detailVC.demoBuiltSections)")
+                snap("05g-inspector-end-light.png")
+                self.detailVC.scrollInspectorForDemo(to: 0)
+                tagsBefore = self.detailVC.demoTagCount
+                let picker = self.detailVC.openTagPickerForDemo()
+                picker?.setQueryForDemo("Steuer 2027")
+                check("tag picker", picker?.shownTitles.last?.contains("Steuer 2027") == true, "\(picker?.shownTitles ?? [])")
+                picker?.setQueryForDemo("")
+            }),
+            (0.6, {
+                if let popover = self.detailVC.openTagPicker?.view.window { composited("05h-tag-picker.png", of: popover) }
+                self.detailVC.closeTagPickerForDemo()
+                self.detailVC.createTagForDemo("Steuer 2027")
+            }),
+            (0.6, {
+                check("new tag", self.detailVC.demoTagCount == tagsBefore + 1 && !self.topBar.demoSaveTitles.isEmpty,
+                      "\(self.detailVC.demoTagCount)")
+                snap("05i-detail-new-tag-light.png")
+                self.perform(.discard, from: self.topBar)
+                self.state.openDocumentDetail(invoice)
+                resize(1060, 620)
+            }),
+            (0.6, {
+                check("floating and closed", self.state.isInspectorFloating && !self.state.isInspectorOpen
+                        && self.detailVC.demoInspectorFrame == .zero)
+                self.state.isInspectorOpen = true
+                self.detailVC.typeTitleForDemo("Handwerkerrechnung Herdanschluss (geprüft)")
+                checkHeader("1060")
+            }),
+            (0.6, {
+                check("width stays", window.contentView?.bounds.width == 1060, "\(window.contentView?.bounds.width ?? 0)")
+                check("floating and open", self.detailVC.demoInspectorFrame.width == 332)
+                snap("10c-detail-floating-light.png")
+                composited("10d-detail-floating-composited.png")
+                resize(960, 620)
+            }),
+            (0.5, {
+                checkHeader("960")
+                check("narrowest", window.contentView?.bounds.width == 960, "\(window.contentView?.bounds.width ?? 0)")
+                check("stays open", self.state.isInspectorOpen)
+                snap("10e-detail-960-unsaved-light.png")
+                self.perform(.discard, from: self.topBar)
+                let escape = (window as? EscHandlingWindow)?.onEscapeKey
+                _ = escape?()
+                check("escape closes the inspector first", !self.state.isInspectorOpen && self.state.openDocument != nil)
+                _ = escape?()
+                check("then the document", self.state.openDocument == nil)
+                resize(1320, 840)
+            }),
+            (0.4, { check("column is back", !self.state.isInspectorFloating && self.state.isInspectorOpen) })
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                failures.forEach { print("Detail page failed: \($0)") }
+                print("Detail page: \(failures.isEmpty ? "ok" : "WRONG")")
+                completion(failures.isEmpty)
+                return
+            }
+            steps[index].action()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + steps[index].delay) { run(index + 1) }
+        }
+        run(0)
+    }
+
     /// The PDF editor (X6) from opening to splitting, with invented documents: tools and ⌫ with real
     /// mouse and key events, undo through the window, page order in viewer and previews, saving.
     private func checkPDFEditor(outputDirectory: URL, completion: @escaping (Bool) -> Void) {
@@ -1297,15 +1499,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                   "expected \(expected), got \(orders)")
         }
         func captureComposited(_ window: NSWindow, filename: String) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            process.arguments = [
-                "-x", "-o", "-l", String(window.windowNumber), outputDirectory.appendingPathComponent(filename).path
-            ]
-            guard (try? process.run()) != nil else { return }
-            let deadline = Date().addingTimeInterval(10)
-            while process.isRunning && Date() < deadline { usleep(50_000) }
-            if process.isRunning { process.terminate() }
+            Self.capture(["-o", "-l", String(window.windowNumber)], to: outputDirectory.appendingPathComponent(filename))
         }
 
         let steps: [(delay: TimeInterval, action: () -> Void)] = [
@@ -1480,16 +1674,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         /// PDFKit draws pages in its own tiled layers, which `cacheDisplay` cannot see. Let the window
         /// server deliver the composited window instead (best effort).
         func snapComposited(_ filename: String) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            process.arguments = [
-                "-x", "-o", "-l", String(window.windowNumber),
-                outputDirectory.appendingPathComponent(filename).path
-            ]
-            guard (try? process.run()) != nil else { return }
-            let deadline = Date().addingTimeInterval(10)
-            while process.isRunning && Date() < deadline { usleep(50_000) }
-            if process.isRunning { process.terminate() }
+            Self.capture(["-o", "-l", String(window.windowNumber)], to: outputDirectory.appendingPathComponent(filename))
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
@@ -1528,9 +1713,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
                             // 5. PDF Detail View + Editable Inspector + Studium Card
                             self.state.setSelectionMode(false)
-                            if let firstDoc = self.state.documents.first {
+                            if let shown = self.state.documents.first(where: { $0.id == 1002 }) {
                                 self.state.isInspectorOpen = true
-                                self.state.openDocumentDetail(firstDoc)
+                                self.state.openDocumentDetail(shown)
                             }
                             self.refreshAllUI()
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
@@ -1582,12 +1767,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                             }
                                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                                                 snap("09-list-bulk-minimum-size.png")
+                                                let listWidth = window.contentView?.bounds.width ?? 0
                                                 self.state.setSelectionMode(false)
-                                                if let doc = self.state.documents.first {
+                                                window.setContentSize(NSSize(width: 1060, height: 620))
+                                                if let doc = self.state.documents.first(where: { $0.id == 1002 }) {
                                                     self.state.openDocumentDetail(doc)
                                                 }
                                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
                                                     snap("10-detail-minimum-size.png")
+                                                    snapComposited("10b-detail-minimum-size-composited.png")
+                                                    let detailWidth = window.contentView?.bounds.width ?? 0
+                                                    let fits = listWidth == 960 && detailWidth == 1060
+                                                    print("Smallest windows: \(fits ? "ok" : "WRONG (\(listWidth), \(detailWidth))")")
                                                     self.state.closeDocumentDetail()
                                                     let ok = self.checkClicksAtTopEdge()
                                                     print("Clicks at the top edge: \(ok ? "ok" : "BLOCKED")")
@@ -1596,8 +1787,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                         self.captureFiltersAndSidebar(snap: snap) { areRight in
                                                             self.captureStep2States(snap: snap) { step2Right in
                                                                 self.captureStep3States(outputDirectory: outputDirectory, snap: snap) { step3Right in
-                                                                    self.checkPDFEditor(outputDirectory: outputDirectory) { step4Right in
-                                                                        completion(ok && isCurrent && areRight && step2Right && step3Right && step4Right)
+                                                                    self.checkDetailPage(outputDirectory: outputDirectory, snap: snap) { step5Right in
+                                                                        self.checkPDFEditor(outputDirectory: outputDirectory) { step4Right in
+                                                                            completion(
+                                                                                ok && fits && isCurrent && areRight && step2Right
+                                                                                    && step3Right && step5Right && step4Right
+                                                                            )
+                                                                        }
                                                                     }
                                                                 }
                                                             }

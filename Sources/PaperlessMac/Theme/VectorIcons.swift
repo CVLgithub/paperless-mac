@@ -13,6 +13,8 @@ enum VectorIcons {
         case chevronLeft
         case chevronDown
         case chevronUp
+        /// Small arrows up and down, marks a value that is picked from a list.
+        case chevronUpDown
         case grid
         case list
         case refresh
@@ -34,6 +36,7 @@ enum VectorIcons {
         case calendar
         case listBullet
         case warning
+        case info
         case upload
         case trash
         case tasks
@@ -192,6 +195,16 @@ enum VectorIcons {
                 p.move(to: NSPoint(x: s * 0.22, y: s * 0.36))
                 p.line(to: NSPoint(x: s * 0.50, y: s * 0.64))
                 p.line(to: NSPoint(x: s * 0.78, y: s * 0.36))
+                strokePath(p)
+
+            case .chevronUpDown:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: s * 0.26, y: s * 0.62))
+                p.line(to: NSPoint(x: s * 0.50, y: s * 0.86))
+                p.line(to: NSPoint(x: s * 0.74, y: s * 0.62))
+                p.move(to: NSPoint(x: s * 0.26, y: s * 0.38))
+                p.line(to: NSPoint(x: s * 0.50, y: s * 0.14))
+                p.line(to: NSPoint(x: s * 0.74, y: s * 0.38))
                 strokePath(p)
 
             case .grid:
@@ -388,6 +401,14 @@ enum VectorIcons {
                 lines.move(to: NSPoint(x: s * 0.66, y: s * 0.78))
                 lines.line(to: NSPoint(x: s * 0.66, y: s * 0.88))
                 strokePath(lines)
+
+            case .info:
+                strokePath(NSBezierPath(ovalIn: NSRect(x: s * 0.12, y: s * 0.12, width: s * 0.76, height: s * 0.76)))
+                let stem = NSBezierPath()
+                stem.move(to: NSPoint(x: s * 0.50, y: s * 0.50))
+                stem.line(to: NSPoint(x: s * 0.50, y: s * 0.32))
+                strokePath(stem)
+                NSBezierPath(ovalIn: NSRect(x: s * 0.43, y: s * 0.61, width: s * 0.14, height: s * 0.14)).fill()
 
             case .warning:
                 let tri = NSBezierPath()

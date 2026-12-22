@@ -1529,6 +1529,8 @@ final class PreviewWindowController: NSWindowController,
 
         saveAsNewButton?.setTitle(hasSplits ? "In \(partCount) Dokumente teilen…" : "Als neues Dokument…")
         saveAsNewButton?.isEnabled = !isSaving
+        // With splits this is the only way to save, so it takes over as the main button.
+        saveAsNewButton?.style = hasSplits ? .primary : .neutral
         let canSaveVersion = !hasSplits && !isSaving && hasUnsavedChanges
         saveVersionButton?.isEnabled = canSaveVersion
         saveVersionButton?.style = canSaveVersion ? .primary : .neutral
