@@ -71,7 +71,7 @@ enum PDFAnnotationBuilder {
             annotation.fontColor = baseColor
             annotation.color = NSColor.white.withAlphaComponent(0.90)
             let border = PDFBorder()
-            border.lineWidth = 1.0
+            border.lineWidth = 0
             annotation.border = border
 
         case .highlight(let quadRects):

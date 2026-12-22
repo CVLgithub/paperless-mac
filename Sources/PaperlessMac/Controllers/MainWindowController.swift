@@ -1326,7 +1326,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 // Real events: draw, then select and delete the drawing with the keyboard.
                 editor.setDemoEditorTool(.ink, color: .green)
                 editor.dragForDemo(along: [NSPoint(x: 420, y: 560), NSPoint(x: 440, y: 540), NSPoint(x: 480, y: 590)], onPage: 0)
-                check("ink by mouse", editor.editorAnnotationCount == 1, "\(editor.editorAnnotationCount)")
+                check("ink by mouse", editor.editorAnnotationCount == 1,
+                      "\(editor.editorAnnotationCount), \(editor.demoClickTarget(at: NSPoint(x: 440, y: 540), onPage: 0))")
                 editor.deleteAnnotationForDemo(at: NSPoint(x: 440, y: 560), onPage: 0)
                 check("delete by key", editor.editorAnnotationCount == 0, "\(editor.editorAnnotationCount)")
                 editor.undoForDemo()
@@ -1335,6 +1336,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 editor.dragForDemo(along: [NSPoint(x: 342, y: 744), NSPoint(x: 450, y: 700), NSPoint(x: 546, y: 662)], onPage: 0)
                 editor.setDemoEditorTool(.highlight, color: .yellow)
                 editor.dragForDemo(along: [NSPoint(x: 50, y: 629), NSPoint(x: 200, y: 629), NSPoint(x: 330, y: 629)], onPage: 0)
+                check("marker by mouse", editor.editorAnnotationCount == 3, "\(editor.editorAnnotationCount)")
                 editor.setDemoEditorTool(.underline, color: .blue)
                 editor.dragForDemo(along: [NSPoint(x: 50, y: 556), NSPoint(x: 150, y: 556), NSPoint(x: 300, y: 556)], onPage: 0)
                 check("tools by mouse", editor.editorAnnotationCount == 4, "\(editor.editorAnnotationCount)")

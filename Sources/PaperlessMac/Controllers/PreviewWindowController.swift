@@ -117,7 +117,7 @@ final class PreviewWindowController: NSWindowController,
     private static let pageItemID = NSUserInterfaceItemIdentifier("PreviewEditorPageItem")
     private static let dragPagePasteboardType = NSPasteboard.PasteboardType("de.cvl.paperless-mac.pdf-page-indices")
     private static let sidebarThumbSize = NSSize(width: 220, height: 290)
-    private static let editorSidebarWidth: CGFloat = 164
+    private static let editorSidebarWidth: CGFloat = 188
     private static let editorToolbarHeight: CGFloat = 44
 
     private static let loaderQueue = DispatchQueue(
@@ -524,10 +524,19 @@ final class PreviewWindowController: NSWindowController,
         ))
     }
 
+    /// Which view gets a click on a point of a page, for messages of the runtime checks.
+    func demoClickTarget(at point: NSPoint, onPage index: Int) -> String {
+        guard let page = pdfView.document?.page(at: index), let content = window?.contentView else { return "–" }
+        let location = pdfView.convert(pdfView.convert(point, from: page), to: content)
+        return "\(content.hitTest(location).map { String(describing: type(of: $0)) } ?? "nil") at \(location)"
+    }
+
     var demoToolbarFits: Bool {
         window?.layoutIfNeeded()
-        let bounds = editorToolbarView.bounds
-        return !bounds.isEmpty && editorToolbarView.subviews.allSatisfy { bounds.contains($0.frame) }
+        return [editorToolbarView, editorSidebarView.subviews.first { $0 !== editorSidebarRightLine } ?? editorSidebarView]
+            .allSatisfy { view in
+                !view.bounds.isEmpty && view.subviews.allSatisfy { view.bounds.contains($0.frame) }
+            }
     }
 
     // MARK: - NSWindowDelegate
@@ -929,9 +938,11 @@ final class PreviewWindowController: NSWindowController,
         versionLabelField.placeholderString = "Versionsname (optional)"
         versionLabelField.font = NSFont.systemFont(ofSize: 12)
         versionLabelField.bezelStyle = .roundedBezel
+        versionLabelField.cell?.usesSingleLineMode = true
+        versionLabelField.cell?.isScrollable = true
         versionLabelField.toolTip = "Bezeichnung der neuen Version, z. B. „Seite 3 entfernt“"
         versionLabelField.setAccessibilityLabel("Versionsname")
-        versionLabelField.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        versionLabelField.widthAnchor.constraint(equalToConstant: 170).isActive = true
         rightGroup.addArrangedSubview(versionLabelField)
 
         let saveNewBtn = PillTextButton(title: "Als neues Dokument…", style: .neutral, height: 30)
@@ -992,7 +1003,7 @@ final class PreviewWindowController: NSWindowController,
         headerView.addSubview(pageActionsPill)
 
         func makePageAction(_ icon: VectorIcons.Name, tip: String, label: String, action: Selector) -> PillGroupItemButton {
-            let btn = PillGroupItemButton(icon: icon, iconSize: 11.5)
+            let btn = PillGroupItemButton(icon: icon, iconSize: 12, size: 26)
             btn.toolTip = tip
             btn.setAccessibilityLabel(label)
             btn.target = self
@@ -1012,7 +1023,7 @@ final class PreviewWindowController: NSWindowController,
         flow.itemSize = PDFEditorThumbnailItem.itemSize
         flow.minimumLineSpacing = 4
         flow.minimumInteritemSpacing = 0
-        flow.sectionInset = NSEdgeInsets(top: 8, left: 14, bottom: 12, right: 14)
+        flow.sectionInset = NSEdgeInsets(top: 8, left: 27, bottom: 12, right: 27)
 
         let collection = PDFEditorPageCollectionView()
         collection.onDelete = { [weak self] in self?.deletePagesClicked() }
@@ -1201,6 +1212,7 @@ final class PreviewWindowController: NSWindowController,
         makeRoomForEditor()
         selectTool(.select)
         startEditing(atPage: currentPageIndex)
+        window?.makeFirstResponder(pdfView)
     }
 
     /// Page previews and both rows of tools need more width than reading.
@@ -1511,7 +1523,9 @@ final class PreviewWindowController: NSWindowController,
 
         saveAsNewButton?.setTitle(hasSplits ? "In \(partCount) Dokumente teilen…" : "Als neues Dokument…")
         saveAsNewButton?.isEnabled = !isSaving
-        saveVersionButton?.isEnabled = !hasSplits && !isSaving && hasUnsavedChanges
+        let canSaveVersion = !hasSplits && !isSaving && hasUnsavedChanges
+        saveVersionButton?.isEnabled = canSaveVersion
+        saveVersionButton?.alphaValue = canSaveVersion ? 1 : 0.45
         saveVersionButton?.toolTip = hasSplits
             ? "Mit Trennstellen entstehen neue Dokumente statt einer neuen Version"
             : "Als neue Version sichern, das Original bleibt erhalten (⌘S)"
@@ -2212,21 +2226,22 @@ private final class PreviewWindow: NSWindow {
     var canUndo: (() -> Bool)?
     var canRedo: (() -> Bool)?
 
-    // The window is where the menu's undo: and redo: end up. Text fields keep their own undo.
+    // The window is where the menu's undo: and redo: end up. What was typed into a focused text
+    // field comes first, then the changes to the document.
     private var textUndoManager: UndoManager? { (firstResponder as? NSText)?.undoManager }
 
     @objc func undo(_ sender: Any?) {
-        if let text = textUndoManager { text.undo() } else { onUndo?() }
+        if let text = textUndoManager, text.canUndo { text.undo() } else { onUndo?() }
     }
 
     @objc func redo(_ sender: Any?) {
-        if let text = textUndoManager { text.redo() } else { onRedo?() }
+        if let text = textUndoManager, text.canRedo { text.redo() } else { onRedo?() }
     }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(undo(_:)): return textUndoManager?.canUndo ?? canUndo?() ?? false
-        case #selector(redo(_:)): return textUndoManager?.canRedo ?? canRedo?() ?? false
+        case #selector(undo(_:)): return textUndoManager?.canUndo == true || canUndo?() == true
+        case #selector(redo(_:)): return textUndoManager?.canRedo == true || canRedo?() == true
         default: return super.validateMenuItem(menuItem)
         }
     }

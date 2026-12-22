@@ -161,6 +161,24 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         acceptsFirstClick || super.acceptsFirstMouse(for: event)
     }
 
+    /// PDFKit puts its own views on top. While editing, clicks for a tool or an annotation have to
+    /// arrive here; scrolling, zooming and selecting text stay with PDFKit.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let found = super.hitTest(point)
+        guard isEditing, let hit = found, let document = documentView, hit === self || hit.isDescendant(of: document) else {
+            return found
+        }
+        switch NSApp.currentEvent?.type {
+        case .scrollWheel, .magnify, .smartMagnify, .gesture, .beginGesture, .endGesture, .swipe: return found
+        default: break
+        }
+        if activeTool != .select || textField != nil { return self }
+        let viewPoint = convert(point, from: superview)
+        guard let page = self.page(for: viewPoint, nearest: false),
+              annotationID(at: convert(viewPoint, to: page), on: page) != nil else { return found }
+        return self
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard isEditing else {
             super.mouseDown(with: event)
