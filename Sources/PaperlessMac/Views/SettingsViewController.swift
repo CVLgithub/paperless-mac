@@ -138,7 +138,7 @@ final class SettingsViewController: NSViewController {
         accountRow.setAccessories([connectButton, logoutButton])
         demoRow.onClick = { [weak self] in self?.state.activateDemoMode() }
         webRow.onClick = { [weak self] in self?.openInBrowser(path: "/dashboard") }
-        webRow.setIndicator(.exportFile)
+        webRow.setIndicator(.openExternal)
         addSection("Konto & Server", rows: [accountRow, webRow, demoRow])
 
         var manageRows = ManageSection.allCases.map { section -> SettingsRowView in
@@ -156,7 +156,7 @@ final class SettingsViewController: NSViewController {
         webAreaRows = WebArea.allCases.map { area in
             let row = SettingsRowView(icon: area.icon, title: area.title, subtitle: area.subtitle)
             row.onClick = { [weak self] in self?.openInBrowser(path: area.path) }
-            row.setIndicator(.exportFile)
+            row.setIndicator(.openExternal)
             return (area, row)
         }
         webHint.font = RedesignTheme.fontMeta

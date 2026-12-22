@@ -60,6 +60,7 @@ enum VectorIcons {
         case settings
         case person
         case mail
+        case openExternal
         case pages
     }
 
@@ -638,6 +639,15 @@ enum VectorIcons {
                 flap.line(to: NSPoint(x: s * 0.50, y: s * 0.44))
                 flap.line(to: NSPoint(x: s * 0.84, y: s * 0.70))
                 strokePath(flap)
+
+            case .openExternal:
+                let arrow = NSBezierPath()
+                arrow.move(to: NSPoint(x: s * 0.22, y: s * 0.22))
+                arrow.line(to: NSPoint(x: s * 0.78, y: s * 0.78))
+                arrow.move(to: NSPoint(x: s * 0.36, y: s * 0.78))
+                arrow.line(to: NSPoint(x: s * 0.78, y: s * 0.78))
+                arrow.line(to: NSPoint(x: s * 0.78, y: s * 0.36))
+                strokePath(arrow)
 
             case .pages:
                 let left = NSBezierPath(roundedRect: NSRect(x: s * 0.14, y: s * 0.20, width: s * 0.32, height: s * 0.60), xRadius: s * 0.06, yRadius: s * 0.06)
