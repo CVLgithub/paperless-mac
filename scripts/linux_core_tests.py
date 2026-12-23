@@ -6,7 +6,10 @@ frameworks. They are added to a copy in the work folder; the sources stay as the
 
     python3 scripts/linux_core_tests.py <swift toolchain> <work folder> [swift test arguments]
 
-The toolchain is an unpacked swift.org archive for Ubuntu 24.04 (6.1.x, as in Xcode 16.4).
+The toolchain is an unpacked swift.org archive for Ubuntu 24.04 (6.1.x, as in Xcode 16.4). The image
+`paperless-mac-swiftdeps` is ubuntu:24.04 with binutils, git, libc6-dev, libgcc-13-dev,
+libstdc++-13-dev, zlib1g-dev, libcurl4, libxml2, libsqlite3-0, libncurses6, libedit2 and
+libpython3.12t64.
 """
 import os
 import re
@@ -18,6 +21,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE = "paperless-mac-swiftdeps"
 JOBS = "2"
+
+# These check the exact shape of a path. The stand-in for CGPath only knows its points.
+MAC_ONLY = ("testArcRunsClockwiseFromTheRight", "testRoundedCornersStayInside")
 
 PACKAGE = """// swift-tools-version: 5.9
 import PackageDescription
@@ -129,11 +135,13 @@ def main() -> None:
             if old not in wanted:
                 old.unlink()
 
+    print("Only checked on a Mac:", ", ".join(MAC_ONLY), flush=True)
+    skipped = " ".join(f"--skip {name}" for name in MAC_ONLY)
     command = (
         "set -e; export PATH=/swift/usr/bin:$PATH HOME=/tmp; "
         "(find /repo/Sources/PaperlessMac -name '*.swift' -print0 | xargs -0 swiftc -frontend -parse "
         "&& echo 'Syntax of the app: ok') & syntax=$!; "
-        f"cd /work/core; tests=0; swift test -j {JOBS} \"$@\" || tests=$?; "
+        f"cd /work/core; tests=0; swift test -j {JOBS} {skipped} \"$@\" || tests=$?; "
         "wait $syntax; exit $tests"
     )
     sys.exit(subprocess.call([
