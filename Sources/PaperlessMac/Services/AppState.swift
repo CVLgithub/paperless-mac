@@ -186,7 +186,7 @@ final class AppState {
     private(set) var isSessionExpired = false
     /// Originals that go to the trash once the server is through with their parts. Only this app knows
     /// about it: they stay if it is quit or the account changes before.
-    private(set) var pendingOriginalDeletions = 0
+    var pendingOriginalDeletions = 0
     private(set) var isDemoMode: Bool = false
     private(set) var demoStore: DemoStore = DemoStore()
     private(set) var studiumDemoStore: StudiumDemoStore = StudiumDemoStore()
@@ -374,7 +374,7 @@ final class AppState {
     /// Incremented per list load; late responses of superseded loads are dropped.
     private var listGeneration = 0
     /// Incremented on every login/logout/demo switch; late responses of the previous session are dropped.
-    private let sessionEpoch = SessionEpoch()
+    let sessionEpoch = SessionEpoch()
     /// Incremented whenever Studium data may have changed; the Studium page in view then loads again.
     /// An answer to a request from before the change must not be shown any more.
     private(set) var studiumDataVersion = 0
@@ -1829,14 +1829,14 @@ final class AppState {
         }
     }
 
-    private enum UploadSource {
+    enum UploadSource {
         case data(Data)
         case file(URL)
     }
 
     /// Lists the upload at once and starts it when one of the two places is free.
     /// Call on the main thread; `completion` runs there exactly once.
-    private func upload(
+    func upload(
         _ source: UploadSource,
         fileName: String,
         mimeType: String?,
@@ -3900,7 +3900,7 @@ final class AppState {
         showDocuments(remaining, count: max(remaining.count, totalCount - (documents.count - remaining.count)))
     }
 
-    private func endSelection() {
+    func endSelection() {
         selectedDocumentIDs.removeAll()
         isSelectionMode = false
     }

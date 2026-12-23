@@ -1454,7 +1454,9 @@ public final class DemoStore {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let title = (fields.title?.isEmpty == false) ? fields.title! : (fallbackTitle.isEmpty ? "Neues Dokument" : fallbackTitle)
 
-            let customFieldInstances: [CustomFieldInstance]? = fields.customFields?.map {
+            let customFieldInstances: [CustomFieldInstance]? = fields.customFieldValues?.map {
+                CustomFieldInstance(field: $0.field, value: $0.value, document: docId, created: nowISO)
+            } ?? fields.customFields?.map {
                 CustomFieldInstance(field: $0, value: .null, document: docId, created: nowISO)
             }
 

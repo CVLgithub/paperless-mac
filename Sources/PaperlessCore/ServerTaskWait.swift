@@ -13,8 +13,14 @@ public struct ServerTaskWait: Equatable {
     /// Not finished yet, in the order of the uploads.
     public private(set) var open: [String]
     public private(set) var outcome: Outcome
+    private let taskIds: [String]
+    private var documentIDs: [String: Int] = [:]
+
+    /// What the server made of the uploads, in their order. Without those it does not name.
+    public var newDocumentIDs: [Int] { taskIds.compactMap { documentIDs[$0] } }
 
     public init(taskIds: [String]) {
+        self.taskIds = taskIds
         open = taskIds
         outcome = taskIds.isEmpty ? .succeeded : .waiting
     }
@@ -32,6 +38,7 @@ public struct ServerTaskWait: Equatable {
                     outcome = .failed(task)
                     return
                 }
+                documentIDs[task.taskId] = task.resultData?["document_id"]?.intValue ?? task.relatedDocumentIds?.first
                 open.removeAll { $0 == task.taskId }
             case .failure, .revoked:
                 outcome = .failed(task)

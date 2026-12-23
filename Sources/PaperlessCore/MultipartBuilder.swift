@@ -47,6 +47,14 @@ public struct MultipartFormDataBuilder {
         for tag in fields.tags ?? [] {
             appendField(name: "tags", value: String(tag))
         }
+        if let values = fields.customFieldValues {
+            // As one object: field id and value.
+            let object = Dictionary(values.map { (String($0.field), $0.value) }) { first, _ in first }
+            if !object.isEmpty, let json = try? JSONEncoder().encode(object) {
+                appendField(name: "custom_fields", value: String(decoding: json, as: UTF8.self))
+            }
+            return
+        }
         for customField in fields.customFields ?? [] {
             appendField(name: "custom_fields", value: String(customField))
         }

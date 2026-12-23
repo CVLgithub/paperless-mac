@@ -594,14 +594,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// Split documents whose original waits for the server before it goes to the trash.
+    /// Split or merged documents whose originals wait for the server before they go to the trash.
     private func confirmKeepingOriginals() -> Bool {
         let count = state.pendingOriginalDeletions
         guard count > 0 else { return true }
         let question = ConfirmDialog.Question(
             title: count == 1 ? "Das Original wird noch nicht gelöscht" : "\(count) Originale werden noch nicht gelöscht",
-            message: "Der Server verarbeitet die geteilten Dokumente noch. Erst danach kommt das Original in den Papierkorb. "
-                + "Wenn du jetzt gehst, bleibt es erhalten und du musst es selbst löschen.",
+            message: "Der Server verarbeitet noch, was daraus geworden ist. Erst danach "
+                + (count == 1
+                    ? "kommt das Original in den Papierkorb. Wenn du jetzt gehst, bleibt es erhalten und du musst es selbst löschen."
+                    : "kommen sie in den Papierkorb. Wenn du jetzt gehst, bleiben sie erhalten und du musst sie selbst löschen."),
             confirmTitle: "Warten", cancelTitle: nil, sideTitle: "Trotzdem gehen", icon: .warning
         )
         return ConfirmDialog.askAndWait(question, in: window) == .side
@@ -2309,6 +2311,56 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 checkWidth("detail", 1060)
                 Self.capture(["-o", "-l", String(window.windowNumber)], to: file("40-14-detail-1060.png"))
                 self.state.closeDocumentDetail()
+            }
+        ]
+
+        // Merging: order, name and pages before anything is uploaded.
+        var merging: MergeDialogController?
+        var merged: [PaperlessDocument] = []
+        /// The demo draws at most five pages.
+        func pageCount(of documents: [PaperlessDocument]) -> Int {
+            documents.reduce(0) { $0 + max(1, min($1.pageCount ?? 2, 5)) }
+        }
+        steps += [
+            {
+                window.setContentSize(NSSize(width: 960, height: 620))
+                self.state.selectDestination(.allDocuments)
+                self.state.setSelectionMode(true)
+                merged = Array(self.state.groupedDocuments.flatMap { $0.documents }.prefix(3))
+                merged.forEach { self.state.toggleDocumentSelection($0.id) }
+                merging = self.bulkActionBar.openMergeDialog()
+            },
+            {}, {}, {},
+            {
+                let shown = merging?.demoState
+                check("merge preview", shown?.pageCount == pageCount(of: merged) && shown?.isTidy == true, "\(String(describing: shown))")
+                check("suggested name", shown?.name.hasSuffix(" (zusammengeführt)") == true, "\(String(describing: shown))")
+                capture(merging?.window, "41-merge-960-light.png")
+                if let last = shown?.order.last { merging?.moveForDemo(last, up: true) }
+                check("no upload without a new preview", merging?.dialog.confirmButton.isEnabled == false)
+            },
+            {}, {},
+            {
+                let shown = merging?.demoState
+                check("order of the merge", shown?.order == [0, 2, 1].compactMap { merged.indices.contains($0) ? merged[$0].id : nil })
+                check("preview after moving", shown?.pageCount == pageCount(of: merged), "\(String(describing: shown))")
+                merging?.fillForDemo(name: "Unterlagen Semester", detailsID: shown?.order.last, deletesOriginals: true)
+                merging?.window?.appearance = dark
+            },
+            {
+                check("filled merge dialog", merging?.demoState.isTidy == true)
+                capture(merging?.window, "41b-merge-960-dark.png")
+                press(36, "\r", in: merging?.window)
+            },
+            {}, {}, {},
+            {
+                check("dialog closes after the upload", window.attachedSheet == nil && merging?.isShown == false)
+                merging = nil
+                let documents = self.state.demoStore.documents
+                let new = documents.first { $0.title == "Unterlagen Semester" }
+                check("merged document", new?.pageCount == pageCount(of: merged) && new?.tags == merged[1].tags, "\(String(describing: new))")
+                check("originals are gone", !merged.isEmpty && merged.allSatisfy { old in !documents.contains { $0.id == old.id } })
+                check("nothing left to delete", self.state.pendingOriginalDeletions == 0 && !self.state.isSelectionMode)
             }
         ]
 

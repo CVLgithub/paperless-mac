@@ -35,6 +35,11 @@ final class DocumentViewerView: NSView {
         didSet { if coveredWidth != oldValue { needsLayout = true } }
     }
 
+    /// Not for a viewer in a dialog.
+    var canGoFullScreen = true {
+        didSet { pill.showsFullScreen = canGoFullScreen }
+    }
+
     /// The document on screen, unless it is locked.
     var shownDocument: PDFDocument? { pdfView.document }
 
@@ -389,6 +394,12 @@ private final class ViewerPillView: NSView {
     var onZoom: ((CGFloat) -> Void)?
     var onFit: (() -> Void)?
     var onFullScreen: (() -> Void)?
+    var showsFullScreen = true {
+        didSet {
+            fullScreenButton.isHidden = !showsFullScreen
+            needsLayout = true
+        }
+    }
 
     let surface = FloatingSurfaceView(
         cornerRadius: ViewerPillView.height / 2,
@@ -456,7 +467,8 @@ private final class ViewerPillView: NSView {
     private var pageWidth: CGFloat { ValueStyle.width(of: pageLabel.stringValue, font: Self.textFont) }
 
     var preferredWidth: CGFloat {
-        8 + Self.buttonSize + Self.zoomWidth + Self.buttonSize + 10 + 1 + 12 + pageWidth + 8 + Self.buttonSize + 8
+        8 + Self.buttonSize + Self.zoomWidth + Self.buttonSize + 10 + 1 + 12 + pageWidth + 8
+            + (showsFullScreen ? Self.buttonSize : 0) + 8
     }
 
     override func setFrameSize(_ newSize: NSSize) {

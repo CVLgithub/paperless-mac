@@ -986,6 +986,8 @@ public struct PostDocumentFields: Equatable {
     public var tags: [Int]?
     public var archiveSerialNumber: Int?
     public var customFields: [Int]?
+    /// Own fields together with their values; then `customFields` does not count.
+    public var customFieldValues: [CustomFieldInstance]?
 
     public init(
         title: String? = nil,
@@ -995,7 +997,8 @@ public struct PostDocumentFields: Equatable {
         storagePath: Int? = nil,
         tags: [Int]? = nil,
         archiveSerialNumber: Int? = nil,
-        customFields: [Int]? = nil
+        customFields: [Int]? = nil,
+        customFieldValues: [CustomFieldInstance]? = nil
     ) {
         self.title = title
         self.created = created
@@ -1005,6 +1008,7 @@ public struct PostDocumentFields: Equatable {
         self.tags = tags
         self.archiveSerialNumber = archiveSerialNumber
         self.customFields = customFields
+        self.customFieldValues = customFieldValues
     }
 }
 
