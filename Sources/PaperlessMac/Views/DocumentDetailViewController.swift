@@ -357,7 +357,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         }
     }
 
-    private var hasUnsavedChanges: Bool {
+    var hasUnsavedChanges: Bool {
         guard let orig = originalDraft, let cur = draft else { return false }
         return orig != cur
     }

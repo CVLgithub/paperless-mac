@@ -1416,9 +1416,27 @@ final class AppState {
         }
     }
 
+    /// After a longer absence. One small question comes first: without an answer nothing on screen
+    /// changes, nobody hears of it, and `completion` gets false.
+    func refreshAfterReturn(completion: @escaping (Bool) -> Void) {
+        guard !isDemoMode, session != nil else {
+            completion(true)
+            return
+        }
+        apiClient.fetchStatistics(completion: deliver(to: { result in
+            if case .failure(let error) = result, error.isTemporary { return completion(false) }
+            completion(true)
+        }, onSuccess: { state, _ in
+            state.savedViewCounts.documentsDidChange()
+            state.loadInitialServerData(isRefresh: true, isSilent: true)
+            if state.destination == .tasks || state.destination == .dashboard { state.refreshTasks() }
+            state.refreshOpenDocument()
+        }))
+    }
+
     // MARK: - Initial & Paginated Data Loading
 
-    private func loadInitialServerData(isRefresh: Bool = false) {
+    private func loadInitialServerData(isRefresh: Bool = false, isSilent: Bool = false) {
         guard !isDemoMode, session != nil else { return }
 
         apiClient.fetchAllTags(completion: receive { $0.applyLookup(\.tags, $1) })
@@ -1436,7 +1454,9 @@ final class AppState {
             if counts.inProgress > 0 { state.trackServerTasks(expectsResult: false) }
         })
 
-        if documents.isEmpty {
+        if isSilent {
+            if !isLoading { refreshDocuments(isSilent: true) }
+        } else if documents.isEmpty {
             reloadDocuments()
         } else {
             refreshDocuments()
@@ -1509,14 +1529,16 @@ final class AppState {
     }
 
     /// Fetches the shown documents again without losing the loaded extent or the position.
-    func refreshDocuments() {
+    /// - Parameter isSilent: Nobody asked for it, so a failure leaves everything as it is.
+    func refreshDocuments(isSilent: Bool = false) {
         listMemory = [:]
         let firstPages = destination == .dashboard ? dashboardPageSize : pageSize
         let pages = max(1, (documents.count + firstPages - 1) / firstPages)
-        loadDocuments(count: pages * firstPages, isQuiet: !documents.isEmpty)
+        loadDocuments(count: pages * firstPages, isQuiet: isSilent || !documents.isEmpty, isSilent: isSilent)
     }
 
-    private func loadDocuments(count requestedCount: Int, isQuiet: Bool) {
+    private func loadDocuments(count requestedCount: Int, isQuiet: Bool, isSilent: Bool = false) {
+        let earlierError = errorMessage
         activeListTask?.cancel()
         if !isQuiet { searchDebounceItem?.cancel() }
         listGeneration += 1
@@ -1598,7 +1620,7 @@ final class AppState {
                     state.loadStudiumBadgesForCurrentDocuments()
                 case .failure(let error):
                     if error == .cancelled { break }
-                    state.errorMessage = error.userMessage
+                    state.errorMessage = isSilent ? earlierError : error.userMessage
                 }
                 state.notifyChange()
             }

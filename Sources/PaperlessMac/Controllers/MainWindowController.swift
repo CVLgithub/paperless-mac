@@ -562,6 +562,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
 
+    /// Something typed or drawn that is not on the server yet, or a dialog that waits for an answer.
+    var hasUnsavedInput: Bool {
+        if state.openDocument != nil, pageViews[.detail] != nil, detailVC.hasUnsavedChanges { return true }
+        return NSApp.modalWindow != nil || NSApp.windows.contains { $0.isDocumentEdited || $0.attachedSheet != nil }
+    }
+
     var canSaveCurrentDocument: Bool {
         state.openDocument != nil && pageViews[.detail] != nil && detailVC.canSaveCurrentDocument
     }
