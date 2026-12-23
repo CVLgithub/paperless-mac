@@ -2111,6 +2111,7 @@ final class AppState {
         mimeType: String? = nil,
         versionLabel: String? = nil,
         pageCount: Int? = nil,
+        origin: UUID? = nil,
         onProgress: ((UploadProgress) -> Void)? = nil,
         completion: @escaping (Result<String, PaperlessAPIError>) -> Void
     ) {
@@ -2124,7 +2125,7 @@ final class AppState {
                 if let updated = self.demoStore.document(id: documentId) {
                     self.replaceDocumentInMemory(updated)
                 }
-                self.documentFileDidChange(documentId)
+                self.documentFileDidChange(documentId, origin: origin)
                 completion(.success("demo-version-\(UUID().uuidString.prefix(8))"))
             }
             return
@@ -2145,7 +2146,7 @@ final class AppState {
                         state.showToast("Neue Version wurde nicht übernommen: \(error.userMessage)", isError: true)
                         return
                     }
-                    state.documentFileDidChange(documentId)
+                    state.documentFileDidChange(documentId, origin: origin)
                 }
             }
         )
@@ -2452,6 +2453,7 @@ final class AppState {
                 for id in ids { DragFileManager.shared.invalidateCache(for: id) }
                 ThumbnailCache.shared.invalidate(documentIDs: ids)
                 self.refreshDocuments()
+                ids.forEach { self.announceNewFile(of: $0) }
                 completion(.success(res))
             }
             return
@@ -2869,16 +2871,19 @@ final class AppState {
     }
 
     /// The file of a document is another one now: nothing made from the old one may be shown again.
-    private func documentFileDidChange(_ documentId: Int) {
+    private func documentFileDidChange(_ documentId: Int, origin: UUID? = nil) {
         DragFileManager.shared.invalidateCache(for: documentId)
         ThumbnailCache.shared.invalidate(documentIDs: [documentId])
         refreshDocuments()
         refreshVersionInbox()
-        NotificationCenter.default.post(
-            name: .paperlessDocumentFileDidChange,
-            object: self,
-            userInfo: ["documentId": documentId]
-        )
+        announceNewFile(of: documentId, origin: origin)
+    }
+
+    /// For everybody who has the file open. `origin` is the window that made it and shows it already.
+    private func announceNewFile(of documentId: Int, origin: UUID? = nil) {
+        var details: [String: Any] = ["documentId": documentId]
+        if let origin = origin { details["origin"] = origin }
+        NotificationCenter.default.post(name: .paperlessDocumentFileDidChange, object: self, userInfo: details)
     }
 
     /// Calls back once the server has processed all these uploads, or as soon as one failed.
@@ -2991,7 +2996,12 @@ final class AppState {
         if !rotatedDocumentIDs.isEmpty {
             // The server may keep checksum and date, which name the cached preview.
             ThumbnailCache.shared.invalidate(documentIDs: Array(rotatedDocumentIDs))
+            let rotated = rotatedDocumentIDs
             rotatedDocumentIDs = []
+            for id in rotated {
+                DragFileManager.shared.invalidateCache(for: id)
+                announceNewFile(of: id)
+            }
         }
         refreshTasks()
         documentsDidChange()

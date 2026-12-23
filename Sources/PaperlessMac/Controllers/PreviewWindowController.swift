@@ -27,6 +27,7 @@ final class PreviewWindowManager {
 
         if let existing = controllers[document.id] {
             existing.updateDocumentMetadata(document)
+            existing.retryFailedLoading()
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
             return existing
@@ -201,6 +202,7 @@ final class PreviewWindowController: NSWindowController,
     private let fallbackScrollView = OverlayScrollView()
     private let fallbackTextView = NSTextView()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let retryButton = PillTextButton(title: "Erneut versuchen", style: .neutral, height: 30)
 
     // Password overlay for encrypted PDFs
     private let passwordCard = NSView()
@@ -216,6 +218,9 @@ final class PreviewWindowController: NSWindowController,
     private var lockedPDFDocument: PDFDocument?
     private var heldFileURL: URL?
     private var loadGeneration: Int = 0
+    private var hasLoadingFailed = false {
+        didSet { retryButton.isHidden = !hasLoadingFailed }
+    }
     private let textSearch = PDFTextSearch()
     /// What is searched for next or right now; nothing once the matches are there.
     private var openSearch: (query: String, jumps: Bool)?
@@ -226,6 +231,10 @@ final class PreviewWindowController: NSWindowController,
     private var highlightedPages: Range<Int>?
     private var currentMatchIndex: Int = -1
     private var isCleared = false
+    /// Tells the versions saved here from those that come from somewhere else in the app.
+    private let origin = UUID()
+    /// The changes here were made to a file that is no longer the latest one.
+    private var hasNewerFile = false
 
     // Active Edit Mode state
     private(set) var isInEditMode: Bool = false
@@ -744,7 +753,15 @@ final class PreviewWindowController: NSWindowController,
 
         fallbackTextView.isEditable = false
         fallbackTextView.font = NSFont.userFixedPitchFont(ofSize: 12.5)
+        fallbackTextView.textColor = RedesignTheme.textPrimary
+        fallbackTextView.backgroundColor = RedesignTheme.bgSurface
         fallbackTextView.textContainerInset = NSSize(width: 20, height: 20)
+        // A text view made without a size would never grow with its text.
+        fallbackTextView.isVerticallyResizable = true
+        fallbackTextView.isHorizontallyResizable = false
+        fallbackTextView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        fallbackTextView.textContainer?.widthTracksTextView = true
+        fallbackTextView.autoresizingMask = [.width]
         fallbackScrollView.documentView = fallbackTextView
         fallbackScrollView.hasVerticalScroller = true
         fallbackScrollView.borderType = .noBorder
@@ -759,6 +776,12 @@ final class PreviewWindowController: NSWindowController,
         statusLabel.stringValue = "Dokument wird geladen …"
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         viewerContainer.addSubview(statusLabel)
+
+        retryButton.target = self
+        retryButton.action = #selector(retryFailedLoading)
+        retryButton.isHidden = true
+        retryButton.translatesAutoresizingMaskIntoConstraints = false
+        viewerContainer.addSubview(retryButton)
 
         setupPasswordCard(in: viewerContainer)
 
@@ -838,7 +861,10 @@ final class PreviewWindowController: NSWindowController,
             fallbackScrollView.bottomAnchor.constraint(equalTo: viewerContainer.bottomAnchor, constant: -12),
 
             statusLabel.centerXAnchor.constraint(equalTo: viewerContainer.centerXAnchor),
-            statusLabel.centerYAnchor.constraint(equalTo: viewerContainer.centerYAnchor)
+            statusLabel.centerYAnchor.constraint(equalTo: viewerContainer.centerYAnchor),
+
+            retryButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 12),
+            retryButton.centerXAnchor.constraint(equalTo: viewerContainer.centerXAnchor)
         ])
 
         applyColors()
@@ -1199,6 +1225,9 @@ final class PreviewWindowController: NSWindowController,
         NotificationCenter.default.addObserver(
             self, selector: #selector(visiblePagesChanged), name: .PDFViewVisiblePagesChanged, object: pdfView
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(documentFileDidChange(_:)), name: .paperlessDocumentFileDidChange, object: state
+        )
     }
 
     // MARK: - Edit Mode Lifecycle
@@ -1298,6 +1327,7 @@ final class PreviewWindowController: NSWindowController,
             document.page(at: max(0, min(index, document.pageCount - 1))).map { PDFDestination(page: $0, at: Self.topLeft(of: $0)) }
         }
         updatePageAndZoomStatus()
+        if hasNewerFile { showNewerFile() }
     }
 
     // MARK: - Showing Changes
@@ -1560,11 +1590,27 @@ final class PreviewWindowController: NSWindowController,
 
     // MARK: - Saving
 
-    private func saveAsNewVersion(completion: ((Bool) -> Void)? = nil) {
+    private func saveAsNewVersion(replacingNewer: Bool = false, completion: ((Bool) -> Void)? = nil) {
         pdfView.commitText()
         guard !isSaving, let worker = pageWorker, let snapshot = editorHistory?.current,
               !snapshot.arrangement.hasSplits else {
             completion?(false)
+            return
+        }
+        if hasNewerFile, !replacingNewer {
+            let question = ConfirmDialog.Question(
+                title: "Die Datei hat sich inzwischen geändert",
+                message: "Von diesem Dokument gibt es eine neuere Version. Deine Änderungen beruhen noch auf der vorigen. "
+                    + "Wenn du sicherst, wird deine Version die aktuelle. Die andere bleibt in der Versionsliste.",
+                confirmTitle: "Trotzdem sichern", icon: .warning
+            )
+            ConfirmDialog.ask(question, in: window) { [weak self] answer in
+                guard let self = self, !self.isCleared, answer == .confirm else {
+                    completion?(false)
+                    return
+                }
+                self.saveAsNewVersion(replacingNewer: true, completion: completion)
+            }
             return
         }
         setSaving(true, message: "Version wird gesichert …")
@@ -1585,7 +1631,8 @@ final class PreviewWindowController: NSWindowController,
                 fileName: FilenameBuilder.suggestedFilename(for: self.paperlessDocument),
                 mimeType: "application/pdf",
                 versionLabel: label.isEmpty ? "Bearbeitet" : label,
-                pageCount: snapshot.arrangement.pages.count
+                pageCount: snapshot.arrangement.pages.count,
+                origin: self.origin
             ) { [weak self] result in
                 guard let self = self, !self.isCleared else {
                     completion?(false)
@@ -1597,8 +1644,10 @@ final class PreviewWindowController: NSWindowController,
                     return
                 }
                 self.adoptSavedFile(data) {
-                    self.versionLabelField.stringValue = ""
-                    self.finishSaving(message: "Als neue Version gesichert")
+                    if !self.isCleared {
+                        self.versionLabelField.stringValue = ""
+                        self.finishSaving(message: "Als neue Version gesichert")
+                    }
                     completion?(true)
                 }
             }
@@ -1610,7 +1659,11 @@ final class PreviewWindowController: NSWindowController,
         Self.loaderQueue.async { [weak self] in
             let saved = PDFDocument(data: data)
             DispatchQueue.main.async {
-                guard let self = self, !self.isCleared else { return }
+                guard let self = self, !self.isCleared else {
+                    completion()
+                    return
+                }
+                self.hasNewerFile = false
                 if let saved = saved, saved.pageCount > 0 {
                     self.originalPDFDocument = saved
                     self.openedSource = .data(data)
@@ -1926,8 +1979,38 @@ final class PreviewWindowController: NSWindowController,
 
     // MARK: - Async File Loading (Never Main Thread)
 
+    /// Shows the file from the server once more if that did not work before.
+    @objc func retryFailedLoading() {
+        if hasLoadingFailed { loadDocumentFile() }
+    }
+
+    /// A new version was uploaded or the document was turned somewhere else in the app.
+    @objc private func documentFileDidChange(_ notification: Notification) {
+        guard !isCleared, notification.userInfo?["documentId"] as? Int == paperlessDocument.id,
+              notification.userInfo?["origin"] as? UUID != origin else { return }
+        guard !isSaving, !hasUnsavedChanges else {
+            hasNewerFile = true
+            state.showToast(
+                "Im PDF-Fenster von „\(paperlessDocument.displayTitle)“ sind noch Änderungen an der vorigen Version.", isError: true
+            )
+            return
+        }
+        showNewerFile()
+    }
+
+    private func showNewerFile() {
+        hasNewerFile = false
+        if isInEditMode { leaveEditMode() }
+        // Everybody else has to know about the change first: the old file is taken out of the cache.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isCleared, !self.isInEditMode else { return }
+            self.loadDocumentFile()
+        }
+    }
+
     private func loadDocumentFile() {
         loadGeneration += 1
+        hasLoadingFailed = false
         let generation = loadGeneration
         releaseHeldFile()
         originalPDFDocument = nil
@@ -1950,6 +2033,7 @@ final class PreviewWindowController: NSWindowController,
             switch result {
             case .failure(let error):
                 self.statusLabel.stringValue = "Dokument konnte nicht geladen werden: \(error.userMessage)"
+                self.hasLoadingFailed = true
                 self.editToggleButton.isEnabled = false
                 self.editToggleButton.toolTip = "Dokument konnte nicht geladen werden"
             case .success(let fileURL):
@@ -2068,6 +2152,13 @@ final class PreviewWindowController: NSWindowController,
         fallbackTextView.string = ""
         window?.isDocumentEdited = false
         releaseHeldFile()
+
+        // Nothing is left to be saved here. Whoever waits for it, such as quitting the app, may go on.
+        isInEditMode = false
+        isSaving = false
+        let waiting = afterSaving
+        afterSaving = []
+        if !waiting.isEmpty { DispatchQueue.main.async { waiting.forEach { $0() } } }
     }
 
     // MARK: - Search
@@ -2326,7 +2417,8 @@ private final class PreviewWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Caps lock and the keypad are flags of their own.
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if mods == .command, let chars = event.charactersIgnoringModifiers {
             switch chars {
             case "+", "=":
