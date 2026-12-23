@@ -597,8 +597,15 @@ final class BulkActionBarView: NSView {
     }
 
     private func ask(_ question: ConfirmDialog.Question, contents: ConfirmContents? = nil, onConfirm: @escaping () -> Void) {
-        ConfirmDialog.ask(question, contents: contents, in: hostWindowProvider() ?? window) {
-            if $0 == .confirm { onConfirm() }
+        let selection = state.selectedDocumentIDs
+        ConfirmDialog.ask(question, contents: contents, in: hostWindowProvider() ?? window) { [state] answer in
+            guard answer == .confirm else { return }
+            // The list may have been loaded again: what is no longer in it is no longer selected either.
+            guard state.selectedDocumentIDs == selection else {
+                state.showToast("Die Auswahl hat sich inzwischen geändert. Bitte sieh sie dir noch einmal an.", isError: true)
+                return
+            }
+            onConfirm()
         }
     }
 

@@ -156,6 +156,11 @@ final class AppState {
     }
     /// Requests start on several queues, the rest of the state belongs to the main thread.
     private let sessionBox = SessionBox()
+    /// The server turned the current login down. Nothing can be saved there until there is a new one.
+    private(set) var isSessionExpired = false
+    /// Originals that go to the trash once the server is through with their parts. Only this app knows
+    /// about it: they stay if it is quit or the account changes before.
+    private(set) var pendingOriginalDeletions = 0
     private(set) var isDemoMode: Bool = false
     private(set) var demoStore: DemoStore = DemoStore()
     private(set) var studiumDemoStore: StudiumDemoStore = StudiumDemoStore()
@@ -309,6 +314,9 @@ final class AppState {
     /// Page 1 is on its way, visibly or not.
     private var isRefreshingList = false
     private(set) var errorMessage: String?
+    // Why the last attempt to load these lists failed. What was there before stays.
+    private(set) var tasksError: String?
+    private(set) var trashError: String?
 
     // Detail View
     private(set) var openDocument: PaperlessDocument? {
@@ -411,9 +419,11 @@ final class AppState {
         self.isGlassEnabled = preferences.glassEnabled
         self.appearanceMode = AppearanceMode(rawValue: preferences.appearance) ?? .system
 
-        let unauthorizedHandler: () -> Void = { [weak self] in
+        let unauthorizedHandler: () -> Void = { [weak self, sessionBox] in
+            let refused = sessionBox.session
             DispatchQueue.main.async {
-                guard let self = self, !self.isDemoMode else { return }
+                guard let self = self, !self.isDemoMode, self.session == refused else { return }
+                self.isSessionExpired = true
                 NotificationCenter.default.post(name: .paperlessUnauthorized, object: self)
             }
         }
@@ -704,6 +714,17 @@ final class AppState {
         loadInitialServerData()
     }
 
+    /// The same account signs in once more, for example because its login has expired: everything open
+    /// and typed stays as it is. Returns `false` if this is another account or nobody can tell.
+    func renewSession(_ newSession: PaperlessSession) -> Bool {
+        guard !isDemoMode, let current = session,
+              current.isRenewed(by: newSession, username: uiSettings?.user.username) else { return false }
+        session = newSession
+        isSessionExpired = false
+        refreshAll()
+        return true
+    }
+
     func activateDemoMode(dataset: DemoDataset? = nil) {
         activeListTask?.cancel()
         studiumClient.resetApiState()
@@ -756,6 +777,8 @@ final class AppState {
     /// Drops everything loaded for the previous session so no data leaks into the next one.
     private func clearLoadedData() {
         sessionEpoch.advance()
+        isSessionExpired = false
+        pendingOriginalDeletions = 0
         listGeneration += 1
         trashGeneration += 1
         listIdentity += 1
@@ -770,6 +793,8 @@ final class AppState {
         isLoadingTrash = false
         isLoadingVersionInbox = false
         versionInboxError = nil
+        tasksError = nil
+        trashError = nil
         listMemory = [:]
         forgetStudiumBadges()
         previewDocumentIDs = []
@@ -1253,16 +1278,24 @@ final class AppState {
         notifyChange(.openDocument)
     }
 
+    /// Only the document asked for last is opened.
+    private var detailRequest = 0
+
     func openDocumentDetail(byID id: Int) {
         if let existing = documents.first(where: { $0.id == id }) {
             openDocumentDetail(existing)
             return
         }
+        detailRequest += 1
+        let request = detailRequest
+        let origin = (page: destination, documentID: openDocument?.id)
         fetchFullDocument(id: id) { [weak self] result in
-            if case .success(let doc) = result {
-                self?.openDocumentDetail(doc)
-            } else if case .failure(let err) = result {
-                self?.showToast(err.userMessage, isError: true)
+            // Whoever has gone elsewhere in the meantime must not be pulled away from there.
+            guard let self = self, request == self.detailRequest,
+                  self.destination == origin.page, self.openDocument?.id == origin.documentID else { return }
+            switch result {
+            case .success(let doc): self.openDocumentDetail(doc)
+            case .failure(let error): self.showToast(error.userMessage, isError: true)
             }
         }
     }
@@ -1419,7 +1452,7 @@ final class AppState {
     /// After a longer absence. One small question comes first: without an answer nothing on screen
     /// changes, nobody hears of it, and `completion` gets false.
     func refreshAfterReturn(completion: @escaping (Bool) -> Void) {
-        guard !isDemoMode, session != nil else {
+        guard !isDemoMode, !isSessionExpired, session != nil else {
             completion(true)
             return
         }
@@ -1734,7 +1767,7 @@ final class AppState {
     }
 
     /// Fetches a small list of documents for a specific SavedView (used by Dashboard widgets).
-    func fetchPreviewDocuments(for savedView: SavedView, limit: Int = 6, completion: @escaping ([PaperlessDocument]) -> Void) {
+    func fetchPreviewDocuments(for savedView: SavedView, limit: Int = 6, completion: @escaping (Result<[PaperlessDocument], PaperlessAPIError>) -> Void) {
         if isDemoMode {
             let docs = demoStore.filterDocuments(
                 savedView: savedView,
@@ -1743,12 +1776,23 @@ final class AppState {
             )
             DispatchQueue.main.async {
                 self.loadStudiumBadges(forPreviews: Array(docs.prefix(limit)))
-                completion(Array(docs.prefix(limit)))
+                completion(.success(Array(docs.prefix(limit))))
             }
             return
         }
-        guard session != nil, case .parameters(let params) = DocumentQuery(page: .savedView(savedView)).request else {
-            DispatchQueue.main.async { completion([]) }
+        guard session != nil else {
+            DispatchQueue.main.async { completion(.failure(.missingSession)) }
+            return
+        }
+        let params: [String: String]
+        switch DocumentQuery(page: .savedView(savedView)).request {
+        case .parameters(let parameters):
+            params = parameters
+        case .nothing:
+            DispatchQueue.main.async { completion(.success([])) }
+            return
+        case .unavailable(let reason):
+            DispatchQueue.main.async { completion(.failure(.http(status: 422, message: reason))) }
             return
         }
         let countGeneration = savedViewCounts.generation
@@ -1763,10 +1807,8 @@ final class AppState {
                     if self?.savedViewCounts.record(res.count, for: savedView, generation: countGeneration) == true {
                         self?.notifyChange(.counters)
                     }
-                    completion(res.results)
-                } else {
-                    completion([])
                 }
+                completion(result.map { $0.results })
             })
         )
     }
@@ -2146,6 +2188,7 @@ final class AppState {
         mimeType: String? = nil,
         versionLabel: String? = nil,
         pageCount: Int? = nil,
+        origin: UUID? = nil,
         onProgress: ((UploadProgress) -> Void)? = nil,
         completion: @escaping (Result<String, PaperlessAPIError>) -> Void
     ) {
@@ -2159,7 +2202,7 @@ final class AppState {
                 if let updated = self.demoStore.document(id: documentId) {
                     self.replaceDocumentInMemory(updated)
                 }
-                self.documentFileDidChange(documentId)
+                self.documentFileDidChange(documentId, origin: origin)
                 completion(.success("demo-version-\(UUID().uuidString.prefix(8))"))
             }
             return
@@ -2180,7 +2223,7 @@ final class AppState {
                         state.showToast("Neue Version wurde nicht übernommen: \(error.userMessage)", isError: true)
                         return
                     }
-                    state.documentFileDidChange(documentId)
+                    state.documentFileDidChange(documentId, origin: origin)
                 }
             }
         )
@@ -2424,6 +2467,9 @@ final class AppState {
 
     // MARK: - Bulk Actions
 
+    /// Whoever asked waits for an answer, also if there is nothing left to do.
+    private static let selectionChanged = PaperlessAPIError.http(status: 409, message: "Die Auswahl hat sich geändert.")
+
     func performBulkEdit(
         method: DocumentBulkEditMethod,
         parameters: [String: AnyCodableValue],
@@ -2431,7 +2477,10 @@ final class AppState {
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkEdit(documentIds: ids, method: method, parameters: parameters)
@@ -2453,7 +2502,10 @@ final class AppState {
 
     func performBulkDelete(done: String? = nil, completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkDelete(documentIds: ids)
@@ -2471,13 +2523,17 @@ final class AppState {
 
     func performBulkRotate(degrees: Int, completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkRotate(documentIds: ids, degrees: degrees)
                 for id in ids { DragFileManager.shared.invalidateCache(for: id) }
                 ThumbnailCache.shared.invalidate(documentIDs: ids)
                 self.refreshDocuments()
+                ids.forEach { self.announceNewFile(of: $0) }
                 completion(.success(res))
             }
             return
@@ -2489,7 +2545,10 @@ final class AppState {
 
     func performBulkReprocess(completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkReprocess(documentIds: ids)
@@ -2515,7 +2574,10 @@ final class AppState {
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
         let ids = DocumentSelection.ordered(selectedDocumentIDs, as: order)
-        guard ids.count >= 2 else { return }
+        guard ids.count >= 2 else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkMerge(documentIds: ids, request: request)
@@ -2539,7 +2601,10 @@ final class AppState {
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard ids.count >= 2 else { return }
+        guard ids.count >= 2 else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.mergeAsVersions(ids: ids, rootDocumentId: rootDocumentId, versionLabel: versionLabel)
@@ -3010,16 +3075,19 @@ final class AppState {
     }
 
     /// The file of a document is another one now: nothing made from the old one may be shown again.
-    private func documentFileDidChange(_ documentId: Int) {
+    private func documentFileDidChange(_ documentId: Int, origin: UUID? = nil) {
         DragFileManager.shared.invalidateCache(for: documentId)
         ThumbnailCache.shared.invalidate(documentIDs: [documentId])
         refreshDocuments()
         refreshVersionInbox()
-        NotificationCenter.default.post(
-            name: .paperlessDocumentFileDidChange,
-            object: self,
-            userInfo: ["documentId": documentId]
-        )
+        announceNewFile(of: documentId, origin: origin)
+    }
+
+    /// For everybody who has the file open. `origin` is the window that made it and shows it already.
+    private func announceNewFile(of documentId: Int, origin: UUID? = nil) {
+        var details: [String: Any] = ["documentId": documentId]
+        if let origin = origin { details["origin"] = origin }
+        NotificationCenter.default.post(name: .paperlessDocumentFileDidChange, object: self, userInfo: details)
     }
 
     /// Calls back once the server has processed all these uploads, or as soon as one failed.
@@ -3101,8 +3169,11 @@ final class AppState {
 
     /// Moves the original to the trash, but only after the server has made documents out of all uploads.
     func deleteOriginal(id: Int, after taskIds: [String], completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
+        pendingOriginalDeletions += 1
+        let epoch = sessionEpoch.current
         waitForServerTasks(taskIds) { [weak self] result in
             guard let self = self else { return }
+            if self.sessionEpoch.isCurrent(epoch) { self.pendingOriginalDeletions -= 1 }
             switch result {
             case .success: self.deleteDocument(id: id, completion: completion)
             case .failure(let error): completion(.failure(error))
@@ -3134,7 +3205,7 @@ final class AppState {
                     if step.countsChanged { state.refreshShownTasks() }
                     state.pollTasks(after: pause)
                 } else {
-                    state.changingFileIDs = []
+                    state.announceChangedFiles()
                     state.refreshTasks()
                 }
             })
@@ -3152,6 +3223,15 @@ final class AppState {
         documentsDidChange()
         refreshVersionInbox()
         refreshOpenDocument()
+    }
+
+    /// Only once everything is through: whoever has such a file open loads it again and leaves its editor.
+    private func announceChangedFiles() {
+        let changed = changingFileIDs
+        changingFileIDs = []
+        guard !changed.isEmpty else { return }
+        DragFileManager.shared.invalidateCache(for: changed)
+        for id in changed { announceNewFile(of: id) }
     }
 
     private func refreshOpenDocument() {
@@ -3232,9 +3312,11 @@ final class AppState {
             ordering: "-date_created",
             completion: receiveAlways { state, result in
                 guard let state = state, case .success(let list) = result else {
+                    if case .failure(let error) = result { state?.tasksError = error.userMessage }
                     done()
                     return
                 }
+                state.tasksError = nil
                 let known = Set(loaded.map { $0.id })
                 let all = loaded + list.results.filter { !known.contains($0.id) }
                 state.tasksTotalCount = max(list.count, all.count)
@@ -3337,7 +3419,11 @@ final class AppState {
             }
             state.isLoadingTrash = false
             var hasMore = false
-            if case .success(let res) = result {
+            switch result {
+            case .failure(let error):
+                state.trashError = error.userMessage
+            case .success(let res):
+                state.trashError = nil
                 let all = DocumentSelection.appending(res.results, to: loaded)
                 hasMore = res.next != nil && !res.results.isEmpty
                 state.trashedTotalCount = res.count
@@ -3944,6 +4030,14 @@ final class AppState {
             return
         }
         studiumClient.previewCreateLectureFreePeriod(payload, completion: deliver(to: completion))
+    }
+
+    func previewUpdateStudiumLectureFreePeriod(id: Int, _ payload: StudiumLectureFreePeriodPayload, completion: @escaping (Result<StudiumPreview?, PaperlessAPIError>) -> Void) {
+        if isDemoMode {
+            DispatchQueue.main.async { completion(.success(self.studiumDemoStore.previewUpdateLectureFreePeriod(id: id, payload))) }
+            return
+        }
+        studiumClient.previewUpdateLectureFreePeriod(id: id, payload, completion: deliver(to: completion))
     }
 
     func previewDeleteStudiumLectureFreePeriod(id: Int, completion: @escaping (Result<StudiumPreview?, PaperlessAPIError>) -> Void) {

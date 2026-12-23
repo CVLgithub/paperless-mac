@@ -211,6 +211,10 @@ final class PDFEditorModelTests: XCTestCase {
         let noted = snapshot.content(of: snapshot.arrangement.pages[0])
         XCTAssertNotEqual(noted, before)
         snapshot.updateAnnotation(note.withText("Zwei"))
+        XCTAssertEqual(note.withText("Zwei").color, note.color)
+        let recolored = note.withText("Zwei", color: .blue)
+        XCTAssertEqual(recolored.color, .blue)
+        XCTAssertEqual(recolored.bounds, note.bounds)
         XCTAssertNotEqual(snapshot.content(of: snapshot.arrangement.pages[0]), noted)
     }
 

@@ -79,7 +79,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let collapseButton = NSButton()
 
     private let scrollView = OverlayScrollView()
-    private let tableView = FullWidthTableView()
+    private let tableView = KeyboardRowTableView()
 
     private let footerDivider = NSView()
     let userButton = SidebarUserButton()
@@ -262,6 +262,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.delegate = self
         tableView.target = self
         tableView.action = #selector(rowClicked)
+        tableView.ringInset = NSSize(width: SidebarMetrics.cellInset, height: 1)
+        tableView.canActivate = { [weak self] in self?.canActivate($0) ?? false }
+        tableView.onActivate = { [weak self] row in
+            guard let self = self, self.rows.indices.contains(row) else { return }
+            self.activate(self.rows[row])
+        }
+        tableView.firstRow = { [weak self] in
+            self?.rows.firstIndex { if case .nav(let row) = $0 { return row.isActive } else { return false } }
+        }
 
         scrollView.documentView = tableView
         scrollView.drawsBackground = false
@@ -489,6 +498,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let idx = tableView.clickedRow
         guard idx >= 0 && idx < rows.count else { return }
         activate(rows[idx])
+    }
+
+    private func canActivate(_ row: Int) -> Bool {
+        guard rows.indices.contains(row) else { return false }
+        switch rows[row] {
+        case .nav, .collapsibleHeader, .retryHint: return true
+        case .divider, .sectionLabel, .emptyHint: return false
+        }
     }
 
     private func activate(_ item: RowItem) {

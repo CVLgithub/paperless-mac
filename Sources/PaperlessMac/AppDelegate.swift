@@ -70,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             controller.presentLoginSheet(showsCancel: true)
         }
         returnRefresher = ReturnRefresher(
-            hasUnsavedInput: { [weak controller] in controller?.hasUnsavedInput ?? true },
+            hasUnsavedInput: { [weak controller] in controller?.isBusyWithInput ?? true },
             refresh: { [state] completion in state.refreshAfterReturn(completion: completion) }
         )
         syncMenuStates()
@@ -99,12 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         var reply: NSApplication.TerminateReply?
         var isWaiting = false
-        // The PDF windows come first: saving there takes a moment, and only the form of the main
-        // window forgets its changes as soon as they are discarded.
-        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
-            let controller = self?.mainWindowController
-            let mayQuit = isResolved && (controller?.confirmAbortingUploads() ?? true)
-                && (controller?.confirmDiscardingChanges() ?? true)
+        guard let controller = mainWindowController else { return .terminateNow }
+        controller.confirmLeaving { mayQuit in
             if isWaiting {
                 sender.reply(toApplicationShouldTerminate: mayQuit)
             } else {
@@ -291,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if let preview = activePreviewController { return preview.canSave }
             return hasOpenDocument && (mainWindowController?.canSaveCurrentDocument == true) && !isBlocked
         case #selector(exportCurrentDocument):
+            if let preview = activePreviewController { return preview.canExport }
             return hasOpenDocument && !isBlocked
         case #selector(printCurrentDocument):
             if let preview = activePreviewController { return preview.canPrint }
@@ -339,11 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func openLogin() { mainWindowController?.presentLoginSheet(showsCancel: true) }
-    @objc private func openDemoMode() {
-        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
-            if isResolved { self?.state.activateDemoMode() }
-        }
-    }
+    @objc private func openDemoMode() { mainWindowController?.openDemo() }
     @objc private func logout() { mainWindowController?.handleLogout() }
     @objc private func uploadDocuments() { mainWindowController?.presentUploadDialog(initialURLs: []) }
     @objc private func saveCurrentDocument() {
@@ -390,6 +383,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func goManage() { state.selectDestination(.manage(.tags)) }
 
     @objc private func exportCurrentDocument() {
+        if let preview = activePreviewController {
+            let message = preview.hasUnsavedChanges
+                ? "Dokument exportiert, ohne die ungesicherten Änderungen."
+                : "Dokument exportiert."
+            mainWindowController?.exportDocument(preview.paperlessDocument, from: preview.window, message: message)
+            return
+        }
         if let doc = state.openDocument {
             mainWindowController?.exportDocument(doc)
         }

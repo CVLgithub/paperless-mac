@@ -37,6 +37,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
     private let tableView = FullWidthTableView()
 
     private let emptyContainer = NSView()
+    private let emptyRetryButton = PillTextButton(title: "Erneut versuchen", primary: false)
     private let emptyIconBox = NSView()
     private let emptyIconView = NSImageView()
     private let emptyTitleLabel = NSTextField(labelWithString: "Keine Aufgaben")
@@ -195,6 +196,13 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
         emptySubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyContainer.addSubview(emptySubtitleLabel)
 
+        // Below the container, so the texts stay where they are.
+        emptyRetryButton.target = self
+        emptyRetryButton.action = #selector(refreshClicked)
+        emptyRetryButton.isHidden = true
+        emptyRetryButton.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(emptyRetryButton)
+
         NSLayoutConstraint.activate([
             emptyContainer.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
             emptyContainer.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor, constant: -20),
@@ -212,7 +220,10 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
 
             emptySubtitleLabel.topAnchor.constraint(equalTo: emptyTitleLabel.bottomAnchor, constant: 5),
             emptySubtitleLabel.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
-            emptySubtitleLabel.bottomAnchor.constraint(equalTo: emptyContainer.bottomAnchor)
+            emptySubtitleLabel.bottomAnchor.constraint(equalTo: emptyContainer.bottomAnchor),
+
+            emptyRetryButton.topAnchor.constraint(equalTo: emptyContainer.bottomAnchor, constant: 14),
+            emptyRetryButton.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor)
         ])
     }
 
@@ -236,6 +247,8 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
 
         if state.isLoadingTasks && state.allTasks.isEmpty {
             subtitleLabel.setText("Aufgaben werden geladen …")
+        } else if state.tasksError != nil {
+            subtitleLabel.setText(state.allTasks.isEmpty ? "Nicht geladen" : "Nicht aktuell, das Laden ist fehlgeschlagen")
         } else {
             var parts: [String] = []
             parts.append(allCount == 1 ? "1 Aufgabe" : "\(allCount) Aufgaben")
@@ -271,6 +284,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
 
         let isEmpty = rows.isEmpty
         emptyContainer.setIsHidden(!isEmpty)
+        emptyRetryButton.setIsHidden(!isEmpty || !state.allTasks.isEmpty || state.isLoadingTasks || state.tasksError == nil)
         if isEmpty {
             let text = emptyText
             emptyTitleLabel.setText(text.title)
@@ -299,6 +313,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
 
     private var emptyText: (title: String, subtitle: String) {
         if state.isLoadingTasks { return ("Aufgaben werden geladen …", "Bitte einen Moment Geduld.") }
+        if let error = state.tasksError, state.allTasks.isEmpty { return ("Die Aufgaben konnten nicht geladen werden", error) }
         switch selectedFilter {
         case .all:
             return ("Keine Aufgaben", "Hintergrundaufgaben des Servers erscheinen hier.")

@@ -719,33 +719,32 @@ final class StudiumSettingsViewController: NSViewController {
             state: state,
             existing: existing,
             prefillUnmapped: prefillUnmapped
-        ) { [weak self] payload in
-            self?.confirmAndSaveSeries(existing: existing, payload: payload)
+        ) { [weak self] payload, editor, completion in
+            self?.confirmAndSaveSeries(existing: existing, payload: payload, in: editor, completion: completion)
         }
         editor.present(from: view.window)
     }
 
-    private func confirmAndSaveSeries(existing: StudiumSeries?, payload: StudiumSeriesPayload) {
-        let executeSave = { [weak self] in
-            guard let self = self else { return }
+    /// - Parameter editor: The dialog with the input. Questions hang on it, and it stays open until the server has everything.
+    private func confirmAndSaveSeries(
+        existing: StudiumSeries?, payload: StudiumSeriesPayload, in editor: NSWindow?,
+        completion: @escaping (EditorOutcome) -> Void
+    ) {
+        let state = self.state
+        let executeSave = {
+            let finish: (Result<StudiumSeries, PaperlessAPIError>) -> Void = { result in
+                switch result {
+                case .success:
+                    state.showToast(existing == nil ? "Neue Serie angelegt." : "Serie gespeichert.")
+                    completion(.saved)
+                case .failure(let err):
+                    completion(.failed(err.userMessage))
+                }
+            }
             if let existing = existing {
-                self.state.updateStudiumSeries(id: existing.id, payload) { result in
-                    switch result {
-                    case .success:
-                        self.state.showToast("Serie gespeichert.")
-                    case .failure(let err):
-                        self.state.showToast(err.userMessage, isError: true)
-                    }
-                }
+                state.updateStudiumSeries(id: existing.id, payload, completion: finish)
             } else {
-                self.state.createStudiumSeries(payload) { result in
-                    switch result {
-                    case .success:
-                        self.state.showToast("Neue Serie angelegt.")
-                    case .failure(let err):
-                        self.state.showToast(err.userMessage, isError: true)
-                    }
-                }
+                state.createStudiumSeries(payload, completion: finish)
             }
         }
 
@@ -754,35 +753,37 @@ final class StudiumSettingsViewController: NSViewController {
             return
         }
 
-        let handlePreview: (Result<StudiumPreview?, PaperlessAPIError>) -> Void = { [weak self] result in
-            guard let self = self else { return }
-            switch result {
-            case .success(let maybePreview):
-                guard let preview = maybePreview else {
-                    executeSave()
-                    return
-                }
-                let summary = StudiumLogic.summarizePreview(preview)
-                if summary.hasChanges {
-                    self.presentPreviewConfirmation(
-                        title: existing == nil ? "Serie anlegen?" : "Änderungen an Serie speichern?",
-                        summary: summary,
-                        confirmTitle: "Trotzdem speichern",
-                        isDestructive: false,
-                        onConfirm: executeSave
-                    )
-                } else {
-                    executeSave()
-                }
-            case .failure(let err):
-                self.state.showToast(err.userMessage, isError: true)
-            }
-        }
-
+        let handlePreview = previewHandler(
+            title: existing == nil ? "Serie anlegen?" : "Änderungen an Serie speichern?",
+            in: editor, onConfirm: executeSave, completion: completion
+        )
         if let existing = existing {
             state.previewUpdateStudiumSeries(id: existing.id, payload, completion: handlePreview)
         } else {
             state.previewCreateStudiumSeries(payload, completion: handlePreview)
+        }
+    }
+
+    /// Shows what the change does to the events and asks, if it does anything.
+    private func previewHandler(
+        title: String, in editor: NSWindow?, onConfirm: @escaping () -> Void, completion: @escaping (EditorOutcome) -> Void
+    ) -> (Result<StudiumPreview?, PaperlessAPIError>) -> Void {
+        return { result in
+            switch result {
+            case .success(let preview):
+                guard let summary = preview.map({ StudiumLogic.summarizePreview($0) }), summary.hasChanges else {
+                    onConfirm()
+                    return
+                }
+                let question = ConfirmDialog.Question(
+                    title: title, message: summary.summaryText, confirmTitle: "Trotzdem speichern"
+                )
+                ConfirmDialog.ask(question, in: editor) { answer in
+                    if answer == .confirm { onConfirm() } else { completion(.cancelled) }
+                }
+            case .failure(let err):
+                completion(.failed(err.userMessage))
+            }
         }
     }
 
@@ -824,33 +825,31 @@ final class StudiumSettingsViewController: NSViewController {
     }
 
     private func openPeriodEditor(existing: StudiumLectureFreePeriod?) {
-        let editor = StudiumLectureFreeEditorSheetController(existing: existing) { [weak self] payload in
-            self?.confirmAndSavePeriod(existing: existing, payload: payload)
+        let editor = StudiumLectureFreeEditorSheetController(existing: existing) { [weak self] payload, editor, completion in
+            self?.confirmAndSavePeriod(existing: existing, payload: payload, in: editor, completion: completion)
         }
         editor.present(from: view.window)
     }
 
-    private func confirmAndSavePeriod(existing: StudiumLectureFreePeriod?, payload: StudiumLectureFreePeriodPayload) {
-        let executeSave = { [weak self] in
-            guard let self = self else { return }
+    private func confirmAndSavePeriod(
+        existing: StudiumLectureFreePeriod?, payload: StudiumLectureFreePeriodPayload, in editor: NSWindow?,
+        completion: @escaping (EditorOutcome) -> Void
+    ) {
+        let state = self.state
+        let executeSave = {
+            let finish: (Result<StudiumLectureFreePeriod, PaperlessAPIError>) -> Void = { result in
+                switch result {
+                case .success:
+                    state.showToast(existing == nil ? "Vorlesungsfreie Zeit hinzugefügt." : "Vorlesungsfreie Zeit gespeichert.")
+                    completion(.saved)
+                case .failure(let err):
+                    completion(.failed(err.userMessage))
+                }
+            }
             if let existing = existing {
-                self.state.updateStudiumLectureFreePeriod(id: existing.id, payload) { result in
-                    switch result {
-                    case .success:
-                        self.state.showToast("Vorlesungsfreie Zeit gespeichert.")
-                    case .failure(let err):
-                        self.state.showToast(err.userMessage, isError: true)
-                    }
-                }
+                state.updateStudiumLectureFreePeriod(id: existing.id, payload, completion: finish)
             } else {
-                self.state.createStudiumLectureFreePeriod(payload) { result in
-                    switch result {
-                    case .success:
-                        self.state.showToast("Vorlesungsfreie Zeit hinzugefügt.")
-                    case .failure(let err):
-                        self.state.showToast(err.userMessage, isError: true)
-                    }
-                }
+                state.createStudiumLectureFreePeriod(payload, completion: finish)
             }
         }
 
@@ -859,40 +858,12 @@ final class StudiumSettingsViewController: NSViewController {
             return
         }
 
-        let handlePreview: (Result<StudiumPreview?, PaperlessAPIError>) -> Void = { [weak self] result in
-            guard let self = self else { return }
-            switch result {
-            case .success(let maybePreview):
-                guard let preview = maybePreview else {
-                    executeSave()
-                    return
-                }
-                let summary = StudiumLogic.summarizePreview(preview)
-                if summary.hasChanges {
-                    self.presentPreviewConfirmation(
-                        title: existing == nil ? "Vorlesungsfreie Zeit hinzufügen?" : "Vorlesungsfreie Zeit ändern?",
-                        summary: summary,
-                        confirmTitle: "Trotzdem speichern",
-                        isDestructive: false,
-                        onConfirm: executeSave
-                    )
-                } else {
-                    executeSave()
-                }
-            case .failure(let err):
-                self.state.showToast(err.userMessage, isError: true)
-            }
-        }
-
+        let handlePreview = previewHandler(
+            title: existing == nil ? "Vorlesungsfreie Zeit hinzufügen?" : "Vorlesungsfreie Zeit ändern?",
+            in: editor, onConfirm: executeSave, completion: completion
+        )
         if let existing = existing {
-            if state.isDemoMode {
-                let preview = state.studiumDemoStore.previewUpdateLectureFreePeriod(id: existing.id, payload)
-                handlePreview(.success(preview))
-            } else {
-                state.studiumClient.previewUpdateLectureFreePeriod(id: existing.id, payload) { res in
-                    DispatchQueue.main.async { handlePreview(res) }
-                }
-            }
+            state.previewUpdateStudiumLectureFreePeriod(id: existing.id, payload, completion: handlePreview)
         } else {
             state.previewCreateStudiumLectureFreePeriod(payload, completion: handlePreview)
         }
@@ -935,18 +906,6 @@ final class StudiumSettingsViewController: NSViewController {
         }
     }
 
-    private func presentPreviewConfirmation(
-        title: String,
-        summary: StudiumPreviewSummary,
-        confirmTitle: String,
-        isDestructive: Bool,
-        onConfirm: @escaping () -> Void
-    ) {
-        ConfirmDialog.ask(ConfirmDialog.Question(
-            title: title, message: summary.summaryText, confirmTitle: confirmTitle, isDestructive: isDestructive
-        ), in: view.window) { if $0 == .confirm { onConfirm() } }
-    }
-
     private func presentDeleteConfirmation(
         title: String,
         summary: StudiumPreviewSummary?,
@@ -984,12 +943,42 @@ final class StudiumSettingsViewController: NSViewController {
     }
 }
 
+/// What became of the input of an editor.
+private enum EditorOutcome {
+    case saved
+    /// The user wants to change something first.
+    case cancelled
+    case failed(String)
+}
+
+private extension DialogController {
+    /// Closes only once everything is saved. Until then nothing that was typed is lost.
+    func waitForOutcome(of submit: (@escaping (EditorOutcome) -> Void) -> Void) {
+        showError(nil)
+        setButtonsEnabled(false)
+        submit { [weak self] outcome in
+            guard let self = self else { return }
+            self.setButtonsEnabled(true)
+            switch outcome {
+            case .saved: self.closeDialog()
+            case .cancelled: break
+            case .failed(let message): self.showError(message)
+            }
+        }
+    }
+
+    private func setButtonsEnabled(_ isEnabled: Bool) {
+        dialog.confirmButton.isEnabled = isEnabled
+        dialog.cancelButton.isEnabled = isEnabled
+    }
+}
+
 // MARK: - Private Series Editor Sheet
 
 private final class StudiumSeriesEditorSheetController: DialogController {
     private let state: AppState
     private let existing: StudiumSeries?
-    private let onSubmit: (StudiumSeriesPayload) -> Void
+    private let onSubmit: (StudiumSeriesPayload, NSWindow?, @escaping (EditorOutcome) -> Void) -> Void
 
     private var rules: [StudiumSeriesRule]
     private var selectedDocTypes: Set<Int>
@@ -1022,7 +1011,7 @@ private final class StudiumSeriesEditorSheetController: DialogController {
         state: AppState,
         existing: StudiumSeries?,
         prefillUnmapped: StudiumUnmappedEvent?,
-        onSubmit: @escaping (StudiumSeriesPayload) -> Void
+        onSubmit: @escaping (StudiumSeriesPayload, NSWindow?, @escaping (EditorOutcome) -> Void) -> Void
     ) {
         self.state = state
         self.existing = existing
@@ -1202,21 +1191,47 @@ private final class StudiumSeriesEditorSheetController: DialogController {
     }
 
     @objc private func addRuleClicked() {
-        let summary = newRuleSummaryField.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !summary.isEmpty else {
+        if hasTypedRule {
+            takeOverTypedRule()
+        } else {
             newRuleSummaryField.focus()
-            return
         }
-        let time = newRuleTimeField.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        rules.append(StudiumSeriesRule(
-            summary: summary, weekday: newRuleWeekdayButton.selectedID, startTime: time.isEmpty ? nil : time
-        ))
+    }
+
+    private var hasTypedRule: Bool {
+        !Self.trimmed(newRuleSummaryField).isEmpty || !Self.trimmed(newRuleTimeField).isEmpty
+            || newRuleWeekdayButton.selectedID != nil
+    }
+
+    private static func trimmed(_ field: TextValueView) -> String {
+        field.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Puts what is typed below the rules into their list. Returns `false` if something is wrong with it.
+    @discardableResult
+    private func takeOverTypedRule() -> Bool {
+        let summary = Self.trimmed(newRuleSummaryField)
+        guard !summary.isEmpty else {
+            showError("Der neuen Regel fehlt noch der Titel im Kalender.")
+            newRuleSummaryField.focus()
+            return false
+        }
+        let typedTime = Self.trimmed(newRuleTimeField)
+        let time = StudiumLogic.ruleTime(from: typedTime)
+        guard typedTime.isEmpty || time != nil else {
+            showError("„\(typedTime)“ ist keine Uhrzeit. Bitte wie 08:15 eingeben.")
+            newRuleTimeField.focus()
+            return false
+        }
+        showError(nil)
+        rules.append(StudiumSeriesRule(summary: summary, weekday: newRuleWeekdayButton.selectedID, startTime: time))
         newRuleSummaryField.show("")
         newRuleTimeField.show("")
         newRuleWeekdayButton.show(
             StudiumLogic.weekdaysLong.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element) }, selectedID: nil
         )
         showRules()
+        return true
     }
 
     override func confirm() {
@@ -1230,6 +1245,8 @@ private final class StudiumSeriesEditorSheetController: DialogController {
             showError("Bitte wähle ein Modul (Korrespondent) aus.")
             return
         }
+        // Typed, but "Regel" was not clicked.
+        guard !hasTypedRule || takeOverTypedRule() else { return }
 
         let shortName = shortNameField.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let code = codeField.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1251,8 +1268,7 @@ private final class StudiumSeriesEditorSheetController: DialogController {
             assignBy: assignByButton.selectedID.map { StudiumAssignBy.allCases[$0] } ?? .note
         )
 
-        closeDialog()
-        onSubmit(payload)
+        waitForOutcome { onSubmit(payload, window, $0) }
     }
 
     private static func hexString(from color: NSColor) -> String {
@@ -1267,13 +1283,16 @@ private final class StudiumSeriesEditorSheetController: DialogController {
 // MARK: - Private Lecture-Free Period Editor Sheet
 
 private final class StudiumLectureFreeEditorSheetController: DialogController {
-    private let onSubmit: (StudiumLectureFreePeriodPayload) -> Void
+    private let onSubmit: (StudiumLectureFreePeriodPayload, NSWindow?, @escaping (EditorOutcome) -> Void) -> Void
 
     private let labelField = TextValueView(placeholder: "z. B. Weihnachtsferien", accessibilityLabel: "Bezeichnung", style: .pill)
     private let startField = DateValueView(isOptional: false, accessibilityLabel: "Erster Tag", style: .pill)
     private let endField = DateValueView(isOptional: false, accessibilityLabel: "Letzter Tag", style: .pill)
 
-    init(existing: StudiumLectureFreePeriod?, onSubmit: @escaping (StudiumLectureFreePeriodPayload) -> Void) {
+    init(
+        existing: StudiumLectureFreePeriod?,
+        onSubmit: @escaping (StudiumLectureFreePeriodPayload, NSWindow?, @escaping (EditorOutcome) -> Void) -> Void
+    ) {
         self.onSubmit = onSubmit
         super.init(
             title: existing == nil ? "Vorlesungsfreie Zeit hinzufügen" : "Vorlesungsfreie Zeit bearbeiten",
@@ -1314,8 +1333,7 @@ private final class StudiumLectureFreeEditorSheetController: DialogController {
         let payload = StudiumLectureFreePeriodPayload(
             startDate: startField.isoValue, endDate: endField.isoValue, label: label
         )
-        closeDialog()
-        onSubmit(payload)
+        waitForOutcome { onSubmit(payload, window, $0) }
     }
 }
 

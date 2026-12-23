@@ -338,7 +338,7 @@ final class VersionInboxPopoverController: NSViewController {
 
 // MARK: - Row View (No NSVisualEffectView)
 
-private final class VersionInboxRowView: NSView {
+private final class VersionInboxRowView: RingView {
     private let item: VersionInboxItem
     private let onOpen: () -> Void
     private let onMarkRead: () -> Void
@@ -350,7 +350,7 @@ private final class VersionInboxRowView: NSView {
     private let versionLabel = NSTextField(labelWithString: "")
     private let labelTextField = NSTextField(labelWithString: "")
     private let dateLabel = NSTextField(labelWithString: "")
-    private let markReadButton = NSButton()
+    private let markReadButton = RingButton()
 
     private var isHovered = false
     private var tracking: NSTrackingArea?
@@ -449,6 +449,7 @@ private final class VersionInboxRowView: NSView {
         markReadButton.image = VectorIcons.icon(.check, size: 13, template: true)
         markReadButton.contentTintColor = RedesignTheme.textSecondary
         markReadButton.toolTip = "Als gelesen markieren"
+        markReadButton.setAccessibilityLabel("Als gelesen markieren")
         markReadButton.isHidden = !item.unread
         markReadButton.target = self
         markReadButton.action = #selector(markReadClicked)
@@ -473,6 +474,24 @@ private final class VersionInboxRowView: NSView {
         ])
 
         applyColors()
+    }
+
+    override func clickedWithKeyboard() { onOpen() }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+
+    override func accessibilityLabel() -> String? {
+        let parts = [
+            item.title, item.unread ? "ungelesen" : "", "Version \(item.versionCount)",
+            labelTextField.stringValue, dateLabel.stringValue
+        ]
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onOpen()
+        return true
     }
 
     override func updateTrackingAreas() {
