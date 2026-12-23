@@ -364,6 +364,8 @@ final class FormFieldView: NSView {
         ])
         field.setAccessibilityLabel(accessibilityLabel)
         addSubview(field)
+        // Nothing may stretch the pill, however high the window is.
+        heightAnchor.constraint(equalToConstant: ChoiceButton.pillHeight).isActive = true
         field.onFocusChange = { [weak self] _ in self?.updateFocus() }
         NotificationCenter.default.addObserver(
             self, selector: #selector(editingEnded), name: NSControl.textDidEndEditingNotification, object: field

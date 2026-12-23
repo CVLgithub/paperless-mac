@@ -402,6 +402,7 @@ final class AppState {
     private let uploadLimiter = JobLimiter(limit: 2)
     /// Documents turned or read anew by the server; their previews are outdated once it is done.
     private var changingFileIDs: Set<Int> = []
+    private var fileChanges = FileChangeLog()
     private lazy var changes = ChangeCoalescer(
         schedule: { work in
             RunLoop.main.perform(inModes: [.common], block: work)
@@ -839,6 +840,7 @@ final class AppState {
         savedViewCounts.removeAll()
         lastStudiumProblems = nil
         changingFileIDs = []
+        fileChanges = FileChangeLog()
         loadMoreRetry.reset()
         snapshotSaveItem?.cancel()
         snapshotSaveItem = nil
@@ -1974,7 +1976,7 @@ final class AppState {
     /// Lists the upload at once and starts it when one of the two places is free.
     /// Call on the main thread; `completion` runs there exactly once.
     /// - Parameters:
-    ///   - cancellation: Ends an upload from a file. To be cancelled on the main thread.
+    ///   - cancellation: Ends an upload from a file, or one in the demo. To be cancelled on the main thread.
     ///   - onProgress: How much of the file is on the server, from 0 to 1.
     func upload(
         _ source: UploadSource,
@@ -1997,6 +1999,10 @@ final class AppState {
                 self.updateUploadItem(id: uploadId, progress: 0.65, status: .processing, taskId: nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                     guard let self = self else { return }
+                    guard cancellation?.isCancelled != true else {
+                        self.removeUploadItem(id: uploadId)
+                        return completion(.failure(.cancelled))
+                    }
                     let resolvedMime = mimeType ?? mimeTypeForFileExtension((fileName as NSString).pathExtension)
                     let outcome = self.demoStore.uploadDocument(
                         fileName: fileName,
@@ -2336,6 +2342,11 @@ final class AppState {
         }
         let isFromHere = origin == nil
         if isFromHere { runningVersionUploads += 1 }
+        let epoch = sessionEpoch.current
+        fileChanges.began(documentId)
+        let ended = { [weak self] in
+            if let self = self, self.sessionEpoch.isCurrent(epoch) { self.fileChanges.ended(documentId) }
+        }
         apiClient.uploadDocumentVersion(
             documentId: documentId,
             fileData: data,
@@ -2345,6 +2356,7 @@ final class AppState {
             onProgress: onProgress,
             completion: deliver(to: { [weak self] result in
                 if isFromHere { self?.runningVersionUploads -= 1 }
+                if case .failure = result { ended() }
                 completion(result)
             }, onSuccess: { state, taskId in
                 state.trackServerTasks()
@@ -2352,6 +2364,7 @@ final class AppState {
                 state.waitForServerTasks([taskId]) { [weak state] result in
                     guard let state = state else { return }
                     if case .success = result { state.documentFileDidChange(documentId, origin: origin) }
+                    ended()
                     let isShown = onProcessed?(result) ?? false
                     if case .failure(let error) = result, error != .cancelled, !isShown {
                         state.showToast("Neue Version wurde nicht übernommen: \(error.userMessage)", isError: true)
@@ -3213,8 +3226,17 @@ final class AppState {
         announceNewFile(of: documentId, origin: origin)
     }
 
+    /// Taken along with whatever is made from the files, see `hasNewerFile`.
+    func fileMark(of ids: [Int]) -> FileChangeLog.Mark { fileChanges.mark(of: ids) }
+
+    /// Whether the document has got another file since then or is about to: its original has to stay.
+    func hasNewerFile(_ id: Int, since mark: FileChangeLog.Mark) -> Bool {
+        changingFileIDs.contains(id) || fileChanges.hasNewerFile(id, since: mark)
+    }
+
     /// For everybody who has the file open. `origin` is the window that made it and shows it already.
     private func announceNewFile(of documentId: Int, origin: UUID? = nil) {
+        fileChanges.changed(documentId)
         var details: [String: Any] = ["documentId": documentId]
         if let origin = origin { details["origin"] = origin }
         NotificationCenter.default.post(name: .paperlessDocumentFileDidChange, object: self, userInfo: details)
@@ -3293,7 +3315,10 @@ final class AppState {
         }
     }
 
+    static let hasNewerVersion = PaperlessAPIError.network("Es gibt inzwischen eine neuere Version.")
+
     /// Moves the original to the trash, but only after the server has made documents out of all uploads.
+    /// It stays if it gets a newer file until then. To be called while the uploads show its current one.
     /// - Parameter archiveNumber: The number of the original, which goes on with the first of them.
     func deleteOriginal(
         id: Int, archiveNumber: Int? = nil, after taskIds: [String],
@@ -3301,6 +3326,7 @@ final class AppState {
     ) {
         pendingOriginalDeletions += 1
         let epoch = sessionEpoch.current
+        let mark = fileMark(of: [id])
         waitForServerTasks(taskIds) { [weak self] result in
             guard let self = self else { return }
             func finish(_ result: Result<Void, PaperlessAPIError>) {
@@ -3308,11 +3334,15 @@ final class AppState {
                 completion(result)
             }
             if case .failure(let error) = result { return finish(.failure(error)) }
-            guard let number = archiveNumber, let first = taskIds.first else {
-                return self.deleteDocument(id: id, completion: finish)
+            func delete() {
+                guard !self.hasNewerFile(id, since: mark) else { return finish(.failure(Self.hasNewerVersion)) }
+                self.deleteDocument(id: id, completion: finish)
+            }
+            guard let number = archiveNumber, let first = taskIds.first, !self.hasNewerFile(id, since: mark) else {
+                return delete()
             }
             self.handOverArchiveNumber(number, from: id, toResultOf: first) { problem in
-                guard let problem = problem else { return self.deleteDocument(id: id, completion: finish) }
+                guard let problem = problem else { return delete() }
                 finish(.failure(.network("Die Archivnummer ließ sich nicht übertragen. \(problem)")))
             }
         }

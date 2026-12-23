@@ -6,15 +6,16 @@ import PaperlessCore
 extension AppState {
     /// - Parameters:
     ///   - file: The documents of `merge`, put together.
+    ///   - mark: How far their files were then. An original with a newer one stays.
     ///   - completion: Called as soon as the server has accepted the upload. The rest goes on without the
     ///     dialog; the originals only go once the server has made a document out of the file.
     func uploadMerge(
-        _ merge: DocumentMerge, file: URL, pageCount: Int, cancellation: UploadCancellation,
+        _ merge: DocumentMerge, file: URL, mark: FileChangeLog.Mark, pageCount: Int, cancellation: UploadCancellation,
         onProgress: @escaping (Double) -> Void, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
     ) {
         func upload(_ merge: DocumentMerge) {
             uploadCompleted(
-                merge, file: file, pageCount: pageCount, cancellation: cancellation, onProgress: onProgress, completion: completion
+                merge, file: file, mark: mark, pageCount: pageCount, cancellation: cancellation, onProgress: onProgress, completion: completion
             )
         }
         guard let detailsID = merge.detailsID else { return upload(merge) }
@@ -33,7 +34,7 @@ extension AppState {
     }
 
     private func uploadCompleted(
-        _ merge: DocumentMerge, file: URL, pageCount: Int, cancellation: UploadCancellation,
+        _ merge: DocumentMerge, file: URL, mark: FileChangeLog.Mark, pageCount: Int, cancellation: UploadCancellation,
         onProgress: @escaping (Double) -> Void, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
     ) {
         // The demo has no server that keeps the file.
@@ -52,11 +53,14 @@ extension AppState {
             guard let self = self, case .success(let taskID) = result else { return }
             self.endSelection()
             self.refreshDocuments()
-            self.finishMerge(merge, taskID: taskID)
+            var merge = merge
+            // The server was faster than the wish to stop.
+            if cancellation.isCancelled { merge.deletesOriginals = false }
+            self.finishMerge(merge, mark: mark, taskID: taskID)
         }
     }
 
-    private func finishMerge(_ merge: DocumentMerge, taskID: String) {
+    private func finishMerge(_ merge: DocumentMerge, mark: FileChangeLog.Mark, taskID: String) {
         let name = "„\(merge.title)“"
         let originals = merge.deletesOriginals ? merge.documents.map { $0.id } : []
         let epoch = sessionEpoch.current
@@ -74,8 +78,14 @@ extension AppState {
                 return finish("Zusammenführen zu \(name) nicht bestätigt: \(error.userMessage)\(kept)", isError: true)
             }
             guard !originals.isEmpty else { return finish("Zu \(name) zusammengeführt.") }
+            if let changed = merge.documents.first(where: { self.hasNewerFile($0.id, since: mark) }) {
+                return finish(
+                    "\(name) ist da. Die Originale bleiben erhalten, weil es von „\(changed.displayTitle)“ inzwischen eine neuere Version gibt.",
+                    isError: true
+                )
+            }
             func deleteOriginals() {
-                self.deleteOriginals(originals[...]) { error in
+                self.deleteOriginals(originals[...], since: mark) { error in
                     guard let error = error else {
                         return finish("Zu \(name) zusammengeführt, Originale in den Papierkorb verschoben.")
                     }
@@ -94,11 +104,14 @@ extension AppState {
     }
 
     /// One after the other. Unlike the bulk action, the server answers only when the document is gone.
-    private func deleteOriginals(_ ids: ArraySlice<Int>, completion: @escaping (PaperlessAPIError?) -> Void) {
+    private func deleteOriginals(
+        _ ids: ArraySlice<Int>, since mark: FileChangeLog.Mark, completion: @escaping (PaperlessAPIError?) -> Void
+    ) {
         guard let next = ids.first else { return completion(nil) }
+        guard !hasNewerFile(next, since: mark) else { return completion(Self.hasNewerVersion) }
         deleteDocument(id: next) { result in
             if case .failure(let error) = result { return completion(error) }
-            self.deleteOriginals(ids.dropFirst(), completion: completion)
+            self.deleteOriginals(ids.dropFirst(), since: mark, completion: completion)
         }
     }
 
@@ -108,8 +121,11 @@ extension AppState {
     func handOverArchiveNumber(
         _ number: Int, from originalID: Int, toResultOf taskID: String, completion: @escaping (String?) -> Void
     ) {
+        // The same numbers belong to other documents in another account.
+        let epoch = sessionEpoch.current
         /// Also after an answer that never came: the server may have done it all the same.
         func giveBack(after error: PaperlessAPIError) {
+            guard sessionEpoch.isCurrent(epoch) else { return completion(error.userMessage) }
             setArchiveNumber(number, of: originalID) { failure in
                 completion(failure == nil
                     ? error.userMessage
@@ -121,6 +137,7 @@ extension AppState {
             case .failure(let error):
                 completion(error.userMessage)
             case .success(let newID):
+                guard self.sessionEpoch.isCurrent(epoch) else { return completion(PaperlessAPIError.cancelled.userMessage) }
                 self.setArchiveNumber(nil, of: originalID) { error in
                     if let error = error {
                         return error.isTemporary ? giveBack(after: error) : completion(error.userMessage)

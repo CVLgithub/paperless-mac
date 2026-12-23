@@ -33,7 +33,8 @@ final class MergeDialogController: DialogController {
     private var isLoading = false
     private var problems: [Int: PDFMergeWorker.Problem] = [:]
     /// What the viewer shows and what gets uploaded. Nothing while it does not match the list.
-    private var merged: (file: URL, pageCount: Int)?
+    /// `mark` says how far the files of the documents were.
+    private var merged: (file: URL, pageCount: Int, mark: FileChangeLog.Mark)?
     /// What the viewer still shows of the former order, until the new pages are there.
     private var outdatedFile: URL?
     /// While the file is on its way to the server.
@@ -306,10 +307,11 @@ final class MergeDialogController: DialogController {
         guard let id = notification.userInfo?["documentId"] as? Int, files[id] != nil else { return }
         // Everybody else has to know about the change first: the old file is taken out of the cache.
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.isShown, !self.isUploading, let file = self.files.removeValue(forKey: id) else { return }
+            guard let self = self, self.isShown, let file = self.files.removeValue(forKey: id) else { return }
             DragFileManager.shared.releaseFile(file)
             self.problems[id] = nil
-            self.prepare()
+            // An upload goes on with the former pages; the originals stay then. Should it fail, they are loaded anew.
+            if !self.isUploading { self.prepare() }
         }
     }
 
@@ -363,11 +365,12 @@ final class MergeDialogController: DialogController {
         let parts = merge.documents.compactMap { document in
             files[document.id].map { PDFMergeWorker.Part(documentID: document.id, file: $0) }
         }
+        let mark = state.fileMark(of: merge.documents.map { $0.id })
         worker.merge(parts) { [weak self] outcome in
             guard let self = self else { return }
             switch outcome {
             case .merged(let file, let document):
-                self.merged = (file, document.pageCount)
+                self.merged = (file, document.pageCount, mark)
                 self.viewer.alphaValue = 1
                 self.viewer.show(.pdf(document), file: file)
                 self.discardOutdated()
@@ -436,7 +439,8 @@ final class MergeDialogController: DialogController {
         updateControls()
         // Stays open until the server has the file, so that nothing has to be entered again.
         state.uploadMerge(
-            merge, file: result.file, pageCount: result.pageCount, cancellation: upload, onProgress: { [weak self] in self?.show(progress: $0) }
+            merge, file: result.file, mark: result.mark, pageCount: result.pageCount, cancellation: upload,
+            onProgress: { [weak self] in self?.show(progress: $0) }
         ) { [weak self] answer in
             guard let self = self else { return }
             self.upload = nil
@@ -445,7 +449,11 @@ final class MergeDialogController: DialogController {
                 // Also if the file was faster than the wish to stop.
                 self.closeDialog()
             case .failure(let error):
-                self.updateControls()
+                if self.merge.documents.contains(where: { self.files[$0.id] == nil }) {
+                    self.prepare()
+                } else {
+                    self.updateControls()
+                }
                 self.nameField.focus()
                 if !upload.isCancelled { self.showError("Hochladen fehlgeschlagen: \(error.userMessage)") }
             }

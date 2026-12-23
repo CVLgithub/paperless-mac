@@ -394,6 +394,14 @@ public final class PaperlessAPIClient {
     /// Previews use connections of their own, so they never hold up the lists.
     private let previewSession: URLSession
     private let transferDelegate: TransferSessionDelegate?
+    /// Goes up when all uploads end.
+    private var uploadGeneration = 0
+    private let uploadLock = NSLock()
+    private var currentUploadGeneration: Int {
+        uploadLock.lock()
+        defer { uploadLock.unlock() }
+        return uploadGeneration
+    }
     private let ownsSession: Bool
     private let sessionProvider: () -> PaperlessSession?
     private let onUnauthorized: (() -> Void)?
@@ -1441,7 +1449,11 @@ public final class PaperlessAPIClient {
     }
 
     /// Ends the uploads that are on their way; each of them answers with `cancelled`.
+    /// Also those whose file is still being prepared.
     public func cancelUploads() {
+        uploadLock.lock()
+        uploadGeneration += 1
+        uploadLock.unlock()
         session.getTasksWithCompletionHandler { _, uploads, _ in uploads.forEach { $0.cancel() } }
     }
 
@@ -1476,6 +1488,7 @@ public final class PaperlessAPIClient {
             .appendingPathComponent("paperless-upload-\(UUID().uuidString)")
         let explicitType = mimeType.flatMap { $0.isEmpty ? nil : $0 }
         let resolvedMime = explicitType ?? mimeTypeForFileExtension((fileName as NSString).pathExtension)
+        let generation = currentUploadGeneration
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
             let removeBody = { _ = try? FileManager.default.removeItem(at: bodyURL) }
@@ -1486,7 +1499,7 @@ public final class PaperlessAPIClient {
                 completion(.failure(.network("„\(fileName)“ konnte nicht gelesen werden.")))
                 return
             }
-            guard cancellation?.isCancelled != true else {
+            guard cancellation?.isCancelled != true, generation == self.currentUploadGeneration else {
                 removeBody()
                 completion(.failure(.cancelled))
                 return
@@ -1503,7 +1516,9 @@ public final class PaperlessAPIClient {
             if let onProgress = onProgress {
                 self.transferDelegate?.register(taskIdentifier: task.taskIdentifier, handler: onProgress)
             }
-            if cancellation?.onCancel({ task.cancel() }) == false { task.cancel() }
+            let isWanted = cancellation?.onCancel { task.cancel() } ?? true
+            // From here on `cancelUploads` finds the task by itself.
+            if !isWanted || generation != self.currentUploadGeneration { task.cancel() }
             task.resume()
         }
     }

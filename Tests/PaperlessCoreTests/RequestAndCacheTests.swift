@@ -210,6 +210,23 @@ final class SessionChangeTests: XCTestCase {
         XCTAssertEqual(CountingMockURLProtocol.requestCount, 0)
     }
 
+    /// The file of an upload is prepared in the background; whoever signs out meanwhile must not send it.
+    func testEndingAllUploadsReachesOneThatIsStillPrepared() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID().uuidString).bin")
+        try Data(count: 30_000_000).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let session = PaperlessSession(serverURL: "https://mock.invalid", token: "erfunden")
+        let client = PaperlessAPIClient(urlSession: urlSession, sessionProvider: { session })
+        let done = expectation(description: "Abbruch")
+        client.uploadDocument(fileURL: file, fileName: "test.bin") { result in
+            if case .failure(.cancelled) = result {} else { XCTFail("Nicht abgebrochen: \(result)") }
+            done.fulfill()
+        }
+        client.cancelUploads()
+        wait(for: [done], timeout: 10)
+        XCTAssertEqual(CountingMockURLProtocol.requestCount, 0)
+    }
+
     func testCancellationRunsOnlyTheLatestActionAndOnlyOnce() {
         let cancellation = UploadCancellation()
         var calls: [String] = []

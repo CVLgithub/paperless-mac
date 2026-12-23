@@ -200,7 +200,7 @@ struct PDFEditorNewDocumentOptions: Equatable {
 /// Asks for the title and what happens to the original. The parts of a split document share the title.
 final class PDFEditorSaveSheetController: DialogController {
     private let titleField = TextValueView(placeholder: "Titel", accessibilityLabel: "Titel", style: .pill)
-    private let copyMetadataCheckbox = RoundCheckbox(title: "Metadaten übernehmen (Korrespondent, Typ, Tags, eigene Felder …)")
+    private let copyMetadataCheckbox = RoundCheckbox(title: "Metadaten übernehmen (Korrespondent, Tags, eigene Felder …)")
     private let deleteOriginalCheckbox = RoundCheckbox(title: "Original löschen")
     private let deletionHint: NSTextField
     private let onConfirm: (PDFEditorNewDocumentOptions) -> Void
