@@ -126,20 +126,9 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     // MARK: - Views
 
     private let rootView = DetailRootView()
-    private lazy var viewer = DocumentViewerView(isGlassEnabled: state.isGlassEnabled)
-    private let inspector = FloatingSurfaceView(
-        cornerRadius: RedesignTheme.radiusXL,
-        shadow: RedesignTheme.Shadow.panel,
-        glass: GlassSurfaceView(
-            material: .sidebar,
-            blendingMode: .withinWindow,
-            glassTint: RedesignTheme.bgSidebarGlassTint,
-            solidFallback: RedesignTheme.bgInspectorSolid,
-            borderColor: RedesignTheme.borderSubtle,
-            cornerRadius: RedesignTheme.radiusXL,
-            showsBorder: true
-        )
-    )
+    private let viewer = DocumentViewerView()
+    private let inspector = FloatingSurfaceView(kind: .panel, shadow: .panel, cornerRadius: GlassRadius.stage)
+    private lazy var inspectorPresenter = FadingPresenter(inspector, travel: CGPoint(x: 24, y: 0), scale: 1)
 
     // Details page
     private let detailsScroll = OverlayScrollView()
@@ -229,7 +218,6 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         rootView.onAppearanceChange = { [weak self] in self?.applyColors() }
         view = rootView
 
-        inspector.glass.isGlassEnabled = state.isGlassEnabled
         viewer.onShowLatestVersion = { [weak self] in
             guard let self = self, let latest = self.latestVersionId else { return }
             self.selectVersion(latest)
@@ -254,9 +242,19 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
     // MARK: - Public API
 
-    func updateGlass(_ enabled: Bool) {
-        viewer.updateGlass(enabled)
-        inspector.glass.isGlassEnabled = enabled
+    /// The document has just been opened and is in its place already. It is seen growing out of its card.
+    /// - Parameter card: Frame of the card in the window, if there was one.
+    func arrive(from card: NSRect?) {
+        guard let layer = viewer.layer, view.window?.isVisible == true, !Motion.isReduced else { return }
+        view.layoutSubtreeIfNeeded()
+        if let card = card {
+            let source = view.convert(card, from: nil)
+            Motion.fadeIn(viewer, from: 0.2)
+            Motion.spring(layer, from: .covering(source, from: viewer.frame, anchor: layer.anchorPoint), with: .shell)
+        } else {
+            Motion.arrive(viewer)
+        }
+        if !inspector.isHidden { Motion.slide(inspector, fromX: 24) }
     }
 
     /// Forgets the shown document once it is closed, so reopening it loads everything afresh.
@@ -278,7 +276,6 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     func refresh() {
-        updateGlass(state.isGlassEnabled)
         updateInspectorVisibility()
 
         guard let doc = state.openDocument else {
@@ -377,15 +374,15 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private func updateInspectorVisibility() {
         let next = (isOpen: state.isInspectorOpen, isFloating: state.isInspectorFloating)
         if let shown = shownInspector, shown == next { return }
-        let isAppearing = next.isOpen && shownInspector?.isOpen == false
         shownInspector = next
-        inspector.isHidden = !next.isOpen
+        // Above the document it shows the pages below it, in a column of its own the desktop.
+        inspector.glass.blending = next.isFloating ? .withinWindow : .behindWindow
+        inspector.cornerRadius = next.isFloating
+            ? GlassRadius.inner(of: GlassRadius.stage, distance: DetailLayout.floatingInset)
+            : GlassRadius.stage
         view.needsLayout = true
+        inspectorPresenter.setVisible(next.isOpen)
         scheduleVisibilityCheck()
-        if isAppearing {
-            Motion.fadeIn(inspector)
-            Motion.slide(inspector, fromX: 24)
-        }
     }
 
     // MARK: - Pages of the Inspector
@@ -565,12 +562,13 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
         // Custom fields
         addDivider()
+        addFieldButton.isOnGlass = true
         addFieldButton.setAccessibilityLabel("Eigenes Feld hinzufügen")
         addFieldButton.target = self
         addFieldButton.action = #selector(addFieldClicked)
         add(SectionHeadingView("Eigene Felder", button: addFieldButton), to: stack, spacingAfter: 8)
         noCustomFieldsLabel.font = ValueStyle.labelFont
-        noCustomFieldsLabel.textColor = RedesignTheme.textTertiary
+        noCustomFieldsLabel.textColor = RedesignTheme.secondaryOnGlass
         add(noCustomFieldsLabel, to: stack)
         add(customFieldRows, to: stack)
 
@@ -736,7 +734,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         ocrSearchField.onSubmit = { [weak self] _ in self?.nextOCRMatchClicked() }
 
         ocrMatchLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        ocrMatchLabel.textColor = RedesignTheme.textTertiary
+        ocrMatchLabel.textColor = RedesignTheme.secondaryOnGlass
 
         for (button, name, action) in [
             (ocrPrevMatchBtn, "Vorheriger Treffer", #selector(prevOCRMatchClicked)),
@@ -1188,10 +1186,10 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
         let icon = NSImageView()
         icon.image = VectorIcons.icon(.sparkle, size: 12, template: true)
-        icon.contentTintColor = RedesignTheme.accentText
+        icon.contentTintColor = RedesignTheme.accentOnGlass
         let title = NSTextField(labelWithString: "Vorschläge (Klick übernimmt)")
         title.font = SectionHeadingView.font
-        title.textColor = RedesignTheme.accentText
+        title.textColor = RedesignTheme.accentOnGlass
         let header = NSStackView(views: [icon, title])
         header.orientation = .horizontal
         header.alignment = .centerY
@@ -1327,7 +1325,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         let definition = state.customField(for: instance.field)
         let name = definition?.name ?? "Feld #\(instance.field)"
         let remove = DetailActionIconButton(
-            icon: .close, size: 9, tint: RedesignTheme.textTertiary, tooltip: "\(name) entfernen"
+            icon: .close, size: 9, tint: RedesignTheme.secondaryOnGlass, tooltip: "\(name) entfernen"
         ) { [weak self] in self?.removeCustomField(fieldID: instance.field) }
         return ValueRowView(
             label: name,
@@ -1486,7 +1484,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         if isLoadingNotes && notes.isEmpty {
             let lbl = NSTextField(labelWithString: "Notizen werden geladen …")
             lbl.font = NSFont.systemFont(ofSize: 12)
-            lbl.textColor = RedesignTheme.textTertiary
+            lbl.textColor = RedesignTheme.secondaryOnGlass
             notesListStack.addArrangedSubview(lbl)
             return
         }
@@ -1523,12 +1521,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
             let dateLabel = NSTextField(labelWithString: DateFormatting.formatMediumGermanDate(note.created))
             dateLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-            dateLabel.textColor = RedesignTheme.textTertiary
+            dateLabel.textColor = RedesignTheme.secondaryOnGlass
 
             let spacer = NSView()
             spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-            let deleteBtn = DetailActionIconButton(icon: .trash, size: 12, tint: RedesignTheme.danger, tooltip: "Notiz löschen") { [weak self] in
+            let deleteBtn = DetailActionIconButton(icon: .trash, size: 12, tint: RedesignTheme.dangerOnGlass, tooltip: "Notiz löschen") { [weak self] in
                 self?.deleteNote(note.id)
             }
 
@@ -1592,7 +1590,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             }
             let loading = NSTextField(labelWithString: "Weitere Metadaten werden geladen …")
             loading.font = NSFont.systemFont(ofSize: 11.5)
-            loading.textColor = RedesignTheme.textTertiary
+            loading.textColor = RedesignTheme.secondaryOnGlass
             metadataStack.addArrangedSubview(loading)
         }
     }
@@ -1603,7 +1601,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         if shareLinks.isEmpty {
             let empty = NSTextField(labelWithString: "Keine aktiven Freigabelinks.")
             empty.font = NSFont.systemFont(ofSize: 12)
-            empty.textColor = RedesignTheme.textTertiary
+            empty.textColor = RedesignTheme.secondaryOnGlass
             shareLinksListStack.addArrangedSubview(empty)
             return
         }
@@ -1623,7 +1621,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             let fullURL = state.publicShareURL(for: link.slug)
             let urlField = NSTextField(labelWithString: fullURL)
             urlField.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
-            urlField.textColor = RedesignTheme.accentText
+            urlField.textColor = RedesignTheme.accentOnGlass
             urlField.lineBreakMode = .byTruncatingMiddle
 
             let expText: String
@@ -1635,7 +1633,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
             let metaLbl = NSTextField(labelWithString: "\(link.fileVersion.displayLabel) · \(expText)")
             metaLbl.font = NSFont.systemFont(ofSize: 11)
-            metaLbl.textColor = RedesignTheme.textSecondary
+            metaLbl.textColor = RedesignTheme.secondaryOnGlass
 
             let actionsRow = NSStackView()
             actionsRow.orientation = .horizontal
@@ -1648,7 +1646,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                 self?.state.showToast("Freigabelink in die Zwischenablage kopiert.")
             }
 
-            let delBtn = DetailActionIconButton(icon: .trash, size: 12, tint: RedesignTheme.danger, tooltip: "Freigabelink löschen") { [weak self] in
+            let delBtn = DetailActionIconButton(icon: .trash, size: 12, tint: RedesignTheme.dangerOnGlass, tooltip: "Freigabelink löschen") { [weak self] in
                 self?.deleteShareLink(link.id)
             }
 
@@ -1678,7 +1676,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         if isLoadingInfo && historyEntries.isEmpty {
             let lbl = NSTextField(labelWithString: "Verlauf wird geladen …")
             lbl.font = NSFont.systemFont(ofSize: 12)
-            lbl.textColor = RedesignTheme.textTertiary
+            lbl.textColor = RedesignTheme.secondaryOnGlass
             historyListStack.addArrangedSubview(lbl)
             return
         }
@@ -1686,7 +1684,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         if historyEntries.isEmpty {
             let lbl = NSTextField(labelWithString: "Keine Verlaufseinträge vorhanden.")
             lbl.font = NSFont.systemFont(ofSize: 12)
-            lbl.textColor = RedesignTheme.textTertiary
+            lbl.textColor = RedesignTheme.secondaryOnGlass
             historyListStack.addArrangedSubview(lbl)
             return
         }
@@ -1731,7 +1729,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                     .joined(separator: "\n")
                 let changesLbl = NSTextField(wrappingLabelWithString: changeLines)
                 changesLbl.font = NSFont.systemFont(ofSize: 11)
-                changesLbl.textColor = RedesignTheme.textSecondary
+                changesLbl.textColor = RedesignTheme.secondaryOnGlass
                 changesLbl.isSelectable = true
                 stack.addArrangedSubview(changesLbl)
             }
@@ -1756,7 +1754,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
         let k = NSTextField(labelWithString: key)
         k.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        k.textColor = RedesignTheme.textTertiary
+        k.textColor = RedesignTheme.secondaryOnGlass
 
         let v = NSTextField(wrappingLabelWithString: value)
         v.font = monospace

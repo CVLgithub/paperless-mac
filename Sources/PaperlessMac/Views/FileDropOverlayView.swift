@@ -1,4 +1,5 @@
 import AppKit
+import PaperlessCore
 import QuartzCore
 
 /// Global drag-in overlay shown over the main window when droppable files are dragged into PaperlessMac.
@@ -12,16 +13,7 @@ final class FileDropOverlayView: NSView {
     private let backdropLayer = CALayer()
     private let dashedBorderLayer = CAShapeLayer()
 
-    private let cardGlassView = GlassSurfaceView(
-        material: .hudWindow,
-        blendingMode: .withinWindow,
-        glassTint: RedesignTheme.bgGlassStrong,
-        solidFallback: RedesignTheme.bgGlassStrongSolid,
-        borderColor: RedesignTheme.borderSubtle,
-        cornerRadius: RedesignTheme.radiusXL,
-        showsBorder: true
-    )
-    private let cardShadowHost = NSView()
+    private let card = FloatingSurfaceView(kind: .sheet, shadow: .floating, cornerRadius: GlassRadius.dialog)
     private let iconBadgeView = NSView()
     private let iconImageView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "Dateien zum Hochladen ablegen")
@@ -96,10 +88,6 @@ final class FileDropOverlayView: NSView {
 
     // MARK: - Public API
 
-    func updateGlass(_ enabled: Bool) {
-        cardGlassView.isGlassEnabled = enabled
-    }
-
     func showDropHighlight(fileCount: Int) {
         animationGeneration += 1
         isShowingHighlight = true
@@ -113,9 +101,15 @@ final class FileDropOverlayView: NSView {
             countBadgeView.isHidden = true
         }
 
-        if isHidden {
+        let wasHidden = isHidden
+        if wasHidden {
             alphaValue = 0
             isHidden = false
+        }
+        if card.bounds.isEmpty { layoutSubtreeIfNeeded() }
+        if let cardLayer = card.layer {
+            let small = Motion.pose(of: card, scale: 0.94)
+            Motion.spring(cardLayer, from: wasHidden ? small : .atRest, with: .appear)
         }
 
         NSAnimationContext.runAnimationGroup { context in
@@ -172,18 +166,6 @@ final class FileDropOverlayView: NSView {
             dashedBorderLayer.path = nil
         }
 
-        if cardShadowHost.bounds.width >= RedesignTheme.radiusXL * 2,
-           cardShadowHost.bounds.height >= RedesignTheme.radiusXL * 2 {
-            cardShadowHost.layer?.shadowPath = CGPath(
-                roundedRect: cardShadowHost.bounds,
-                cornerWidth: RedesignTheme.radiusXL,
-                cornerHeight: RedesignTheme.radiusXL,
-                transform: nil
-            )
-        } else {
-            cardShadowHost.layer?.shadowPath = nil
-        }
-
         CATransaction.commit()
     }
 
@@ -207,17 +189,8 @@ final class FileDropOverlayView: NSView {
         dashedBorderLayer.lineCap = .round
         layer?.addSublayer(dashedBorderLayer)
 
-        // Shadow wrapper around the single GlassSurfaceView card
-        cardShadowHost.wantsLayer = true
-        cardShadowHost.layer?.masksToBounds = false
-        cardShadowHost.layer?.shadowOpacity = 0.24
-        cardShadowHost.layer?.shadowRadius = 26
-        cardShadowHost.layer?.shadowOffset = NSSize(width: 0, height: -10)
-        cardShadowHost.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(cardShadowHost)
-
-        cardGlassView.translatesAutoresizingMaskIntoConstraints = false
-        cardShadowHost.addSubview(cardGlassView)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(card)
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -225,7 +198,7 @@ final class FileDropOverlayView: NSView {
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 30, left: 28, bottom: 28, right: 28)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        cardGlassView.addSubview(stack)
+        card.glass.addSubview(stack)
 
         // Icon badge
         iconBadgeView.wantsLayer = true
@@ -250,7 +223,7 @@ final class FileDropOverlayView: NSView {
 
         // Subtitle
         subtitleLabel.font = NSFont.systemFont(ofSize: 13, weight: .regular)
-        subtitleLabel.textColor = RedesignTheme.textSecondary
+        subtitleLabel.textColor = RedesignTheme.secondaryOnGlass
         subtitleLabel.alignment = .center
         subtitleLabel.maximumNumberOfLines = 2
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -259,12 +232,11 @@ final class FileDropOverlayView: NSView {
         // File count pill badge
         countBadgeView.wantsLayer = true
         countBadgeView.layer?.cornerRadius = 12
-        countBadgeView.layer?.borderWidth = 1
         countBadgeView.isHidden = true
         countBadgeView.translatesAutoresizingMaskIntoConstraints = false
 
         countBadgeLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        countBadgeLabel.textColor = RedesignTheme.accentText
+        countBadgeLabel.textColor = RedesignTheme.accentOnGlass
         countBadgeLabel.alignment = .center
         countBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         countBadgeView.addSubview(countBadgeLabel)
@@ -273,19 +245,15 @@ final class FileDropOverlayView: NSView {
         stack.addArrangedSubview(countBadgeView)
 
         NSLayoutConstraint.activate([
-            cardShadowHost.centerXAnchor.constraint(equalTo: centerXAnchor),
-            cardShadowHost.centerYAnchor.constraint(equalTo: centerYAnchor),
-            cardShadowHost.widthAnchor.constraint(equalToConstant: 400),
+            card.centerXAnchor.constraint(equalTo: centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: centerYAnchor),
+            card.widthAnchor.constraint(equalToConstant: 400),
 
-            cardGlassView.leadingAnchor.constraint(equalTo: cardShadowHost.leadingAnchor),
-            cardGlassView.trailingAnchor.constraint(equalTo: cardShadowHost.trailingAnchor),
-            cardGlassView.topAnchor.constraint(equalTo: cardShadowHost.topAnchor),
-            cardGlassView.bottomAnchor.constraint(equalTo: cardShadowHost.bottomAnchor),
-
-            stack.leadingAnchor.constraint(equalTo: cardGlassView.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: cardGlassView.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: cardGlassView.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: cardGlassView.bottomAnchor),
+            // The texts give the card its height; the glass only follows.
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: card.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
 
             iconBadgeView.widthAnchor.constraint(equalToConstant: 72),
             iconBadgeView.heightAnchor.constraint(equalToConstant: 72),
@@ -319,14 +287,9 @@ final class FileDropOverlayView: NSView {
         backdropLayer.backgroundColor = RedesignTheme.resolveCGColor(dimColor, for: appearance)
 
         dashedBorderLayer.strokeColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
-        cardShadowHost.layer?.shadowColor = RedesignTheme.resolveCGColor(NSColor.black, for: appearance)
 
         iconBadgeView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
-        countBadgeView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
-        countBadgeView.layer?.borderColor = RedesignTheme.resolveCGColor(
-            RedesignTheme.accent.faded(0.28),
-            for: appearance
-        )
+        countBadgeView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.lens, for: appearance)
 
         CATransaction.commit()
     }

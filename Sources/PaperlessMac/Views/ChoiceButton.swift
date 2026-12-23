@@ -249,7 +249,7 @@ final class ChoicePopover: NSObject, NSPopoverDelegate {
                 create(name)
             }
         }, onCancel: { [weak self] in self?.close() })
-        let popover = NSPopover()
+        let popover = GlassPopover()
         popover.contentViewController = picker
         popover.behavior = .transient
         popover.delegate = self
@@ -516,15 +516,15 @@ private final class ChoiceCellView: NSView {
         label.font = NSFont.systemFont(ofSize: 12.5, weight: style == .secondary ? .regular : .medium)
         switch style {
         case .normal: label.textColor = RedesignTheme.textPrimary
-        case .secondary: label.textColor = RedesignTheme.textTertiary
-        case .action: label.textColor = RedesignTheme.accentText
+        case .secondary: label.textColor = RedesignTheme.secondaryOnGlass
+        case .action: label.textColor = RedesignTheme.accentOnGlass
         }
         dotColor = color
         dot.isHidden = color == nil
         hasIcon = style == .action || isPicked
         mark.isHidden = !hasIcon
         mark.image = VectorIcons.icon(style == .action ? .plus : .check, size: 11, template: true)
-        mark.contentTintColor = RedesignTheme.accentText
+        mark.contentTintColor = RedesignTheme.accentOnGlass
         applyColors()
         needsLayout = true
     }

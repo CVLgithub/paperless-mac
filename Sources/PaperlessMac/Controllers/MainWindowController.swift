@@ -87,6 +87,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private enum Page {
         case dashboard, documents, detail, tasks, trash, management
         case studiumCalendar, studiumEvents, studiumProblems, studiumSettings, settings
+
+        /// Its contents scroll below the top bar. The others start where the bar ends.
+        var runsBelowTopBar: Bool { self == .documents || self == .dashboard }
     }
 
     /// Pages stretch with the window only while they are shown. Hidden ones keep their size: they cost
@@ -110,7 +113,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // Overlays & Banners
     private let fileDropOverlay = FileDropOverlayView()
     private let toastBanner = ToastBannerView()
-    private lazy var toastPresenter = FadingPresenter(toastBanner, travel: -8)
+    private lazy var toastPresenter = FadingPresenter(toastBanner, travel: CGPoint(x: 0, y: 14))
 
     // Active Modal Sheet Controllers
     private var activeLoginController: LoginWindowController?
@@ -205,7 +208,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         // Global Drag-In Overlay (covers entire window above everything)
         fileDropOverlay.isHidden = true
-        fileDropOverlay.updateGlass(state.isGlassEnabled)
         fileDropOverlay.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(fileDropOverlay)
 
@@ -287,6 +289,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             setStretching(false, old, view)
         }
         shownPage = page
+        topBar.hasContentBelow = page.runsBelowTopBar
         if let view = pageViews[page] {
             setStretching(true, page, view)
             view.isHidden = false
@@ -300,9 +303,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         pageViews[page] = view
         view.isHidden = false
         view.translatesAutoresizingMaskIntoConstraints = false
-        // Place pages below topBar so the document workspace can glide under the translucent topBar (X5).
+        // Place pages below topBar so that documents and home page can glide under its glass (X5).
         workspaceContainer.addSubview(view, positioned: .below, relativeTo: topBar)
-        let topAnchorTarget = (page == .documents) ? workspaceContainer.topAnchor : topBar.bottomAnchor
+        let topAnchorTarget = page.runsBelowTopBar ? workspaceContainer.topAnchor : topBar.bottomAnchor
         NSLayoutConstraint.activate([
             view.topAnchor.constraint(equalTo: topAnchorTarget),
             view.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor)
@@ -367,7 +370,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return documentViews[.list] != nil ? listVC.currentScrollOffset : 0
     }
 
-    private func showDocumentView(_ mode: DisplayMode) {
+    /// - Returns: Whether another view was shown until now.
+    @discardableResult
+    private func showDocumentView(_ mode: DisplayMode) -> Bool {
+        let isSwitch = documentViews.contains { $0.key != mode && !$0.value.isHidden }
         for (other, view) in documentViews where other != mode { view.setIsHidden(true) }
         if let view = documentViews[mode] {
             view.setIsHidden(false)
@@ -376,7 +382,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if mode == .grid { gridVC.setTopInset(inset) } else { listVC.setTopInset(inset) }
             }
             positionFilterBar(forScrollOffset: activeDocumentScrollOffset)
-            return
+            return isSwitch
         }
         let view: NSView
         if mode == .grid {
@@ -405,6 +411,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let inset = RedesignTheme.topbarHeight + filterBarHeight
             if mode == .grid { gridVC.setTopInset(inset) } else { listVC.setTopInset(inset) }
         }
+        return isSwitch
     }
 
     private func updateFilterBarMetrics() {
@@ -461,10 +468,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 bulkActionBar.leadingAnchor.constraint(greaterThanOrEqualTo: listWorkspace.leadingAnchor, constant: 12),
                 bulkActionBar.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor, constant: -16)
             ])
-            bulkBarPresenter = FadingPresenter(bulkActionBar, travel: 8)
+            bulkBarPresenter = FadingPresenter(bulkActionBar, travel: CGPoint(x: 0, y: -18))
             updateCompactModes()
         }
-        bulkActionBar.updateGlass(state.isGlassEnabled)
         bulkActionBar.refresh()
         bulkBarPresenter?.setVisible(true)
     }
@@ -493,12 +499,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(glassSettingDidChange),
-            name: .paperlessGlassSettingDidChange,
-            object: state
-        )
-        NotificationCenter.default.addObserver(
-            self,
             selector: #selector(sessionUnauthorized),
             name: .paperlessUnauthorized,
             object: state
@@ -522,15 +522,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         } else {
             toastPresenter.setVisible(false)
         }
-    }
-
-    @objc private func glassSettingDidChange() {
-        let enabled = state.isGlassEnabled
-        sidebarVC.updateGlass(enabled)
-        topBar.updateGlass(enabled)
-        if pageViews[.detail] != nil { detailVC.updateGlass(enabled) }
-        if bulkBarPresenter != nil { bulkActionBar.updateGlass(enabled) }
-        fileDropOverlay.updateGlass(enabled)
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -640,7 +631,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         updateCompactModes()
 
         let page = currentPage
-        let isNewPage = page != shownPage
+        let formerPage = shownPage
+        let isNewPage = page != formerPage
+        let openedCard = isNewPage && page == .detail ? cardFrameOfOpenDocument() : nil
         if page != .detail, pageViews[.detail] != nil { detailVC.resetIfClosed() }
         show(page)
 
@@ -654,7 +647,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .detail:
             if concerns(Self.detailIgnores) { detailVC.refresh() }
         case .documents:
-            if concerns(Self.documentsIgnore) { refreshDocumentsPage() }
+            if concerns(Self.documentsIgnore) { refreshDocumentsPage(isNewPage: isNewPage) }
         case .dashboard:
             if concerns(Self.dashboardIgnores) { dashboardVC.refresh() }
         case .tasks:
@@ -675,10 +668,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if window?.title != title { window?.title = title }
 
         if let formerWidth = formerSidebarWidth { animateSidebar(from: formerWidth) }
+        if page == .detail, isNewPage {
+            detailVC.arrive(from: openedCard)
+        } else if isNewPage, formerPage != nil, let view = pageViews[page] {
+            Motion.arrive(view)
+        }
     }
 
-    private func refreshDocumentsPage() {
-        showDocumentView(state.displayMode)
+    /// Where a document is about to be opened from, as long as its card is still in sight.
+    private func cardFrameOfOpenDocument() -> NSRect? {
+        guard let id = state.openDocument?.id, !Motion.isReduced else { return nil }
+        switch shownPage {
+        case .documents? where state.displayMode == .grid && documentViews[.grid] != nil: return gridVC.cardFrame(ofDocument: id)
+        case .dashboard?: return dashboardVC.cardFrame(ofDocument: id)
+        default: return nil
+        }
+    }
+
+    private func refreshDocumentsPage(isNewPage: Bool) {
+        let isSwitch = showDocumentView(state.displayMode)
         filterBar.refresh()
         if filterBarHeight == 0 {
             updateFilterBarMetrics()
@@ -690,6 +698,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         positionFilterBar(forScrollOffset: activeDocumentScrollOffset)
         refreshBulkBar()
+        if isSwitch, !isNewPage, let view = documentViews[state.displayMode] { Motion.arrive(view) }
     }
 
     /// Study pages fetch their data themselves, when they are opened and when it has changed.
@@ -721,7 +730,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.layoutIfNeeded()
         let width = sidebarWidthConstraint?.constant ?? formerWidth
         sidebarVC.animateWidth(from: formerWidth)
-        Motion.slide(workspaceContainer, fromX: formerWidth - width)
+        Motion.glide(workspaceContainer, fromX: formerWidth - width, with: .shell)
     }
 
     func focusSearchField() {
@@ -2414,8 +2423,12 @@ private final class CanvasRootView: NSView {
     }
 }
 
-private final class ToastBannerView: NSView {
+private final class ToastBannerView: PresentableView {
+    private static let height: CGFloat = 36
     var onDismiss: (() -> Void)?
+    private let surface = FloatingSurfaceView(kind: .bar, shadow: .floating, cornerRadius: ToastBannerView.height / 2)
+    /// Red ground of an error, cut to shape by the glass.
+    private let errorGround = NSView()
     private let label = NSTextField(labelWithString: "")
     private let closeBtn = NSButton()
     private var isError = false
@@ -2423,8 +2436,12 @@ private final class ToastBannerView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 16
-        layer?.borderWidth = 1
+        layer?.masksToBounds = false
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(surface)
+        errorGround.wantsLayer = true
+        errorGround.translatesAutoresizingMaskIntoConstraints = false
+        surface.glass.addSubview(errorGround)
 
         label.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         label.lineBreakMode = .byTruncatingTail
@@ -2440,15 +2457,23 @@ private final class ToastBannerView: NSView {
         addSubview(closeBtn)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 34),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            heightAnchor.constraint(equalToConstant: Self.height),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeBtn.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8),
-            closeBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            closeBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
             closeBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeBtn.widthAnchor.constraint(equalToConstant: 18),
             closeBtn.heightAnchor.constraint(equalToConstant: 18)
         ])
+        for ground in [surface, errorGround] {
+            NSLayoutConstraint.activate([
+                ground.leadingAnchor.constraint(equalTo: leadingAnchor),
+                ground.trailingAnchor.constraint(equalTo: trailingAnchor),
+                ground.topAnchor.constraint(equalTo: topAnchor),
+                ground.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ])
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2465,18 +2490,11 @@ private final class ToastBannerView: NSView {
     }
 
     private func applyColors() {
-        let appearance = effectiveAppearance
-        if isError {
-            layer?.backgroundColor = RedesignTheme.resolveOpaque(RedesignTheme.dangerSoft, over: RedesignTheme.bgSurface, for: appearance)
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
-            label.textColor = RedesignTheme.danger
-            closeBtn.contentTintColor = RedesignTheme.danger
-        } else {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgGlassStrongSolid, for: appearance)
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: appearance)
-            label.textColor = RedesignTheme.textPrimary
-            closeBtn.contentTintColor = RedesignTheme.textSecondary
-        }
+        errorGround.layer?.backgroundColor = isError
+            ? RedesignTheme.resolveCGColor(RedesignTheme.dangerLens, for: effectiveAppearance)
+            : NSColor.clear.cgColor
+        label.textColor = isError ? RedesignTheme.dangerOnGlass : RedesignTheme.textPrimary
+        closeBtn.contentTintColor = isError ? RedesignTheme.dangerOnGlass : RedesignTheme.secondaryOnGlass
     }
 
     @objc private func dismissClicked() {

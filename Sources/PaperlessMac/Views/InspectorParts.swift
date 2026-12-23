@@ -17,7 +17,7 @@ final class SectionHeadingView: NSView {
         label = NSTextField(labelWithString: title)
         super.init(frame: .zero)
         label.font = Self.font
-        label.textColor = RedesignTheme.textTertiary
+        label.textColor = RedesignTheme.secondaryOnGlass
         addSubview(label)
         if let button = button { addSubview(button) }
     }
@@ -71,7 +71,11 @@ final class TagFlowView: NSView {
     static let pillHeight: CGFloat = 27
 
     var onRemove: ((Int) -> Void)?
-    let addButton = PillIconButton(icon: .plus, title: "Tag", style: .accentSoft, height: TagFlowView.pillHeight, iconSize: 10)
+    let addButton: PillIconButton = {
+        let button = PillIconButton(icon: .plus, title: "Tag", style: .accentSoft, height: TagFlowView.pillHeight, iconSize: 10)
+        button.isOnGlass = true
+        return button
+    }()
 
     private var chips: [Chip] = []
     private var pills: [TagPillView] = []
@@ -154,7 +158,7 @@ private final class TagPillView: NSView {
         removeButton.isBordered = false
         removeButton.image = VectorIcons.icon(.close, size: 9, template: true)
         removeButton.imagePosition = .imageOnly
-        removeButton.contentTintColor = RedesignTheme.textTertiary
+        removeButton.contentTintColor = RedesignTheme.secondaryOnGlass
         removeButton.toolTip = "Tag „\(chip.name)“ entfernen"
         removeButton.setAccessibilityLabel("Tag \(chip.name) entfernen")
         removeButton.target = self
@@ -217,10 +221,10 @@ final class DraggableFileChipView: NSView, NSDraggingSource {
         super.init(frame: .zero)
         addSubview(backdrop)
         iconView.image = VectorIcons.icon(.dragFile, size: 14, template: true)
-        iconView.contentTintColor = RedesignTheme.textSecondary
+        iconView.contentTintColor = RedesignTheme.secondaryOnGlass
         addSubview(iconView)
         label.font = NSFont.systemFont(ofSize: 12)
-        label.textColor = RedesignTheme.textSecondary
+        label.textColor = RedesignTheme.secondaryOnGlass
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
         hover = HoverTracker(self) { [weak self] in self?.backdrop.isHovered = $0 }
@@ -308,9 +312,9 @@ final class SubpageHeaderView: NSView {
         backButton.image = VectorIcons.icon(.chevronLeft, size: 11, template: true)
         backButton.imagePosition = .imageLeading
         backButton.imageHugsTitle = true
-        backButton.contentTintColor = RedesignTheme.accentText
+        backButton.contentTintColor = RedesignTheme.accentOnGlass
         backButton.attributedTitle = NSAttributedString(string: " Zurück zu Details", attributes: [
-            .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: RedesignTheme.accentText
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: RedesignTheme.accentOnGlass
         ])
         backButton.toolTip = "Zurück zu Details"
         backButton.setAccessibilityLabel("Zurück zu Details")

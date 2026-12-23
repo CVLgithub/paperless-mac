@@ -1,4 +1,5 @@
 import AppKit
+import PaperlessCore
 import QuartzCore
 
 // MARK: - Shared Pill Buttons (G4)
@@ -37,7 +38,7 @@ private struct ButtonLook {
     let text: NSColor
     let weight: NSFont.Weight
 
-    init(_ style: RedesignTheme.ButtonStyle, isHovered: Bool) {
+    init(_ style: RedesignTheme.ButtonStyle, isHovered: Bool, isOnGlass: Bool) {
         switch style {
         case .primary:
             fill = isHovered ? RedesignTheme.accentHover : RedesignTheme.accent
@@ -49,10 +50,20 @@ private struct ButtonLook {
             border = nil
             text = .white
             weight = .semibold
+        case .accentSoft where isOnGlass:
+            fill = isHovered ? RedesignTheme.lensHover : RedesignTheme.lens
+            border = nil
+            text = RedesignTheme.accentOnGlass
+            weight = .semibold
         case .accentSoft:
             fill = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
             border = RedesignTheme.accent.faded(0.28)
             text = RedesignTheme.accentText
+            weight = .semibold
+        case .dangerSoft where isOnGlass:
+            fill = isHovered ? RedesignTheme.dangerLensHover : RedesignTheme.dangerLens
+            border = nil
+            text = RedesignTheme.dangerOnGlass
             weight = .semibold
         case .dangerSoft:
             fill = isHovered ? RedesignTheme.danger.faded(0.20) : RedesignTheme.dangerSoft
@@ -72,15 +83,30 @@ private struct ButtonLook {
         }
     }
 
-    func apply(to layer: CALayer?, appearance: NSAppearance) {
+    /// - Parameter capsule: Set if the button is a piece of glass itself.
+    func apply(
+        to layer: CALayer?, appearance: NSAppearance, style: RedesignTheme.ButtonStyle, isHovered: Bool, capsule: GlassCapsule?
+    ) {
+        if let capsule = capsule {
+            let isPlain = style == .neutral || style == .surface
+            let isTinted = style == .primary || style == .destructive
+            capsule.apply(isHovered: isHovered, fill: isPlain ? nil : fill, isTinted: isTinted)
+            return
+        }
         layer?.backgroundColor = RedesignTheme.resolveCGColor(fill, for: appearance)
         layer?.borderWidth = border == nil ? 0 : 1
         layer?.borderColor = border.map { RedesignTheme.resolveCGColor($0, for: appearance) }
     }
 }
 
+/// A control of the top bar that is a piece of glass itself. The bar puts the material behind it.
+protocol GlassControl: NSView {
+    var capsule: GlassCapsule? { get }
+    func becomeGlass()
+}
+
 /// Rounded pill or circular icon button in one of the common styles.
-final class PillIconButton: RingButton {
+final class PillIconButton: RingButton, GlassControl {
     override class var cellClass: AnyClass? {
         get { PillButtonCell.self }
         set {}
@@ -96,6 +122,18 @@ final class PillIconButton: RingButton {
         didSet {
             if isActiveState != oldValue { applyColors() }
         }
+    }
+
+    /// It lies on glass, where text needs more contrast.
+    var isOnGlass = false {
+        didSet { if isOnGlass != oldValue { applyColors() } }
+    }
+    private(set) var capsule: GlassCapsule?
+
+    func becomeGlass() {
+        guard capsule == nil else { return }
+        capsule = GlassCapsule(self, radius: buttonHeight / 2) { [weak self] in self?.applyColors() }
+        isOnGlass = true
     }
 
     private let buttonHeight: CGFloat
@@ -163,6 +201,12 @@ final class PillIconButton: RingButton {
     override func layout() {
         super.layout()
         updateShadowPathIfNeeded()
+        capsule?.placeEdge()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        capsule?.placeEdge()
     }
 
     private func showShadow(_ isShown: Bool) {
@@ -215,11 +259,12 @@ final class PillIconButton: RingButton {
     private func applyColors() {
         let appearance = effectiveAppearance
         let effectiveStyle: RedesignTheme.ButtonStyle = isActiveState ? .accentSoft : style
-        let look = ButtonLook(effectiveStyle, isHovered: isHovered)
-        look.apply(to: layer, appearance: appearance)
-        showShadow(effectiveStyle == .surface)
+        let look = ButtonLook(effectiveStyle, isHovered: isHovered, isOnGlass: isOnGlass)
+        look.apply(to: layer, appearance: appearance, style: effectiveStyle, isHovered: isHovered, capsule: capsule)
+        showShadow(effectiveStyle == .surface && capsule == nil)
         let isQuiet = effectiveStyle == .surface || (effectiveStyle == .neutral && isIconTrailing)
-        let foreground = isQuiet && !isHovered ? RedesignTheme.textSecondary : look.text
+        let quietColor = isOnGlass ? RedesignTheme.secondaryOnGlass : RedesignTheme.textSecondary
+        let foreground = isQuiet && !isHovered ? quietColor : look.text
 
         contentTintColor = foreground
         if rawTitle.isEmpty {
@@ -241,7 +286,7 @@ final class PillIconButton: RingButton {
 }
 
 /// Rounded text pill in one of the common styles (G4).
-final class PillTextButton: RingButton {
+final class PillTextButton: RingButton, GlassControl {
     override class var cellClass: AnyClass? {
         get { PillButtonCell.self }
         set {}
@@ -251,6 +296,18 @@ final class PillTextButton: RingButton {
         didSet {
             if style != oldValue { applyColors() }
         }
+    }
+
+    /// It lies on glass, where text needs more contrast.
+    var isOnGlass = false {
+        didSet { if isOnGlass != oldValue { applyColors() } }
+    }
+    private(set) var capsule: GlassCapsule?
+
+    func becomeGlass() {
+        guard capsule == nil else { return }
+        capsule = GlassCapsule(self, radius: buttonHeight / 2) { [weak self] in self?.applyColors() }
+        isOnGlass = true
     }
 
     private let buttonHeight: CGFloat
@@ -307,6 +364,12 @@ final class PillTextButton: RingButton {
     override func layout() {
         super.layout()
         updateShadowPathIfNeeded()
+        capsule?.placeEdge()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        capsule?.placeEdge()
     }
 
     private func showShadow(_ isShown: Bool) {
@@ -358,9 +421,10 @@ final class PillTextButton: RingButton {
 
     private func applyColors() {
         let appearance = effectiveAppearance
-        let look = ButtonLook(style, isHovered: isHovered && isEnabled)
-        look.apply(to: layer, appearance: appearance)
-        showShadow(style == .surface)
+        let showsHover = isHovered && isEnabled
+        let look = ButtonLook(style, isHovered: showsHover, isOnGlass: isOnGlass)
+        look.apply(to: layer, appearance: appearance, style: style, isHovered: showsHover, capsule: capsule)
+        showShadow(style == .surface && capsule == nil)
 
         let text = NSMutableAttributedString(
             string: rawTitle,
@@ -371,7 +435,8 @@ final class PillTextButton: RingButton {
         )
         if let note = note {
             text.append(NSAttributedString(string: "  \(note)", attributes: [
-                .font: NSFont.systemFont(ofSize: 11), .foregroundColor: RedesignTheme.textSecondary
+                .font: NSFont.systemFont(ofSize: 11),
+                .foregroundColor: isOnGlass ? RedesignTheme.secondaryOnGlass : RedesignTheme.textSecondary
             ]))
         }
         attributedTitle = text
@@ -380,27 +445,54 @@ final class PillTextButton: RingButton {
 
 // MARK: - Surface Pill Group (G4, T1, T4)
 
-/// Opaque white/dark pill container with cached `Shadow.pill` for grouped icon actions
-/// (such as history Back/Forward and Grid/List toggle).
-final class SurfacePillGroupView: NSView {
+/// Tells when its entries have their place, which the view around it cannot know.
+final class ReportingStackView: NSStackView {
+    var onLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+}
+
+/// Pill container for grouped icon actions (such as history Back/Forward and Grid/List toggle):
+/// opaque with a cached shadow, or a piece of glass in the top bar.
+final class SurfacePillGroupView: NSView, GlassControl {
     private let pillHeight: CGFloat
-    private let stack = NSStackView()
+    private let stack = ReportingStackView()
     private var lastShadowSize: NSSize = .zero
+    private(set) var capsule: GlassCapsule?
+    private var marker: SlidingMarker?
+
+    /// The entry with the marker below it, for a group in which one is always chosen.
+    var selectedItem: PillGroupItemButton? {
+        didSet {
+            guard selectedItem !== oldValue else { return }
+            for item in [oldValue, selectedItem].compactMap({ $0 }) {
+                item.hasSharedMarker = true
+                item.isActiveState = item === selectedItem
+            }
+            if marker == nil {
+                marker = SlidingMarker(cornerRadius: GlassRadius.inner(of: pillHeight / 2, distance: 3))
+                applyColors()
+            }
+            placeMarker(animated: window?.isVisible == true)
+        }
+    }
 
     init(height: CGFloat = RedesignTheme.topbarControlHeight, spacing: CGFloat = 2) {
         self.pillHeight = height
         super.init(frame: .zero)
         wantsLayer = true
-        shadow = NSShadow()
         layer?.masksToBounds = false
         layer?.cornerRadius = height / 2
-        layer?.borderWidth = 1
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = spacing
         stack.edgeInsets = NSEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
         stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.onLayout = { [weak self] in self?.placeMarker(animated: false) }
         addSubview(stack)
 
         NSLayoutConstraint.activate([
@@ -415,16 +507,38 @@ final class SurfacePillGroupView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func becomeGlass() {
+        guard capsule == nil else { return }
+        capsule = GlassCapsule(self, radius: pillHeight / 2) { [weak self] in self?.applyColors() }
+        for case let item as PillGroupItemButton in stack.arrangedSubviews { item.isOnGlass = true }
+        applyColors()
+    }
+
     func addItem(_ view: NSView) {
         view.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(view)
+        if capsule != nil { (view as? PillGroupItemButton)?.isOnGlass = true }
+    }
+
+    private func placeMarker(animated: Bool) {
+        guard let marker = marker else { return }
+        marker.move(to: selectedItem.map { stack.convert($0.frame, to: self) }, in: layer, animated: animated)
     }
 
     override func layout() {
         super.layout()
-        guard bounds.size != lastShadowSize else { return }
+        capsule?.placeEdge()
+        placeShadow()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        capsule?.placeEdge()
+    }
+
+    private func placeShadow() {
+        guard shadow != nil, bounds.size != lastShadowSize, bounds.width > 0, bounds.height > 0 else { return }
         lastShadowSize = bounds.size
-        guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(pillHeight / 2, bounds.width / 2, bounds.height / 2)
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
@@ -436,9 +550,26 @@ final class SurfacePillGroupView: NSView {
 
     private func applyColors() {
         let appearance = effectiveAppearance
+        marker?.layer.backgroundColor = RedesignTheme.resolveCGColor(
+            capsule == nil ? RedesignTheme.accentSoft : RedesignTheme.lens, for: appearance
+        )
+        if let capsule = capsule {
+            if shadow != nil {
+                shadow = nil
+                layer?.shadowOpacity = 0
+            }
+            capsule.apply(isHovered: false)
+            return
+        }
+        if shadow == nil {
+            shadow = NSShadow()
+            lastShadowSize = .zero
+        }
+        layer?.borderWidth = 1
         layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
         layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
+        placeShadow()
     }
 }
 
@@ -454,6 +585,16 @@ final class PillGroupItemButton: RingButton {
         didSet {
             if isEnabled != oldValue { applyColors() }
         }
+    }
+
+    /// The group shows below it that it is chosen.
+    var hasSharedMarker = false {
+        didSet { if hasSharedMarker != oldValue { applyColors() } }
+    }
+
+    /// The group is a piece of glass, where icons need more contrast.
+    var isOnGlass = false {
+        didSet { if isOnGlass != oldValue { applyColors() } }
     }
 
     private let itemSize: CGFloat
@@ -504,17 +645,22 @@ final class PillGroupItemButton: RingButton {
     private func applyColors() {
         let appearance = effectiveAppearance
         alphaValue = isEnabled ? 1.0 : 0.35
-        if isActiveState {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
-                for: appearance
-            )
-            contentTintColor = RedesignTheme.accentText
+        let showsHover = isHovered && isEnabled
+        if isActiveState, !hasSharedMarker {
+            let ground = isOnGlass
+                ? (isHovered ? RedesignTheme.lensHover : RedesignTheme.lens)
+                : (isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft)
+            layer?.backgroundColor = RedesignTheme.resolveCGColor(ground, for: appearance)
         } else {
-            layer?.backgroundColor = (isHovered && isEnabled)
-                ? RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
+            layer?.backgroundColor = showsHover
+                ? RedesignTheme.resolveCGColor(isOnGlass ? RedesignTheme.hoverOnGlass : RedesignTheme.bgPill, for: appearance)
                 : NSColor.clear.cgColor
-            contentTintColor = tint ?? ((isHovered && isEnabled) ? RedesignTheme.textPrimary : RedesignTheme.textSecondary)
+        }
+        if isActiveState {
+            contentTintColor = isOnGlass ? RedesignTheme.accentOnGlass : RedesignTheme.accentText
+        } else {
+            let quietColor = isOnGlass ? RedesignTheme.secondaryOnGlass : RedesignTheme.textSecondary
+            contentTintColor = tint ?? (showsHover ? RedesignTheme.textPrimary : quietColor)
         }
     }
 }
@@ -524,7 +670,7 @@ final class PillGroupItemButton: RingButton {
 /// Reusable pill-shaped search field replacing native `NSSearchField` (B1, T2).
 /// Opaque white/dark pill with cached `Shadow.pill`, leading loupe icon, borderless text field,
 /// trailing keyboard-shortcut chip (e.g. `⌘F`) when empty, clear button when non-empty, and accent focus ring.
-final class PillSearchField: NSView, NSTextFieldDelegate {
+final class PillSearchField: NSView, NSTextFieldDelegate, GlassControl {
     var onTextChange: ((String) -> Void)?
     var onSubmit: ((String) -> Void)?
     var onClear: (() -> Void)?
@@ -542,6 +688,7 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
     private let clearButton = NSButton()
     private let ring = FocusRing()
 
+    private var quietColor = RedesignTheme.textTertiary
     private var isFocused = false
     private var lastLayoutSize: NSSize = .zero
     private var trailingToChipConstraint: NSLayoutConstraint?
@@ -573,6 +720,24 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
     /// What takes the keyboard, for windows that open with it.
     var field: NSTextField { textField }
 
+    private(set) var capsule: GlassCapsule?
+
+    func becomeGlass() {
+        guard capsule == nil else { return }
+        capsule = GlassCapsule(self, radius: pillHeight / 2) { [weak self] in self?.applyColors() }
+        useColorsOnGlass()
+        applyColors()
+    }
+
+    /// Icons and quiet text need more contrast on glass than in a white pill.
+    func useColorsOnGlass() {
+        quietColor = RedesignTheme.secondaryOnGlass
+        searchIcon.contentTintColor = quietColor
+        shortcutLabel.textColor = quietColor
+        clearButton.contentTintColor = quietColor
+        setPlaceholder(textField.placeholderAttributedString?.string ?? "")
+    }
+
     func focus() {
         window?.makeFirstResponder(textField)
     }
@@ -582,7 +747,7 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
             string: text,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 13),
-                .foregroundColor: RedesignTheme.textTertiary
+                .foregroundColor: quietColor
             ]
         )
     }
@@ -701,8 +866,16 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
         lastLayoutSize = bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(pillHeight / 2, bounds.width / 2, bounds.height / 2)
-        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        if capsule == nil {
+            layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        capsule?.placeEdge()
         if isFocused { showRing() }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        capsule?.placeEdge()
     }
 
     private func showRing() {
@@ -716,11 +889,24 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
 
     private func applyColors() {
         let appearance = effectiveAppearance
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
+        shortcutChip.layer?.backgroundColor = RedesignTheme.resolveCGColor(
+            capsule == nil ? RedesignTheme.bgPill : RedesignTheme.hoverOnGlass, for: appearance
+        )
+        shortcutChip.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         layer?.borderColor = RedesignTheme.resolveCGColor(
             isFocused ? RedesignTheme.accent : RedesignTheme.borderSubtle,
             for: appearance
         )
+        if let capsule = capsule {
+            if shadow != nil { shadow = nil }
+            layer?.shadowOpacity = 0
+            capsule.apply(isHovered: isFocused)
+            // Lies above the light edge.
+            layer?.borderWidth = isFocused ? 1 : 0
+            if isFocused { showRing() } else { ring.hide() }
+            return
+        }
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
         if isFocused {
             if shadow != nil { shadow = nil }
             layer?.shadowOpacity = 0
@@ -738,8 +924,6 @@ final class PillSearchField: NSView, NSTextFieldDelegate {
                 layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
             }
         }
-        shortcutChip.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
-        shortcutChip.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
     }
 
     @objc private func clearClicked() {
@@ -833,13 +1017,16 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
     var onSelect: ((Value) -> Void)?
 
     private let controlHeight: CGFloat
-    private let stack = NSStackView()
+    private let stack = ReportingStackView()
+    /// Ground of the chosen entry; it glides to the next one.
+    private let marker: SlidingMarker
     private var segments: [Segment] = []
     private var selectedValue: Value?
     private var buttons: [PillSegmentItemButton] = []
 
     init(height: CGFloat = 32, accessibilityLabel: String? = nil) {
         self.controlHeight = height
+        marker = SlidingMarker(cornerRadius: GlassRadius.inner(of: height / 2, distance: 3))
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = height / 2
@@ -855,6 +1042,7 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
         // As wide as its entries, not as the page.
         stack.setHuggingPriority(.defaultHigh, for: .horizontal)
         stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.onLayout = { [weak self] in self?.placeMarker(animated: false) }
         addSubview(stack)
 
         NSLayoutConstraint.activate([
@@ -904,6 +1092,20 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
                 toolTip: segment.toolTip
             )
         }
+        // New entries have no place yet; their layout puts the marker there.
+        if !needsRebuild { placeMarker(animated: window?.isVisible == true) }
+    }
+
+    private func placeMarker(animated: Bool) {
+        let index = segments.firstIndex { $0.value == selectedValue }
+        let frame = index.flatMap { buttons.indices.contains($0) ? stack.convert(buttons[$0].frame, to: self) : nil }
+        marker.move(to: frame, in: layer, animated: animated)
+        let radius = marker.layer.cornerRadius
+        let size = marker.layer.bounds.size
+        guard size.width >= 2 * radius, size.height >= 2 * radius else { return }
+        marker.layer.shadowPath = CGPath(
+            roundedRect: CGRect(origin: .zero, size: size), cornerWidth: radius, cornerHeight: radius, transform: nil
+        )
     }
 
     @objc private func segmentClicked(_ sender: NSButton) {
@@ -939,6 +1141,8 @@ final class PillSegmentedControl<Value: Hashable>: NSView {
         let appearance = effectiveAppearance
         layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSegmented, for: appearance)
         layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
+        marker.layer.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSegmentedActive, for: appearance)
+        RedesignTheme.Shadow.segment.apply(to: marker.layer, appearance: appearance)
     }
 }
 
@@ -965,7 +1169,6 @@ private final class PillSegmentItemButton: PlainButton {
 
     private let itemHeight: CGFloat
     private var config: Config?
-    private var lastShadowSize: NSSize = .zero
     private let label = NSTextField(labelWithString: "")
     private var iconView: NSImageView?
     private var countPill: NSView?
@@ -1089,34 +1292,13 @@ private final class PillSegmentItemButton: PlainButton {
             let height = ValueStyle.lineHeight(of: Self.countFont)
             countLabel?.frame = roundedToPixels(NSRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height))
         }
-        placeShadow()
-    }
-
-    private func placeShadow() {
-        guard shadow != nil, bounds.size != lastShadowSize, bounds.width > 0, bounds.height > 0 else { return }
-        lastShadowSize = bounds.size
-        let radius = min(itemHeight / 2, bounds.width / 2, bounds.height / 2)
-        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
     override func updateColors() {
         guard let config = config else { return }
         let appearance = effectiveAppearance
-        if config.isSelected {
-            if shadow == nil {
-                shadow = NSShadow()
-                lastShadowSize = .zero
-            }
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSegmentedActive, for: appearance)
-            RedesignTheme.Shadow.segment.apply(to: layer, appearance: appearance)
-            placeShadow()
-            label.textColor = RedesignTheme.textPrimary
-        } else {
-            if shadow != nil { shadow = nil }
-            layer?.backgroundColor = NSColor.clear.cgColor
-            layer?.shadowOpacity = 0
-            label.textColor = isHovered ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
-        }
+        // The ground of the chosen entry is the marker below all of them.
+        label.textColor = config.isSelected || isHovered ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
         // In front it belongs to the text; behind it tells something of its own, such as the direction.
         iconView?.contentTintColor = config.isIconLeading ? label.textColor : RedesignTheme.accentText
         countPill?.layer?.backgroundColor = RedesignTheme.resolveCGColor(
@@ -1129,7 +1311,15 @@ private final class PillSegmentItemButton: PlainButton {
 // MARK: - B6: Badge Icon Button
 
 /// Circular white surface button with a small blue counter badge at the top-right corner (B6, T4).
-final class BadgeIconButton: RingButton {
+final class BadgeIconButton: RingButton, GlassControl {
+    private(set) var capsule: GlassCapsule?
+
+    func becomeGlass() {
+        guard capsule == nil else { return }
+        capsule = GlassCapsule(self, radius: buttonSize / 2) { [weak self] in self?.applyColors() }
+        applyColors()
+    }
+
     var isActiveState: Bool = false {
         didSet {
             if isActiveState != oldValue { applyColors() }
@@ -1217,11 +1407,17 @@ final class BadgeIconButton: RingButton {
                 height: textSize.height
             )
         }
-        guard bounds.size != lastShadowSize else { return }
+        capsule?.placeEdge()
+        guard capsule == nil, bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(buttonSize / 2, bounds.width / 2, bounds.height / 2)
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        capsule?.placeEdge()
     }
 
     override func updateTrackingAreas() {
@@ -1247,6 +1443,17 @@ final class BadgeIconButton: RingButton {
 
     private func applyColors() {
         let appearance = effectiveAppearance
+        badgeView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
+        badgeView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.bgCanvas, for: appearance)
+        if let capsule = capsule {
+            if shadow != nil { shadow = nil }
+            layer?.shadowOpacity = 0
+            capsule.apply(isHovered: isHovered, fill: isActiveState ? RedesignTheme.lens : nil)
+            contentTintColor = isActiveState
+                ? RedesignTheme.accentOnGlass
+                : ((isHovered || badgeCount > 0) ? RedesignTheme.textPrimary : RedesignTheme.secondaryOnGlass)
+            return
+        }
         if isActiveState {
             if shadow != nil { shadow = nil }
             layer?.backgroundColor = RedesignTheme.resolveCGColor(
@@ -1274,23 +1481,27 @@ final class BadgeIconButton: RingButton {
             }
             contentTintColor = (isHovered || badgeCount > 0) ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
         }
-
-        badgeView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
-        badgeView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.bgCanvas, for: appearance)
     }
 }
 
 // MARK: - T7: Upload Ring Pill Button
 
-/// White pill button with a static progress ring (no infinite spinner animation),
+/// Glass pill with a static progress ring (no infinite spinner animation),
 /// shown in the top bar only while uploads are actively running (T7).
-final class UploadRingPillButton: RingButton {
+final class UploadRingPillButton: RingButton, GlassControl {
+    private(set) var capsule: GlassCapsule?
+
+    func becomeGlass() {
+        guard capsule == nil else { return }
+        capsule = GlassCapsule(self, radius: pillHeight / 2) { [weak self] in self?.applyColors() }
+        applyColors()
+    }
+
     private let pillHeight: CGFloat = RedesignTheme.topbarControlHeight
     private let ringView = UploadProgressRingView()
     private let label = NSTextField(labelWithString: "")
     private var isHovered = false
     private var tracking: NSTrackingArea?
-    private var lastShadowSize: NSSize = .zero
     private var shownState: (count: Int, percent: Int)?
 
     override init(frame frameRect: NSRect) {
@@ -1298,10 +1509,8 @@ final class UploadRingPillButton: RingButton {
         isBordered = false
         title = ""
         imagePosition = .noImage
-        shadow = NSShadow()
         layer?.masksToBounds = false
         layer?.cornerRadius = pillHeight / 2
-        layer?.borderWidth = 1
 
         ringView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(ringView)
@@ -1355,11 +1564,12 @@ final class UploadRingPillButton: RingButton {
 
     override func layout() {
         super.layout()
-        guard bounds.size != lastShadowSize else { return }
-        lastShadowSize = bounds.size
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        let radius = min(pillHeight / 2, bounds.width / 2, bounds.height / 2)
-        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        capsule?.placeEdge()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        capsule?.placeEdge()
     }
 
     override func updateTrackingAreas() {
@@ -1383,15 +1593,7 @@ final class UploadRingPillButton: RingButton {
     override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
 
-    private func applyColors() {
-        let appearance = effectiveAppearance
-        layer?.backgroundColor = RedesignTheme.resolveCGColor(
-            isHovered ? RedesignTheme.bgPill : RedesignTheme.bgSurface,
-            for: appearance
-        )
-        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
-    }
+    private func applyColors() { capsule?.apply(isHovered: isHovered) }
 }
 
 private final class UploadProgressRingView: NSView {

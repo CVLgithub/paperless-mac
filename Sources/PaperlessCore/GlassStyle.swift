@@ -25,10 +25,14 @@ public struct GlassColor: Equatable {
     public static func white(_ alpha: Double) -> GlassColor { GlassColor(0xFFFFFF, alpha) }
     public static func black(_ alpha: Double) -> GlassColor { GlassColor(0x000000, alpha) }
 
-    /// What is seen when this colour lies on an opaque ground.
+    /// What is seen when this colour lies on another one, which may let something through as well.
     public func over(_ ground: GlassColor) -> GlassColor {
-        func mix(_ top: Double, _ bottom: Double) -> Double { top * alpha + bottom * (1 - alpha) }
-        return GlassColor(red: mix(red, ground.red), green: mix(green, ground.green), blue: mix(blue, ground.blue))
+        let sum = alpha + ground.alpha * (1 - alpha)
+        guard sum > 0 else { return ground }
+        func mix(_ top: Double, _ bottom: Double) -> Double { (top * alpha + bottom * ground.alpha * (1 - alpha)) / sum }
+        return GlassColor(
+            red: mix(red, ground.red), green: mix(green, ground.green), blue: mix(blue, ground.blue), alpha: sum
+        )
     }
 
     /// Relative luminance as in WCAG 2.
@@ -101,6 +105,8 @@ public struct GlassInk: Equatable {
     public let secondary: GlassColor
     public let accent: GlassColor
     public let danger: GlassColor
+    public let warning: GlassColor
+    public let success: GlassColor
     /// Ground of the chosen entry, below text in the accent colour.
     public let lens: GlassColor
     /// Ground of a button that deletes, below text in the danger colour.
@@ -113,11 +119,13 @@ public struct GlassInk: Equatable {
     static let light = GlassInk(
         primary: GlassColor(0x1C1C1E), secondary: GlassColor(0x48484E),
         accent: GlassColor(0x04489C), danger: GlassColor(0x98180F),
+        warning: GlassColor(0x743F00), success: GlassColor(0x0A5628),
         lens: GlassColor(0xD5E5FA, 0.88), dangerLens: GlassColor(0xFAE0DD, 0.88), hover: .white(0.45)
     )
     static let dark = GlassInk(
         primary: GlassColor(0xF5F5F7), secondary: GlassColor(0xCBCBD2),
         accent: GlassColor(0x8AC2FF), danger: GlassColor(0xFFA3A5),
+        warning: GlassColor(0xFFC266), success: GlassColor(0x7BE0A0),
         lens: GlassColor(0x163B66, 0.88), dangerLens: GlassColor(0x541C1E, 0.88), hover: .white(0.07)
     )
 }
@@ -143,7 +151,15 @@ public struct GlassEdgeStyle: Equatable {
     public let glow: GlassColor
     public let hairline: GlassColor
 
-    public static func edge(isDark: Bool, mode: GlassMode) -> GlassEdgeStyle {
+    /// - Parameter isTinted: The glass has a colour of its own, such as blue. Only a soft light suits it.
+    public static func edge(isDark: Bool, mode: GlassMode, isTinted: Bool = false) -> GlassEdgeStyle {
+        if isTinted, mode == .glass {
+            let soft = edge(isDark: true, mode: mode)
+            return GlassEdgeStyle(
+                top: soft.top, side: soft.side, bottom: soft.bottom, glow: soft.glow,
+                hairline: edge(isDark: isDark, mode: mode).hairline
+            )
+        }
         switch mode {
         case .glass:
             return isDark

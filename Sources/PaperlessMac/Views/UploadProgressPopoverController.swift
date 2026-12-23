@@ -144,7 +144,7 @@ final class UploadProgressPopoverController: NSViewController {
         header.addSubview(uploadsCountPill)
 
         uploadsCountLabel.font = RedesignTheme.fontMicro
-        uploadsCountLabel.textColor = RedesignTheme.textSecondary
+        uploadsCountLabel.textColor = RedesignTheme.secondaryOnGlass
         uploadsCountLabel.translatesAutoresizingMaskIntoConstraints = false
         uploadsCountPill.addSubview(uploadsCountLabel)
 
@@ -211,7 +211,7 @@ final class UploadProgressPopoverController: NSViewController {
         header.addSubview(tasksCountPill)
 
         tasksCountLabel.font = RedesignTheme.fontMicro
-        tasksCountLabel.textColor = RedesignTheme.textSecondary
+        tasksCountLabel.textColor = RedesignTheme.secondaryOnGlass
         tasksCountLabel.translatesAutoresizingMaskIntoConstraints = false
         tasksCountPill.addSubview(tasksCountLabel)
 
@@ -301,7 +301,7 @@ final class UploadProgressPopoverController: NSViewController {
     private func makeMutedEmptyLabel(_ text: String) -> NSTextField {
         let lbl = NSTextField(labelWithString: text)
         lbl.font = RedesignTheme.fontMeta
-        lbl.textColor = RedesignTheme.textTertiary
+        lbl.textColor = RedesignTheme.secondaryOnGlass
         lbl.translatesAutoresizingMaskIntoConstraints = false
         return lbl
     }
@@ -317,7 +317,7 @@ final class UploadProgressPopoverController: NSViewController {
             string: "Abgeschlossene ausblenden",
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: RedesignTheme.accentText
+                .foregroundColor: RedesignTheme.accentOnGlass
             ]
         )
     }
@@ -408,18 +408,18 @@ private final class PopoverUploadRowView: NSView {
         case .uploading:
             let pct = Int((min(1, max(0, item.progress)) * 100).rounded())
             statusLabel.stringValue = "Hochladen · \(pct) %"
-            statusLabel.textColor = RedesignTheme.accentText
+            statusLabel.textColor = RedesignTheme.accentOnGlass
         case .processing:
             statusLabel.stringValue = "Verarbeitung …"
-            statusLabel.textColor = RedesignTheme.accentText
+            statusLabel.textColor = RedesignTheme.accentOnGlass
         case .succeeded:
             statusLabel.stringValue = "Fertig"
-            statusLabel.textColor = RedesignTheme.success
+            statusLabel.textColor = RedesignTheme.successOnGlass
             progressBar.doubleValue = 100
         case .failed(let message):
             statusLabel.stringValue = message.isEmpty ? "Upload fehlgeschlagen" : message
             statusLabel.toolTip = message
-            statusLabel.textColor = RedesignTheme.danger
+            statusLabel.textColor = RedesignTheme.dangerOnGlass
             progressBar.doubleValue = 0
         }
         applyColors()
@@ -437,7 +437,7 @@ private final class PopoverUploadRowView: NSView {
         let isFailed: Bool
         if case .failed = status { isFailed = true } else { isFailed = false }
         layer?.backgroundColor = RedesignTheme.resolveCGColor(
-            isFailed ? RedesignTheme.dangerSoft : RedesignTheme.bgSurface,
+            isFailed ? RedesignTheme.dangerLens : RedesignTheme.bgSurface,
             for: appearance
         )
         layer?.borderColor = RedesignTheme.resolveCGColor(
@@ -548,25 +548,25 @@ private final class PopoverTaskRowView: NSView {
         let fg: NSColor
         switch taskStatus {
         case .started:
-            bg = RedesignTheme.accentSoft
+            bg = RedesignTheme.lens
             border = RedesignTheme.accent.faded(0.30)
-            fg = RedesignTheme.accentText
+            fg = RedesignTheme.accentOnGlass
         case .pending:
             bg = RedesignTheme.bgSurfaceSubtle
             border = RedesignTheme.borderSubtle
-            fg = RedesignTheme.textSecondary
+            fg = RedesignTheme.secondaryOnGlass
         case .success:
             bg = RedesignTheme.successSoft
             border = RedesignTheme.successBorder
-            fg = RedesignTheme.success
+            fg = RedesignTheme.successOnGlass
         case .failure:
-            bg = RedesignTheme.dangerSoft
+            bg = RedesignTheme.dangerLens
             border = RedesignTheme.dangerBorder
-            fg = RedesignTheme.danger
+            fg = RedesignTheme.dangerOnGlass
         case .revoked:
             bg = RedesignTheme.warningSoft
             border = RedesignTheme.warningBorder
-            fg = RedesignTheme.warning
+            fg = RedesignTheme.warningOnGlass
         }
 
         statusBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)

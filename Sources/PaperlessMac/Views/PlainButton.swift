@@ -21,6 +21,8 @@ class PlainButton: RingButton {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override var givesWay: Bool { false }
+
     /// Called for hover and a new appearance.
     func updateColors() {}
 

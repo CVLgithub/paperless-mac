@@ -4,19 +4,12 @@ import PaperlessCore
 
 /// Floating frosted-glass bulk action bar anchored at the bottom of the document list,
 /// closely matching `bulk-editor.component.html` from the Paperless redesign.
-final class BulkActionBarView: NSView {
+final class BulkActionBarView: PresentableView {
     private let state: AppState
     private let hostWindowProvider: () -> NSWindow?
 
-    private let glassSurface = GlassSurfaceView(
-        material: .hudWindow,
-        blendingMode: .withinWindow,
-        glassTint: RedesignTheme.bgGlassStrong,
-        solidFallback: RedesignTheme.bgGlassStrongSolid,
-        borderColor: RedesignTheme.borderSubtle,
-        cornerRadius: 20,
-        showsBorder: true
-    )
+    private static let height: CGFloat = 52
+    private let surface = FloatingSurfaceView(kind: .bar, shadow: .floating, cornerRadius: BulkActionBarView.height / 2)
 
     private let contentStack = NSStackView()
     private let countLabel = NSTextField(labelWithString: "0 ausgewählt")
@@ -33,7 +26,6 @@ final class BulkActionBarView: NSView {
     private let closeButton = BulkActionButton(style: .iconCircle, icon: .close, title: nil)
 
     private var isBusy: Bool = false
-    private var lastShadowSize: NSSize = .zero
 
     init(state: AppState, hostWindowProvider: @escaping () -> NSWindow?) {
         self.state = state
@@ -57,13 +49,7 @@ final class BulkActionBarView: NSView {
         }
     }
 
-    func updateGlass(_ enabled: Bool) {
-        glassSurface.isGlassEnabled = enabled
-    }
-
     func refresh() {
-        glassSurface.isGlassEnabled = state.isGlassEnabled
-
         let count = state.selectedDocumentIDs.count
         countLabel.setText("\(count) ausgewählt")
 
@@ -86,19 +72,17 @@ final class BulkActionBarView: NSView {
 
     private func setup() {
         wantsLayer = true
-        shadow = NSShadow()
         layer?.masksToBounds = false
 
-        glassSurface.isGlassEnabled = state.isGlassEnabled
-        glassSurface.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(glassSurface)
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(surface)
 
         contentStack.orientation = .horizontal
         contentStack.alignment = .centerY
         contentStack.spacing = 6
-        contentStack.edgeInsets = NSEdgeInsets(top: 6, left: 16, bottom: 6, right: 10)
+        contentStack.edgeInsets = NSEdgeInsets(top: 6, left: 20, bottom: 6, right: 11)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        glassSurface.addSubview(contentStack)
+        surface.glass.addSubview(contentStack)
 
         // Left summary stack (count + select all link)
         let summaryStack = NSStackView()
@@ -116,7 +100,7 @@ final class BulkActionBarView: NSView {
             string: "Alle auswählen",
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
-                .foregroundColor: RedesignTheme.accentText
+                .foregroundColor: RedesignTheme.accentOnGlass
             ]
         )
         selectAllButton.target = self
@@ -174,27 +158,20 @@ final class BulkActionBarView: NSView {
         contentStack.addArrangedSubview(closeButton)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 52),
-            glassSurface.leadingAnchor.constraint(equalTo: leadingAnchor),
-            glassSurface.trailingAnchor.constraint(equalTo: trailingAnchor),
-            glassSurface.topAnchor.constraint(equalTo: topAnchor),
-            glassSurface.bottomAnchor.constraint(equalTo: bottomAnchor),
+            heightAnchor.constraint(equalToConstant: Self.height),
+            surface.leadingAnchor.constraint(equalTo: leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: trailingAnchor),
+            surface.topAnchor.constraint(equalTo: topAnchor),
+            surface.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            contentStack.leadingAnchor.constraint(equalTo: glassSurface.leadingAnchor),
-            contentStack.trailingAnchor.constraint(equalTo: glassSurface.trailingAnchor),
-            contentStack.topAnchor.constraint(equalTo: glassSurface.topAnchor),
-            contentStack.bottomAnchor.constraint(equalTo: glassSurface.bottomAnchor)
+            // The buttons give the bar its width; the glass only follows.
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentStack.topAnchor.constraint(equalTo: topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
 
         applyColors()
-    }
-
-    override func layout() {
-        super.layout()
-        guard bounds.size != lastShadowSize else { return }
-        lastShadowSize = bounds.size
-        let r = min(20, bounds.width / 2, bounds.height / 2)
-        layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: r, cornerHeight: r, transform: nil)
     }
 
     private func configureDivider(_ divider: NSView) {
@@ -216,7 +193,6 @@ final class BulkActionBarView: NSView {
         let dividerColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         leftDivider.layer?.backgroundColor = dividerColor
         rightDivider.layer?.backgroundColor = dividerColor
-        RedesignTheme.Shadow.floating.apply(to: layer, appearance: appearance)
     }
 
     // MARK: - Actions
@@ -674,17 +650,13 @@ private final class BulkActionButton: RingButton {
 
         switch style {
         case .ghost:
-            layer?.cornerRadius = RedesignTheme.radiusSM
-            layer?.borderWidth = 0
+            layer?.cornerRadius = 16
         case .primary:
             layer?.cornerRadius = 17
-            layer?.borderWidth = 0
         case .danger:
             layer?.cornerRadius = 17
-            layer?.borderWidth = 1
         case .iconCircle:
             layer?.cornerRadius = 15
-            layer?.borderWidth = 0
         }
 
         let iconSize: CGFloat = (style == .iconCircle) ? 14 : 13
@@ -751,7 +723,7 @@ private final class BulkActionButton: RingButton {
         switch style {
         case .ghost:
             layer?.backgroundColor = activeHover
-                ? RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
+                ? RedesignTheme.resolveCGColor(RedesignTheme.hoverOnGlass, for: appearance)
                 : NSColor.clear.cgColor
             contentTintColor = RedesignTheme.textPrimary
             if let t = rawTitle {
@@ -782,27 +754,24 @@ private final class BulkActionButton: RingButton {
             }
 
         case .danger:
-            let bg = activeHover
-                ? RedesignTheme.danger.faded(0.18)
-                : RedesignTheme.dangerSoft
+            let bg = activeHover ? RedesignTheme.dangerLensHover : RedesignTheme.dangerLens
             layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
-            contentTintColor = RedesignTheme.danger
+            contentTintColor = RedesignTheme.dangerOnGlass
             if let t = rawTitle {
                 attributedTitle = NSAttributedString(
                     string: " \(t)",
                     attributes: [
                         .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
-                        .foregroundColor: RedesignTheme.danger
+                        .foregroundColor: RedesignTheme.dangerOnGlass
                     ]
                 )
             }
 
         case .iconCircle:
             layer?.backgroundColor = activeHover
-                ? RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
+                ? RedesignTheme.resolveCGColor(RedesignTheme.hoverOnGlass, for: appearance)
                 : NSColor.clear.cgColor
-            contentTintColor = activeHover ? RedesignTheme.textPrimary : RedesignTheme.textSecondary
+            contentTintColor = activeHover ? RedesignTheme.textPrimary : RedesignTheme.secondaryOnGlass
         }
     }
 }

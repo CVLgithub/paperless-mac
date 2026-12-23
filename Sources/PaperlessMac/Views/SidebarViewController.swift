@@ -47,20 +47,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// The rows of the narrow and the wide list have nothing in common that could glide.
     private var isShowingCollapsedRows = false
 
-    /// The shadow lies behind the glass, which cuts off everything outside its round corners (N6).
+    /// Nothing of the window lies below the sidebar, so the desktop shines through.
     private let surface = FloatingSurfaceView(
-        cornerRadius: RedesignTheme.radiusLG,
-        shadow: RedesignTheme.Shadow.panel,
-        glass: GlassSurfaceView(
-            material: .sidebar,
-            blendingMode: .withinWindow,
-            glassTint: RedesignTheme.bgSidebarGlassTint,
-            solidFallback: RedesignTheme.bgSidebarSolid,
-            borderColor: RedesignTheme.borderSubtle,
-            cornerRadius: RedesignTheme.radiusLG,
-            showsBorder: true
-        )
+        kind: .panel, shadow: .panel, cornerRadius: GlassRadius.sidebar, blending: .behindWindow
     )
+    /// Ground of the open page; the rows themselves have none.
+    private let marker = SlidingMarker(cornerRadius: SidebarMetrics.rowRadius)
     private var glassContainer: GlassSurfaceView { surface.glass }
 
     private let header = WindowDragView()
@@ -79,7 +71,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private let collapseButton = NSButton()
 
     private let scrollView = OverlayScrollView()
-    private let tableView = FullWidthTableView()
+    private let tableView = SidebarTableView()
 
     private let footerDivider = NSView()
     let userButton = SidebarUserButton()
@@ -105,7 +97,6 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         self.view = root
 
         surface.translatesAutoresizingMaskIntoConstraints = false
-        glassContainer.isGlassEnabled = state.isGlassEnabled
         root.addSubview(surface)
 
         NSLayoutConstraint.activate([
@@ -135,9 +126,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     func refresh() {
-        glassContainer.isGlassEnabled = state.isGlassEnabled
         updateCollapsedChrome()
         updateRows()
+        placeMarker(with: .marker)
         updateFooter()
     }
 
@@ -151,6 +142,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let new = makeRows()
         guard new != old else { return }
         rows = new
+        defer { placeMarker(with: .marker) }
         let isSameWidth = isShowingCollapsedRows == state.isSidebarCollapsed
         isShowingCollapsedRows = state.isSidebarCollapsed
 
@@ -185,8 +177,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
     }
 
-    func updateGlass(_ enabled: Bool) {
-        glassContainer.isGlassEnabled = enabled
+    /// The marker glides below the row of the open page. Row and text have changed before.
+    private func placeMarker(with spring: Spring) {
+        let active = rows.firstIndex {
+            if case .nav(let row) = $0 { return row.isActive }
+            return false
+        }
+        let frame = active.map { tableView.frameOfCell(atColumn: 0, row: $0).insetBy(dx: SidebarMetrics.cellInset, dy: 0) }
+        marker.move(to: frame, in: tableView.layer, animated: view.window?.isVisible == true, with: spring)
     }
 
     /// Lets the sidebar glide from its former width to the one it was just given.
@@ -210,7 +208,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         collapseButton.isBordered = false
         collapseButton.bezelStyle = .regularSquare
         collapseButton.image = VectorIcons.icon(.sidebarToggle, size: 16, template: true)
-        collapseButton.contentTintColor = RedesignTheme.textSecondary
+        collapseButton.contentTintColor = RedesignTheme.secondaryOnGlass
         collapseButton.toolTip = "Seitenleiste ein-/ausblenden"
         collapseButton.setAccessibilityLabel("Seitenleiste ein-/ausblenden")
         collapseButton.target = self
@@ -262,6 +260,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.delegate = self
         tableView.target = self
         tableView.action = #selector(rowClicked)
+        tableView.wantsLayer = true
+        tableView.onWidthChange = { [weak self] in self?.placeMarker(with: .shell) }
 
         scrollView.documentView = tableView
         scrollView.drawsBackground = false
@@ -307,6 +307,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private func applyChromeColors() {
         let appearance = view.effectiveAppearance
         footerDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
+        marker.layer.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.lens, for: appearance)
     }
 
     private func updateCollapsedChrome() {
@@ -574,7 +575,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
         case .collapsibleHeader: cell = reusableCell("Header") { SidebarHeaderCellView() }
         case .retryHint: cell = reusableCell("Retry") {
-            SidebarTextCellView(font: RedesignTheme.fontMetaMedium, color: RedesignTheme.accentText)
+            SidebarTextCellView(font: RedesignTheme.fontMetaMedium, color: RedesignTheme.accentOnGlass)
         }
         }
         configure(cell, with: item)
@@ -623,12 +624,24 @@ private final class SidebarRootView: NSView {
     }
 }
 
+private final class SidebarTableView: FullWidthTableView {
+    var onWidthChange: (() -> Void)?
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let formerWidth = frame.width
+        super.setFrameSize(newSize)
+        if frame.width != formerWidth { onWidthChange?() }
+    }
+}
+
 /// Distances of the sidebar (N4, N5). Icons, initials and avatar keep their place when it gets narrow.
 private enum SidebarMetrics {
     /// Free space beside every row, from the edge of the sidebar.
     static let inset: CGFloat = 11
     /// Part of `inset` inside the cells; the rest lies beside the list.
     static let cellInset: CGFloat = 3
+    /// Shares its centre with the corner of the sidebar.
+    static let rowRadius = GlassRadius.inner(of: GlassRadius.sidebar, distance: inset)
     static let rowHeight: CGFloat = 36
     static let rowSpacing: CGFloat = 2
     /// Together with the spacing a rhythm of 30 pt.
@@ -717,7 +730,7 @@ private final class SidebarTextCellView: NSView {
     var onPress: (() -> Void)?
 
     /// - Parameter centerFromTop: Centre of the text; the middle of the row if there is none.
-    init(font: NSFont, color: NSColor = RedesignTheme.textTertiary, centerFromTop: CGFloat? = nil) {
+    init(font: NSFont, color: NSColor = RedesignTheme.secondaryOnGlass, centerFromTop: CGFloat? = nil) {
         super.init(frame: .zero)
         label.font = font
         label.textColor = color
@@ -762,7 +775,7 @@ private final class SidebarHeaderCellView: NSTableCellView {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)
 
-        chevronView.contentTintColor = RedesignTheme.textTertiary
+        chevronView.contentTintColor = RedesignTheme.secondaryOnGlass
         chevronView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(chevronView)
 
@@ -830,7 +843,7 @@ private final class SidebarNavCellView: NSTableCellView {
         wantsLayer = true
 
         bgView.wantsLayer = true
-        bgView.layer?.cornerRadius = RedesignTheme.radiusSM
+        bgView.layer?.cornerRadius = SidebarMetrics.rowRadius
         addSubview(bgView)
 
         bgView.addSubview(iconView)
@@ -1021,22 +1034,15 @@ private final class SidebarNavCellView: NSTableCellView {
             isWarningBadge ? RedesignTheme.warning : RedesignTheme.accent, for: appearance
         )
         initialsView?.isActive = isActive
-        if isActive {
-            bgView.layer?.backgroundColor = RedesignTheme.resolveCGColor(
-                isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
-                for: appearance
-            )
-            label.textColor = RedesignTheme.accentText
-            iconView.contentTintColor = RedesignTheme.accentText
-            countLabel.textColor = isWarningBadge ? RedesignTheme.warning : RedesignTheme.accentText
-        } else {
-            bgView.layer?.backgroundColor = isHovered
-                ? RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
-                : NSColor.clear.cgColor
-            label.textColor = RedesignTheme.textPrimary
-            iconView.contentTintColor = RedesignTheme.textSecondary
-            countLabel.textColor = isWarningBadge ? RedesignTheme.warning : RedesignTheme.textTertiary
-        }
+        // The ground of the open page is the marker below all rows.
+        bgView.layer?.backgroundColor = isHovered
+            ? RedesignTheme.resolveCGColor(RedesignTheme.hoverOnGlass, for: appearance)
+            : NSColor.clear.cgColor
+        label.textColor = isActive ? RedesignTheme.accentOnGlass : RedesignTheme.textPrimary
+        iconView.contentTintColor = isActive ? RedesignTheme.accentOnGlass : RedesignTheme.secondaryOnGlass
+        countLabel.textColor = isWarningBadge
+            ? RedesignTheme.warningOnGlass
+            : (isActive ? RedesignTheme.accentOnGlass : RedesignTheme.secondaryOnGlass)
     }
 }
 
@@ -1076,6 +1082,6 @@ private final class SidebarInitialsView: NSView {
         func color(_ color: NSColor) -> CGColor { RedesignTheme.resolveCGColor(color, for: effectiveAppearance) }
         layer?.backgroundColor = isActive ? NSColor.clear.cgColor : color(RedesignTheme.bgSurfaceSubtle)
         layer?.borderColor = color(isActive ? RedesignTheme.accent.faded(0.5) : RedesignTheme.borderSubtle)
-        label.textColor = isActive ? RedesignTheme.accentText : RedesignTheme.textSecondary
+        label.textColor = isActive ? RedesignTheme.accentOnGlass : RedesignTheme.secondaryOnGlass
     }
 }

@@ -36,8 +36,12 @@ final class DialogPanel: NSPanel {
     }
 }
 
-/// The surface of a dialog with title, text, contents, error and buttons.
+/// The surface of a dialog with title, text, contents, error and buttons: glass in a window of its own,
+/// through which the window below is seen.
 final class DialogView: NSView {
+    private let glass = GlassSurfaceView(kind: .sheet, blending: .behindWindow, cornerRadius: GlassRadius.dialog)
+    private var edge: GlassEdge?
+    private var glassObserver: GlassObserver?
     let width: CGFloat
     /// The contents. Everything in it is as wide as the dialog allows.
     let body = NSStackView()
@@ -67,15 +71,18 @@ final class DialogView: NSView {
         confirmButton = PillTextButton(title: confirmTitle, style: confirmStyle)
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: 200))
         wantsLayer = true
-        layer?.cornerRadius = RedesignTheme.radiusLG
-        layer?.borderWidth = 1
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glass)
+        edge = GlassEdge(on: layer)
+        glassObserver = GlassObserver { [weak self] in self?.placeEdge() }
+        for button in [cancelButton, confirmButton] { button.isOnGlass = true }
 
         let textWidth = contentWidth - (icon == nil ? 0 : 36 + DialogMetrics.narrow)
         titleLabel.font = DialogMetrics.titleFont
         titleLabel.textColor = RedesignTheme.textPrimary
         titleLabel.stringValue = title
         messageLabel.font = NSFont.systemFont(ofSize: 12.5)
-        messageLabel.textColor = RedesignTheme.textSecondary
+        messageLabel.textColor = RedesignTheme.secondaryOnGlass
         for label in [titleLabel, messageLabel] {
             label.isSelectable = false
             label.preferredMaxLayoutWidth = textWidth
@@ -94,7 +101,7 @@ final class DialogView: NSView {
         if let icon = icon {
             badge.wantsLayer = true
             badge.layer?.cornerRadius = 18
-            badgeTint = confirmStyle == .destructive ? RedesignTheme.danger : RedesignTheme.accentText
+            badgeTint = confirmStyle == .destructive ? RedesignTheme.dangerOnGlass : RedesignTheme.accentOnGlass
             badgeIcon.image = VectorIcons.icon(icon, size: 16, template: true)
             badgeIcon.contentTintColor = badgeTint
             badgeIcon.frame = NSRect(x: 10, y: 10, width: 16, height: 16)
@@ -114,7 +121,7 @@ final class DialogView: NSView {
         errorBox.layer?.borderWidth = 1
         errorBox.isHidden = true
         errorLabel.font = NSFont.systemFont(ofSize: 12)
-        errorLabel.textColor = RedesignTheme.danger
+        errorLabel.textColor = RedesignTheme.dangerOnGlass
         errorLabel.preferredMaxLayoutWidth = contentWidth - 20
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
         errorBox.addSubview(errorLabel)
@@ -139,6 +146,11 @@ final class DialogView: NSView {
         addSubview(column)
 
         NSLayoutConstraint.activate([
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+
             column.topAnchor.constraint(equalTo: topAnchor, constant: DialogMetrics.wide),
             column.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DialogMetrics.wide),
             column.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -DialogMetrics.wide),
@@ -167,6 +179,7 @@ final class DialogView: NSView {
 
     func addSideButton(title: String, style: RedesignTheme.ButtonStyle) -> PillTextButton {
         let button = PillTextButton(title: title, style: style)
+        button.isOnGlass = true
         button.translatesAutoresizingMaskIntoConstraints = false
         footer.addSubview(button)
         button.leadingAnchor.constraint(equalTo: footer.leadingAnchor).isActive = true
@@ -189,7 +202,7 @@ final class DialogView: NSView {
     static func labeled(_ title: String, _ control: NSView) -> NSStackView {
         let label = NSTextField(labelWithString: title)
         label.font = DialogMetrics.labelFont
-        label.textColor = RedesignTheme.textSecondary
+        label.textColor = RedesignTheme.secondaryOnGlass
         let stack = NSStackView(views: [label, control])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -211,7 +224,7 @@ final class DialogView: NSView {
     static func hint(_ text: String, width: CGFloat) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: text)
         label.font = NSFont.systemFont(ofSize: 11.5)
-        label.textColor = RedesignTheme.textTertiary
+        label.textColor = RedesignTheme.secondaryOnGlass
         label.isSelectable = false
         label.preferredMaxLayoutWidth = width
         return label
@@ -229,17 +242,42 @@ final class DialogView: NSView {
 
     // MARK: - Appearance
 
+    /// The contents come in a little after the glass that holds them.
+    func arrive() { Motion.arrive(column) }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        placeEdge()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { placeEdge() }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        placeEdge()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyColors()
+        placeEdge()
+    }
+
+    /// Only the light inside is seen of it; line and shadow outside belong to the window.
+    private func placeEdge() {
+        edge?.update(
+            bounds: bounds, radius: GlassRadius.dialog, shadow: .floating, mode: GlassEnvironment.shared.mode,
+            isDark: RedesignTheme.isDark(effectiveAppearance), scale: window?.backingScaleFactor ?? 2
+        )
     }
 
     private func applyColors() {
         let appearance = effectiveAppearance
         func color(_ color: NSColor) -> CGColor { RedesignTheme.resolveCGColor(color, for: appearance) }
-        layer?.backgroundColor = color(RedesignTheme.bgCanvas)
-        layer?.borderColor = color(RedesignTheme.borderMedium)
-        errorBox.layer?.backgroundColor = color(RedesignTheme.dangerSoft)
+        errorBox.layer?.backgroundColor = color(RedesignTheme.dangerLens)
         errorBox.layer?.borderColor = color(RedesignTheme.dangerBorder)
         if let tint = badgeTint { badge.layer?.backgroundColor = color(tint.faded(0.13)) }
     }
@@ -331,6 +369,7 @@ class DialogController: NSWindowController {
             window.center()
             window.makeKeyAndOrderFront(nil)
         }
+        dialog.arrive()
     }
 
     func closeDialog() {
@@ -384,7 +423,7 @@ final class DialogListBox: NSView {
 
         emptyLabel.stringValue = emptyText
         emptyLabel.font = NSFont.systemFont(ofSize: 12)
-        emptyLabel.textColor = RedesignTheme.textTertiary
+        emptyLabel.textColor = RedesignTheme.textSecondary
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(emptyLabel)
 

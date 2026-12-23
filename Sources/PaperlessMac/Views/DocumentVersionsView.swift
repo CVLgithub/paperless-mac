@@ -104,7 +104,7 @@ final class DocumentVersionsView: NSView {
         rootStack.addArrangedSubview(listStack)
 
         emptyHintLabel.font = NSFont.systemFont(ofSize: 12)
-        emptyHintLabel.textColor = RedesignTheme.textTertiary
+        emptyHintLabel.textColor = RedesignTheme.secondaryOnGlass
         emptyHintLabel.isHidden = true
         rootStack.addArrangedSubview(emptyHintLabel)
 
@@ -127,7 +127,7 @@ final class DocumentVersionsView: NSView {
 
         statusDismissButton.isBordered = false
         statusDismissButton.image = VectorIcons.icon(.close, size: 11, template: true)
-        statusDismissButton.contentTintColor = RedesignTheme.textSecondary
+        statusDismissButton.contentTintColor = RedesignTheme.secondaryOnGlass
         statusDismissButton.toolTip = "Schließen"
         statusDismissButton.target = self
         statusDismissButton.action = #selector(dismissStatusClicked)
@@ -217,7 +217,7 @@ final class DocumentVersionsView: NSView {
             statusSpinner.isHidden = true
             statusDismissButton.isHidden = false
             statusLabel.stringValue = err
-            statusLabel.textColor = RedesignTheme.danger
+            statusLabel.textColor = RedesignTheme.dangerOnGlass
         } else {
             statusSpinner.stopAnimation(nil)
             statusBanner.isHidden = true
@@ -233,10 +233,10 @@ final class DocumentVersionsView: NSView {
     private func applyColors() {
         let appearance = effectiveAppearance
         if uploadErrorMessage != nil && !isUploadingVersion {
-            statusBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: appearance)
+            statusBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerLens, for: appearance)
             statusBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
         } else {
-            statusBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
+            statusBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.lens, for: appearance)
             statusBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.25), for: appearance)
         }
     }
@@ -519,12 +519,12 @@ private final class VersionRowView: NSView {
         titleRow.addArrangedSubview(titleLabel)
 
         if isLatest {
-            configureBadge(currentBadge, label: currentBadgeLabel, textColor: RedesignTheme.accentText)
+            configureBadge(currentBadge, label: currentBadgeLabel, textColor: RedesignTheme.accentOnGlass)
             titleRow.addArrangedSubview(currentBadge)
         }
 
         if version.isRoot == true {
-            configureBadge(rootBadge, label: rootBadgeLabel, textColor: RedesignTheme.textSecondary)
+            configureBadge(rootBadge, label: rootBadgeLabel, textColor: RedesignTheme.secondaryOnGlass)
             titleRow.addArrangedSubview(rootBadge)
         }
         contentStack.addArrangedSubview(titleRow)
@@ -546,7 +546,7 @@ private final class VersionRowView: NSView {
         }
         metaLabel.stringValue = metaParts.joined(separator: " · ")
         metaLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        metaLabel.textColor = RedesignTheme.textTertiary
+        metaLabel.textColor = RedesignTheme.secondaryOnGlass
         contentStack.addArrangedSubview(metaLabel)
 
         // Inline action buttons
@@ -559,7 +559,7 @@ private final class VersionRowView: NSView {
 
         renameButton.isBordered = false
         renameButton.image = VectorIcons.icon(.edit, size: 12, template: true)
-        renameButton.contentTintColor = RedesignTheme.textSecondary
+        renameButton.contentTintColor = RedesignTheme.secondaryOnGlass
         renameButton.toolTip = "Bezeichnung bearbeiten"
         renameButton.target = self
         renameButton.action = #selector(renameClicked)
@@ -573,7 +573,7 @@ private final class VersionRowView: NSView {
         if canDelete {
             deleteButton.isBordered = false
             deleteButton.image = VectorIcons.icon(.trash, size: 12, template: true)
-            deleteButton.contentTintColor = RedesignTheme.danger
+            deleteButton.contentTintColor = RedesignTheme.dangerOnGlass
             deleteButton.toolTip = "Version löschen"
             deleteButton.target = self
             deleteButton.action = #selector(deleteClicked)
@@ -669,7 +669,7 @@ private final class VersionRowView: NSView {
     private func applyColors() {
         let appearance = effectiveAppearance
         if isSelected {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
+            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.lens, for: appearance)
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.45), for: appearance)
             radioOuter.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
             radioInner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
@@ -681,7 +681,7 @@ private final class VersionRowView: NSView {
             radioInner.layer?.backgroundColor = NSColor.clear.cgColor
         }
 
-        currentBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
+        currentBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.lens, for: appearance)
         rootBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
     }
 

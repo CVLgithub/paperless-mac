@@ -27,7 +27,7 @@ final class SidebarUserButton: PlainButton {
     private var shown: Content?
 
     init() {
-        super.init(cornerRadius: RedesignTheme.radiusSM)
+        super.init(cornerRadius: 11)
         avatar.wantsLayer = true
         avatar.layer?.cornerRadius = Self.avatarSize / 2
         addSubview(avatar)
@@ -80,15 +80,15 @@ final class SidebarUserButton: PlainButton {
         let isActive = shown?.isActive == true
         func color(_ color: NSColor) -> CGColor { RedesignTheme.resolveCGColor(color, for: effectiveAppearance) }
         if isActive {
-            layer?.backgroundColor = color(isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft)
+            layer?.backgroundColor = color(isHovered ? RedesignTheme.lensHover : RedesignTheme.lens)
         } else {
-            layer?.backgroundColor = isHovered ? color(RedesignTheme.bgPill) : NSColor.clear.cgColor
+            layer?.backgroundColor = isHovered ? color(RedesignTheme.hoverOnGlass) : NSColor.clear.cgColor
         }
         avatar.layer?.backgroundColor = color(isActive ? RedesignTheme.bgSurface : RedesignTheme.bgSurfaceSubtle)
         avatar.layer?.borderWidth = isActive ? 1.5 : 1
         avatar.layer?.borderColor = color(isActive ? RedesignTheme.accent : RedesignTheme.borderSubtle)
-        initialsLabel.textColor = isActive ? RedesignTheme.accentText : RedesignTheme.textPrimary
-        nameLabel.textColor = isActive ? RedesignTheme.accentText : RedesignTheme.textPrimary
-        icon.contentTintColor = isActive ? RedesignTheme.accentText : RedesignTheme.textSecondary
+        initialsLabel.textColor = isActive ? RedesignTheme.accentOnGlass : RedesignTheme.textPrimary
+        nameLabel.textColor = isActive ? RedesignTheme.accentOnGlass : RedesignTheme.textPrimary
+        icon.contentTintColor = isActive ? RedesignTheme.accentOnGlass : RedesignTheme.secondaryOnGlass
     }
 }

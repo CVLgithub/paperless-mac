@@ -21,7 +21,7 @@ final class GlassStyleTests: XCTestCase {
                 for kind in GlassKind.allCases {
                     for ground in grounds(kind, isDark: isDark, mode: mode) {
                         let context = "\(kind) \(mode) dark: \(isDark)"
-                        for text in [ink.primary, ink.secondary, ink.accent, ink.danger] {
+                        for text in [ink.primary, ink.secondary, ink.accent, ink.danger, ink.warning, ink.success] {
                             XCTAssertGreaterThanOrEqual(text.contrast(to: ground), 4.5, context)
                         }
                         XCTAssertGreaterThanOrEqual(ink.accent.contrast(to: ink.lens.over(ground)), 4.5, context)
@@ -60,6 +60,12 @@ final class GlassStyleTests: XCTestCase {
         XCTAssertEqual(GlassColor(0xFFFFFF).contrast(to: GlassColor(0x000000)), 21, accuracy: 0.001)
         XCTAssertEqual(GlassColor(0x767676).contrast(to: GlassColor(0xFFFFFF)), 4.54, accuracy: 0.01)
         XCTAssertEqual(GlassColor.black(0.5).over(.white(1)), GlassColor(red: 0.5, green: 0.5, blue: 0.5))
+        // Two layers above each other look like their mixture, whatever lies below.
+        let hover = GlassColor.white(0.45), tint = GlassKind.bar.tint(isDark: true), paper = GlassColor(0xD9480F)
+        let both = hover.over(tint).over(paper), each = hover.over(tint.over(paper))
+        XCTAssertEqual(both.red, each.red, accuracy: 1e-9)
+        XCTAssertEqual(both.blue, each.blue, accuracy: 1e-9)
+        XCTAssertEqual(GlassColor.black(0).over(.black(0)).alpha, 0)
     }
 
     func testSystemSettingsWinOverTheSwitch() {

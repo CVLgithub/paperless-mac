@@ -40,7 +40,7 @@ final class DocumentViewerView: NSView {
 
     private let pdfView = PDFView()
     private let strip = PageStripView()
-    private let pill: ViewerPillView
+    private let pill = ViewerPillView()
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
     // Built only for documents that need them.
     private var banner: VersionBannerView?
@@ -48,11 +48,10 @@ final class DocumentViewerView: NSView {
     private var passwordCard: PasswordCardView?
     private var lockedDocument: (document: PDFDocument, file: URL)?
 
-    init(isGlassEnabled: Bool) {
-        pill = ViewerPillView(isGlassEnabled: isGlassEnabled)
+    init() {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = RedesignTheme.radiusXL
+        layer?.cornerRadius = GlassRadius.stage
         layer?.masksToBounds = true
         layer?.borderWidth = 1
 
@@ -96,10 +95,6 @@ final class DocumentViewerView: NSView {
     }
 
     override var isFlipped: Bool { true }
-
-    func updateGlass(_ enabled: Bool) {
-        pill.surface.glass.isGlassEnabled = enabled
-    }
 
     // MARK: - Layout
 
@@ -375,24 +370,14 @@ private final class ViewerPillView: NSView {
     private static let zoomFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
     private static let buttonSize: CGFloat = 28
     private static let zoomWidth: CGFloat = 56
+    /// As far from the ends as from top and bottom, so that the round buttons share the centre of the ends.
+    private static let inset = (height - buttonSize) / 2
 
     var onZoom: ((CGFloat) -> Void)?
     var onFit: (() -> Void)?
     var onFullScreen: (() -> Void)?
 
-    let surface = FloatingSurfaceView(
-        cornerRadius: ViewerPillView.height / 2,
-        shadow: RedesignTheme.Shadow.floating,
-        glass: GlassSurfaceView(
-            material: .hudWindow,
-            blendingMode: .withinWindow,
-            glassTint: RedesignTheme.bgGlassStrong,
-            solidFallback: RedesignTheme.bgGlassStrongSolid,
-            borderColor: RedesignTheme.borderSubtle,
-            cornerRadius: ViewerPillView.height / 2,
-            showsBorder: true
-        )
-    )
+    private let surface = FloatingSurfaceView(kind: .bar, shadow: .floating, cornerRadius: ViewerPillView.height / 2)
     private let zoomOutButton = PillGroupItemButton(icon: .minus, iconSize: 13)
     private let zoomButton = NSButton()
     private let zoomInButton = PillGroupItemButton(icon: .plus, iconSize: 13)
@@ -401,10 +386,10 @@ private final class ViewerPillView: NSView {
     private let fullScreenButton = PillGroupItemButton(icon: .fitPage, iconSize: 15)
     private var shown: (page: Int, count: Int, percent: Int)?
 
-    init(isGlassEnabled: Bool) {
+    init() {
         super.init(frame: .zero)
-        surface.glass.isGlassEnabled = isGlassEnabled
         addSubview(surface)
+        for button in [zoomOutButton, zoomInButton, fullScreenButton] { button.isOnGlass = true }
 
         func configure(_ button: NSButton, _ name: String, _ action: Selector) {
             button.toolTip = name
@@ -420,7 +405,7 @@ private final class ViewerPillView: NSView {
         configure(zoomButton, "An Fenster anpassen", #selector(fitClicked))
         surface.addSubview(divider)
         pageLabel.font = Self.textFont
-        pageLabel.textColor = RedesignTheme.textSecondary
+        pageLabel.textColor = RedesignTheme.secondaryOnGlass
         pageLabel.alignment = .center
         surface.addSubview(pageLabel)
     }
@@ -446,7 +431,7 @@ private final class ViewerPillView: NSView {
     private var pageWidth: CGFloat { ValueStyle.width(of: pageLabel.stringValue, font: Self.textFont) }
 
     var preferredWidth: CGFloat {
-        8 + Self.buttonSize + Self.zoomWidth + Self.buttonSize + 10 + 1 + 12 + pageWidth + 8 + Self.buttonSize + 8
+        2 * Self.inset + 3 * Self.buttonSize + Self.zoomWidth + 10 + 1 + 12 + pageWidth + 8
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -457,7 +442,7 @@ private final class ViewerPillView: NSView {
     override func layout() {
         super.layout()
         surface.frame = bounds
-        var x: CGFloat = 8
+        var x = Self.inset
         func put(_ view: NSView, width: CGFloat, height: CGFloat, gap: CGFloat = 0) {
             view.frame = roundedToPixels(NSRect(x: x, y: (bounds.height - height) / 2, width: width, height: height))
             x += width + gap

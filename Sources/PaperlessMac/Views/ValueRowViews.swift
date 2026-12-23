@@ -206,7 +206,7 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
         field.cell?.isScrollable = true
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
             .font: ValueStyle.labelFont,
-            .foregroundColor: RedesignTheme.textTertiary,
+            .foregroundColor: RedesignTheme.secondaryOnGlass,
             .paragraphStyle: style == .pill ? NSParagraphStyle.default : Self.rightAligned
         ])
         field.delegate = self
@@ -358,7 +358,7 @@ final class DateValueView: TextValueView, NSPopoverDelegate {
         calendarButton.isBordered = false
         calendarButton.image = VectorIcons.icon(.calendar, size: 13, template: true)
         calendarButton.imagePosition = .imageOnly
-        calendarButton.contentTintColor = RedesignTheme.textSecondary
+        calendarButton.contentTintColor = RedesignTheme.secondaryOnGlass
         calendarButton.toolTip = "Kalender öffnen"
         calendarButton.setAccessibilityLabel("Kalender für \(accessibilityLabel) öffnen")
         calendarButton.target = self
@@ -396,7 +396,7 @@ final class DateValueView: TextValueView, NSPopoverDelegate {
 
     private func markValidity() {
         let isRight = text.isEmpty ? isOptional : GermanDateInput.isValid(iso: isoValue)
-        let color = isRight ? RedesignTheme.textPrimary : RedesignTheme.danger
+        let color = isRight ? RedesignTheme.textPrimary : RedesignTheme.dangerOnGlass
         if field.textColor !== color { field.textColor = color }
     }
 
@@ -420,7 +420,7 @@ final class DateValueView: TextValueView, NSPopoverDelegate {
                 if isFinal { self.popover?.performClose(nil) }
             }
         )
-        let popover = NSPopover()
+        let popover = GlassPopover()
         popover.contentViewController = content
         popover.behavior = .transient
         popover.delegate = self
@@ -585,7 +585,7 @@ final class ValueRowView: NSView {
         label = NSTextField(labelWithString: title)
         super.init(frame: .zero)
         label.font = ValueStyle.labelFont
-        label.textColor = RedesignTheme.textSecondary
+        label.textColor = RedesignTheme.secondaryOnGlass
         label.lineBreakMode = .byTruncatingTail
         label.toolTip = title
         addSubview(label)
@@ -703,7 +703,7 @@ final class TitleEditorView: NSView, NSTextFieldDelegate {
         field.textColor = RedesignTheme.textPrimary
         field.maximumNumberOfLines = 0
         field.placeholderAttributedString = NSAttributedString(string: "Ohne Titel", attributes: [
-            .font: Self.font, .foregroundColor: RedesignTheme.textTertiary
+            .font: Self.font, .foregroundColor: RedesignTheme.secondaryOnGlass
         ])
         field.delegate = self
         field.setAccessibilityLabel("Dokumenttitel")

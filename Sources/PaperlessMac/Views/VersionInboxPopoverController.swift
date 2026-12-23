@@ -98,7 +98,7 @@ final class VersionInboxPopoverController: NSViewController {
             stateSpinner.isHidden = true
             stateIconCircle.isHidden = false
             stateIconView.image = VectorIcons.icon(.warning, size: 18, template: true)
-            stateIconView.contentTintColor = RedesignTheme.danger
+            stateIconView.contentTintColor = RedesignTheme.dangerOnGlass
             stateTitleLabel.stringValue = "Fehler beim Laden"
             stateSubtitleLabel.stringValue = errorMsg
             retryButton.isHidden = false
@@ -109,7 +109,7 @@ final class VersionInboxPopoverController: NSViewController {
             stateSpinner.isHidden = true
             stateIconCircle.isHidden = false
             stateIconView.image = VectorIcons.icon(.layers, size: 18, template: true)
-            stateIconView.contentTintColor = RedesignTheme.textSecondary
+            stateIconView.contentTintColor = RedesignTheme.secondaryOnGlass
             stateTitleLabel.stringValue = "Keine Versionsänderungen"
             stateSubtitleLabel.stringValue = "Dokumente mit mehreren Versionen erscheinen hier automatisch."
             retryButton.isHidden = true
@@ -159,7 +159,7 @@ final class VersionInboxPopoverController: NSViewController {
         headerView.addSubview(unreadPill)
 
         unreadPillLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        unreadPillLabel.textColor = RedesignTheme.accentText
+        unreadPillLabel.textColor = RedesignTheme.accentOnGlass
         unreadPillLabel.translatesAutoresizingMaskIntoConstraints = false
         unreadPill.addSubview(unreadPillLabel)
 
@@ -170,7 +170,7 @@ final class VersionInboxPopoverController: NSViewController {
         markAllButton.imagePosition = .imageLeading
         markAllButton.title = " Alle gelesen"
         markAllButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        markAllButton.contentTintColor = RedesignTheme.accentText
+        markAllButton.contentTintColor = RedesignTheme.accentOnGlass
         markAllButton.toolTip = "Alle als gelesen markieren"
         markAllButton.target = self
         markAllButton.action = #selector(markAllClicked)
@@ -181,7 +181,7 @@ final class VersionInboxPopoverController: NSViewController {
         refreshButton.wantsLayer = true
         refreshButton.layer?.cornerRadius = 8
         refreshButton.image = VectorIcons.icon(.refresh, size: 13, template: true)
-        refreshButton.contentTintColor = RedesignTheme.textSecondary
+        refreshButton.contentTintColor = RedesignTheme.secondaryOnGlass
         refreshButton.toolTip = "Aktualisieren"
         refreshButton.target = self
         refreshButton.action = #selector(refreshClicked)
@@ -290,7 +290,7 @@ final class VersionInboxPopoverController: NSViewController {
         stack.addArrangedSubview(stateTitleLabel)
 
         stateSubtitleLabel.font = NSFont.systemFont(ofSize: 12)
-        stateSubtitleLabel.textColor = RedesignTheme.textSecondary
+        stateSubtitleLabel.textColor = RedesignTheme.secondaryOnGlass
         stateSubtitleLabel.alignment = .center
         stateSubtitleLabel.preferredMaxLayoutWidth = 260
         stack.addArrangedSubview(stateSubtitleLabel)
@@ -321,7 +321,7 @@ final class VersionInboxPopoverController: NSViewController {
     private func applyColors() {
         let appearance = view.effectiveAppearance
         headerDivider.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
-        unreadPill.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
+        unreadPill.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.lens, for: appearance)
         stateIconCircle.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgPill, for: appearance)
     }
 
@@ -404,13 +404,13 @@ private final class VersionInboxRowView: NSView {
         versionPill.translatesAutoresizingMaskIntoConstraints = false
 
         versionIcon.image = VectorIcons.icon(.layers, size: 10, template: true)
-        versionIcon.contentTintColor = item.unread ? RedesignTheme.accentText : RedesignTheme.textSecondary
+        versionIcon.contentTintColor = item.unread ? RedesignTheme.accentOnGlass : RedesignTheme.secondaryOnGlass
         versionIcon.translatesAutoresizingMaskIntoConstraints = false
         versionPill.addSubview(versionIcon)
 
         versionLabel.stringValue = "v\(item.versionCount)"
         versionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        versionLabel.textColor = item.unread ? RedesignTheme.accentText : RedesignTheme.textSecondary
+        versionLabel.textColor = item.unread ? RedesignTheme.accentOnGlass : RedesignTheme.secondaryOnGlass
         versionLabel.translatesAutoresizingMaskIntoConstraints = false
         versionPill.addSubview(versionLabel)
 
@@ -429,7 +429,7 @@ private final class VersionInboxRowView: NSView {
         if let vLabel = item.latestVersionLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !vLabel.isEmpty {
             labelTextField.stringValue = vLabel
             labelTextField.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-            labelTextField.textColor = RedesignTheme.textSecondary
+            labelTextField.textColor = RedesignTheme.secondaryOnGlass
             labelTextField.lineBreakMode = .byTruncatingTail
             labelTextField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             metaRow.addArrangedSubview(labelTextField)
@@ -438,7 +438,7 @@ private final class VersionInboxRowView: NSView {
         if let added = item.latestAdded, !added.isEmpty {
             dateLabel.stringValue = DateFormatting.formatMediumGermanDate(added)
             dateLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-            dateLabel.textColor = RedesignTheme.textTertiary
+            dateLabel.textColor = RedesignTheme.secondaryOnGlass
             dateLabel.setContentHuggingPriority(.required, for: .horizontal)
             metaRow.addArrangedSubview(dateLabel)
         }
@@ -447,7 +447,7 @@ private final class VersionInboxRowView: NSView {
 
         markReadButton.isBordered = false
         markReadButton.image = VectorIcons.icon(.check, size: 13, template: true)
-        markReadButton.contentTintColor = RedesignTheme.textSecondary
+        markReadButton.contentTintColor = RedesignTheme.secondaryOnGlass
         markReadButton.toolTip = "Als gelesen markieren"
         markReadButton.isHidden = !item.unread
         markReadButton.target = self
@@ -523,7 +523,7 @@ private final class VersionInboxRowView: NSView {
         }
 
         versionPill.layer?.backgroundColor = RedesignTheme.resolveCGColor(
-            item.unread ? RedesignTheme.accentSoft : RedesignTheme.bgPill,
+            item.unread ? RedesignTheme.lens : RedesignTheme.bgPill,
             for: appearance
         )
     }

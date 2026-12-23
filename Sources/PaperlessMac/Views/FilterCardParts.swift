@@ -356,7 +356,7 @@ final class FilterPopover: NSObject, NSPopoverDelegate {
         let wasOpenHere = popover?.isShown == true && anchor === view
         popover?.performClose(nil)
         guard !wasOpenHere else { return }
-        let new = NSPopover()
+        let new = GlassPopover()
         new.contentViewController = content()
         new.behavior = .transient
         new.delegate = self
@@ -452,10 +452,10 @@ final class FilterListController: NSViewController, FilterPopoverContent, NSTabl
         scroll.borderType = .noBorder
 
         hint.font = NSFont.systemFont(ofSize: 11)
-        hint.textColor = RedesignTheme.textTertiary
+        hint.textColor = RedesignTheme.secondaryOnGlass
         hint.stringValue = options.canExclude ? "Rechtsklick schließt aus" : ""
         emptyLabel.font = NSFont.systemFont(ofSize: 12)
-        emptyLabel.textColor = RedesignTheme.textTertiary
+        emptyLabel.textColor = RedesignTheme.secondaryOnGlass
         clearButton.toolTip = "Auswahl aufheben"
         clearButton.target = self
         clearButton.action = #selector(clearClicked)
@@ -640,7 +640,7 @@ private final class FilterChoiceCell: NSView {
         let isExcluded = state == .excluded
         var attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12.5, weight: .medium),
-            .foregroundColor: isExcluded ? RedesignTheme.danger : RedesignTheme.textPrimary
+            .foregroundColor: isExcluded ? RedesignTheme.dangerOnGlass : RedesignTheme.textPrimary
         ]
         if isExcluded { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         label.attributedStringValue = NSAttributedString(string: entry?.title ?? "", attributes: attributes)

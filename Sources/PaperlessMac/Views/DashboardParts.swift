@@ -317,6 +317,11 @@ final class DashboardSectionView: NSView {
 
     // MARK: - Cards
 
+    /// Where the card of a document is seen in the window, if it is.
+    func cardFrame(ofDocument id: Int) -> NSRect? {
+        cards.first { !$0.view.isHidden && $0.shownDocumentID == id }?.sheetFrameInWindow
+    }
+
     /// Known cards only show another document; those without one wait hidden for a wider window.
     private func updateCards() {
         guard isNearby, bounds.width > 100 else { return }
