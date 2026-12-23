@@ -15,7 +15,7 @@ final class SidebarUserButton: PlainButton {
 
     static let height: CGFloat = 40
     private static let avatarSize: CGFloat = 28
-    private static let iconSize: CGFloat = 16
+    private static let iconSize: CGFloat = 18
     private static let padding: CGFloat = 9
     private static let nameFont = NSFont.systemFont(ofSize: 13, weight: .medium)
     private static let initialsFont = NSFont.systemFont(ofSize: 11, weight: .bold)
@@ -25,8 +25,11 @@ final class SidebarUserButton: PlainButton {
     private let nameLabel = NSTextField(labelWithString: "")
     private let icon = NSImageView()
     private var shown: Content?
+    /// Width in the open sidebar. Name and icon keep their places when it gets narrow, the edge passes them.
+    private let fullWidth: CGFloat
 
-    init() {
+    init(fullWidth: CGFloat) {
+        self.fullWidth = fullWidth
         super.init(cornerRadius: 11)
         avatar.wantsLayer = true
         avatar.layer?.cornerRadius = Self.avatarSize / 2
@@ -37,7 +40,6 @@ final class SidebarUserButton: PlainButton {
         nameLabel.font = Self.nameFont
         nameLabel.lineBreakMode = .byTruncatingTail
         addSubview(nameLabel)
-        icon.image = VectorIcons.icon(.sliders, size: Self.iconSize, template: true)
         addSubview(icon)
     }
 
@@ -45,11 +47,21 @@ final class SidebarUserButton: PlainButton {
 
     func show(_ content: Content) {
         guard content != shown else { return }
+        let former = shown
         shown = content
         initialsLabel.setText(content.initials)
         nameLabel.setText(content.name)
-        nameLabel.setIsHidden(content.isCollapsed)
-        icon.setIsHidden(content.isCollapsed)
+        if former?.isActive != content.isActive {
+            icon.image = VectorIcons.icon(.navSettings, size: Self.iconSize, stroke: 1.35, isActive: content.isActive)
+        }
+        if former?.isCollapsed != content.isCollapsed {
+            let isAnimated = former != nil && window?.isVisible == true && !Motion.isReduced
+            for view in [nameLabel, icon] {
+                SidebarText.show(
+                    !content.isCollapsed, view, end: frame.minX + view.frame.maxX, isAnimated: isAnimated
+                )
+            }
+        }
         toolTip = "Einstellungen (⌘,)\n\(content.name)\n\(content.place)"
         setAccessibilityLabel("Einstellungen, \(content.name)")
         setAccessibilityHelp(content.place)
@@ -66,7 +78,7 @@ final class SidebarUserButton: PlainButton {
         let initialsHeight = ValueStyle.lineHeight(of: Self.initialsFont)
         initialsLabel.place(NSRect(x: 0, y: (size - initialsHeight) / 2, width: size, height: initialsHeight))
         icon.frame = roundedToPixels(NSRect(
-            x: bounds.width - Self.padding - Self.iconSize, y: middle - Self.iconSize / 2,
+            x: fullWidth - Self.padding - Self.iconSize, y: middle - Self.iconSize / 2,
             width: Self.iconSize, height: Self.iconSize
         ))
         let nameHeight = ValueStyle.lineHeight(of: Self.nameFont)

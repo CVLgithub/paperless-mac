@@ -80,8 +80,12 @@ enum Motion {
 
     /// Springs a layer to the frame it already has.
     static func springFrame(_ layer: CALayer, from old: CGRect, with spring: Spring) {
+        springFrame(layer, from: old, to: layer.frame, with: spring)
+    }
+
+    /// - Parameter new: The frame the layer already has.
+    static func springFrame(_ layer: CALayer, from old: CGRect, to new: CGRect, with spring: Spring) {
         let anchor = layer.anchorPoint
-        let new = layer.frame
         self.spring(layer, "bounds.size.width", from: old.width, to: new.width, with: spring)
         self.spring(layer, "bounds.size.height", from: old.height, to: new.height, with: spring)
         self.spring(
@@ -95,10 +99,12 @@ enum Motion {
     /// Springs the way a layer is drawn, compared to its place, which stays the same.
     /// - Parameters:
     ///   - start: Where it begins if it rests now.
+    ///   - isSeen: `start` is what the screen shows at the moment, also if the layer is on its way.
     ///   - shift: How far its place itself has just moved; the picture stays where it is.
     ///   - stays: Keeps the last picture until another movement begins.
     static func spring(
-        _ layer: CALayer, from start: SpringPose, to end: SpringPose = .atRest, shift: CGPoint = .zero, stays: Bool = false,
+        _ layer: CALayer, from start: SpringPose, isSeen: Bool = false, to end: SpringPose = .atRest,
+        shift: CGPoint = .zero, stays: Bool = false,
         with spring: Spring, completion: (() -> Void)? = nil
     ) {
         guard !isReduced else {
@@ -108,7 +114,7 @@ enum Motion {
         }
         let former = run(of: layer, poseKeyPath)
         var visible = start
-        if former != nil, let shown = layer.presentation()?.transform {
+        if former != nil, !isSeen, let shown = layer.presentation()?.transform {
             visible = SpringPose(scale: Double(shown.m11), x: Double(shown.m41), y: Double(shown.m42))
         }
         visible = SpringPose(scale: visible.scale, x: visible.x + Double(shift.x), y: visible.y + Double(shift.y))
@@ -140,7 +146,10 @@ enum Motion {
     // MARK: Fades
 
     /// Fades a layer to the opacity it already has.
-    static func fade(_ layer: CALayer, from start: CGFloat, to end: CGFloat, completion: (() -> Void)? = nil) {
+    static func fade(
+        _ layer: CALayer, from start: CGFloat, to end: CGFloat, delay: TimeInterval = 0, duration: TimeInterval = fadeDuration,
+        completion: (() -> Void)? = nil
+    ) {
         let key = self.key("opacity")
         let visible = layer.animation(forKey: key) == nil ? start : CGFloat(layer.presentation()?.opacity ?? Float(start))
         guard !isReduced, visible != end else {
@@ -151,7 +160,11 @@ enum Motion {
         let animation = CABasicAnimation(keyPath: "opacity")
         animation.fromValue = visible
         animation.toValue = end
-        animation.duration = fadeDuration * TimeInterval(max(0.3, min(1, abs(end - visible))))
+        animation.duration = duration * TimeInterval(max(0.3, min(1, abs(end - visible))))
+        if delay > 0 {
+            animation.beginTime = CACurrentMediaTime() + delay
+            animation.fillMode = .backwards
+        }
         animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
         CATransaction.begin()
         CATransaction.setCompletionBlock(completion)
@@ -221,14 +234,19 @@ class PresentableView: NSView {
 final class FadingPresenter {
     private let view: PresentableView
     /// Where the view comes from: points to the right of its place and above it.
-    private let travel: CGPoint
+    var travel: CGPoint
     private let scale: Double
+    private let spring: Spring
+    /// Without a fade the view leaves only once it has gone all its way, for example out of the window.
+    private let fades: Bool
     private var presence: Presence
 
     var isVisible: Bool { presence.isShown }
 
-    init(_ view: PresentableView, travel: CGPoint, scale: Double = 0.94) {
+    init(_ view: PresentableView, travel: CGPoint, scale: Double = 0.94, spring: Spring = .appear, fades: Bool = true) {
         self.view = view
+        self.spring = spring
+        self.fades = fades
         self.travel = travel
         self.scale = scale
         presence = Presence(isShown: !view.isHidden)
@@ -253,12 +271,20 @@ final class FadingPresenter {
         // Its size decides where the middle is.
         if visible, view.bounds.isEmpty { view.superview?.layoutSubtreeIfNeeded() }
         let away = Motion.pose(of: view, scale: scale, offset: travel)
+        guard fades else {
+            if visible {
+                Motion.spring(layer, from: wasHidden ? away : .atRest, with: spring, completion: finish)
+            } else {
+                Motion.spring(layer, from: .atRest, to: away, stays: true, with: spring, completion: finish)
+            }
+            return
+        }
         view.alphaValue = visible ? 1 : 0
         if visible {
             Motion.fade(layer, from: wasHidden ? 0 : 1, to: 1)
-            Motion.spring(layer, from: wasHidden ? away : .atRest, with: .appear, completion: finish)
+            Motion.spring(layer, from: wasHidden ? away : .atRest, with: spring, completion: finish)
         } else {
-            Motion.spring(layer, from: .atRest, to: away, stays: true, with: .appear)
+            Motion.spring(layer, from: .atRest, to: away, stays: true, with: spring)
             Motion.fade(layer, from: 1, to: 0, completion: finish)
         }
     }

@@ -9,7 +9,6 @@ enum VectorIcons {
         case inbox
         case files
         case bookmark
-        case sidebarToggle
         case chevronRight
         case chevronLeft
         case chevronDown
@@ -80,22 +79,45 @@ enum VectorIcons {
         // Figures on the dashboard
         case characters
         case barcode
+        // Sidebar: all of the same weight, as large as the eye sees them, with a filled form for the open page
+        case navHome
+        case navInbox
+        case navDocuments
+        case navCalendar
+        case navEvents
+        case navProblems
+        case navFavorite
+        case navTasks
+        case navTrash
+        case navMasterData
+        case navDocumentType
+        case navSettings
+        case navToggle
     }
 
     private struct CacheKey: Hashable {
         let name: Name
         let size: CGFloat
         let template: Bool
+        let stroke: CGFloat
+        let isActive: Bool
     }
 
     private static var cache: [CacheKey: NSImage] = [:]
 
     /// The same icon is always the same image object; callers must not change it.
-    static func icon(_ name: Name, size: CGFloat = 16, template: Bool = true) -> NSImage {
-        guard Thread.isMainThread else { return draw(name, size: size, template: template) }
-        let key = CacheKey(name: name, size: size, template: template)
+    /// - Parameters:
+    ///   - stroke: Width of the lines, if it is not the usual one.
+    ///   - isActive: The filled form, if the icon has one.
+    static func icon(
+        _ name: Name, size: CGFloat = 16, template: Bool = true, stroke: CGFloat? = nil, isActive: Bool = false
+    ) -> NSImage {
+        let key = CacheKey(
+            name: name, size: size, template: template, stroke: stroke ?? lineWidth(for: size), isActive: isActive
+        )
+        guard Thread.isMainThread else { return draw(key) }
         if let known = cache[key] { return known }
-        let image = draw(name, size: size, template: template)
+        let image = draw(key)
         cache[key] = image
         return image
     }
@@ -103,16 +125,28 @@ enum VectorIcons {
     /// 1.1 pt at 16 pt and below; large icons keep the proportions of the small ones.
     static func lineWidth(for size: CGFloat) -> CGFloat { max(1.1, size * 1.1 / 16) }
 
-    private static func draw(_ name: Name, size: CGFloat, template: Bool) -> NSImage {
-        let drawing = self.drawing(of: name)
+    private struct Paths {
+        var body: CGPath?
+        var lines: CGPath?
+        var dots: CGPath?
+        var cuts: CGPath?
+        var holes: CGPath?
+    }
+
+    private static func draw(_ key: CacheKey) -> NSImage {
+        let size = key.size, lineWidth = key.stroke
+        let drawing = (key.isActive ? activeDrawing(of: key.name) : nil) ?? self.drawing(of: key.name)
+        let body = drawing.body.flatMap { IconOutline($0) }
         let lines = drawing.lines.flatMap { IconOutline($0) }
         let dots = drawing.dots.flatMap { IconOutline($0) }
-        let lineWidth = Self.lineWidth(for: size)
-        func paths(scale: CGFloat) -> (lines: CGPath?, dots: CGPath?) {
-            (lines?.path(size: size, scale: scale, lineWidth: lineWidth), dots?.path(size: size, scale: scale, lineWidth: lineWidth))
+        let cuts = drawing.cuts.flatMap { IconOutline($0) }
+        let holes = drawing.holes.flatMap { IconOutline($0) }
+        func paths(scale: CGFloat) -> Paths {
+            func path(_ outline: IconOutline?) -> CGPath? { outline?.path(size: size, scale: scale, lineWidth: lineWidth) }
+            return Paths(body: path(body), lines: path(lines), dots: path(dots), cuts: path(cuts), holes: path(holes))
         }
         // Icons are drawn again for every row that scrolls into view, so the displays' paths are ready.
-        var ready: [CGFloat: (lines: CGPath?, dots: CGPath?)] = [:]
+        var ready: [CGFloat: Paths] = [:]
         for scale in Set(NSScreen.screens.map { $0.backingScaleFactor }) { ready[scale] = paths(scale: scale) }
         let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { [ready] _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
@@ -127,6 +161,13 @@ enum VectorIcons {
             context.setLineWidth(lineWidth)
             context.setLineCap(.round)
             context.setLineJoin(.round)
+            // What is cut out must not reach what lies below the icon.
+            let hasCuts = shapes.cuts != nil || shapes.holes != nil
+            if hasCuts { context.beginTransparencyLayer(auxiliaryInfo: nil) }
+            if let body = shapes.body {
+                context.addPath(body)
+                context.drawPath(using: .fillStroke)
+            }
             if let lines = shapes.lines {
                 context.addPath(lines)
                 context.strokePath()
@@ -135,25 +176,89 @@ enum VectorIcons {
                 context.addPath(dots)
                 context.fillPath()
             }
+            if hasCuts {
+                context.setBlendMode(.clear)
+                if let cuts = shapes.cuts {
+                    context.addPath(cuts)
+                    context.strokePath()
+                }
+                if let holes = shapes.holes {
+                    context.addPath(holes)
+                    context.fillPath()
+                }
+                context.endTransparencyLayer()
+            }
             return true
         }
-        image.isTemplate = template
+        image.isTemplate = key.template
         return image
     }
 
     /// For the check of the demo: outlines that cannot be read would leave a button empty.
     static var unreadableNames: [Name] {
         Name.allCases.filter { name in
-            let drawing = self.drawing(of: name)
-            let texts = [drawing.lines, drawing.dots].compactMap { $0 }
-            return texts.isEmpty || texts.contains { IconOutline($0) == nil }
+            [drawing(of: name), activeDrawing(of: name)].compactMap { $0 }.contains { drawing in
+                let texts = [drawing.body, drawing.lines, drawing.dots, drawing.cuts, drawing.holes].compactMap { $0 }
+                return texts.isEmpty || texts.contains { IconOutline($0) == nil }
+            }
         }
     }
 
-    /// Outlines as described in `IconOutline`: `lines` are stroked, `dots` filled.
+    /// Outlines as described in `IconOutline`. `lines` are stroked, `dots` filled and the `body` both, so that
+    /// it is as large as the outline alone. `cuts` are lines and `holes` dots taken out of all this again.
     private struct Drawing {
+        var body: String?
         var lines: String?
         var dots: String?
+        var cuts: String?
+        var holes: String?
+    }
+
+    /// Forms for the page that is open.
+    private static func activeDrawing(of name: Name) -> Drawing? {
+        switch name {
+        case .navHome:
+            return Drawing(body: "R1.5 M2.5 6.75 L8 2 L13.5 6.75 V13.75 H2.5 Z", cuts: "R0.75 M6.25 14.75 V10 H9.75 V14.75")
+        case .navInbox:
+            return Drawing(
+                body: "R2 M2.25 2.5 H13.75 V13.5 H2.25 Z", cuts: "R1 M1 9 H5.25 L6.5 11 H9.5 L10.75 9 H15"
+            )
+        case .navDocuments:
+            return Drawing(
+                body: "R1.5 M2.25 4.75 H10.25 V14 H2.25 Z", lines: "R1.75 M5.25 2 H13.25 V11.25",
+                cuts: "M4.75 8 H7.75 M4.75 10.75 H7.75"
+            )
+        case .navCalendar:
+            return Drawing(
+                body: "R2 M2.25 3.25 H13.75 V13.75 H2.25 Z", lines: "M5.25 1.75 V3.25 M10.75 1.75 V3.25",
+                cuts: "M1 6.75 H15", holes: "O10.5 10.25 1.15"
+            )
+        case .navEvents:
+            return Drawing(body: "O8 8 6", cuts: "M8 4.5 V8 L10.5 9.5")
+        case .navProblems:
+            return Drawing(body: "R1.75 M8 1.75 L14.5 13.5 H1.5 Z", cuts: "M8 6 V9", holes: "O8 11.25 0.85")
+        case .navFavorite:
+            return Drawing(body: "R1.75 M3.75 2.25 H12.25 R0.5 V13.75 L8 10.75 L3.75 13.75 R1.75 Z")
+        case .navTasks:
+            return Drawing(body: "R2.5 M2.25 2.25 H13.75 V13.75 H2.25 Z", cuts: "R0 M5.25 8.25 L7.25 10.25 L10.75 5.75")
+        case .navTrash:
+            return Drawing(
+                body: "M3.5 4.25 R1.75 L4.25 14 H11.75 R0 L12.5 4.25 Z",
+                lines: "M2.25 4.25 H13.75 R1 M5.75 4.25 V2 H10.25 V4.25", cuts: "M6.75 7.25 V11 M9.25 7.25 V11"
+            )
+        case .navMasterData:
+            return Drawing(body: "R1.5 M2.25 2.25 H7.5 L13.9 8.65 L8.65 13.9 L2.25 7.5 Z", holes: "O5.4 5.4 1.1")
+        case .navDocumentType:
+            return Drawing(
+                body: "R1.5 M3.25 2 R0.75 H9.25 L12.75 5.5 R1.5 V14 H3.25 Z", cuts: "M5.75 8 H10.25 M5.75 11 H8.75"
+            )
+        case .navSettings:
+            return Drawing(body: "O10.25 5 2 O5.75 11 2", lines: "M1.75 5 H8.25 M12.25 5 H14.25 M1.75 11 H3.75 M7.75 11 H14.25")
+        case .navToggle:
+            return Drawing(body: "R2.25 M1.75 2.75 R0 H6 V13.25 R2.25 H1.75 Z", lines: "R2.25 M1.75 2.75 H14.25 V13.25 H1.75 Z")
+        default:
+            return nil
+        }
     }
 
     private static func drawing(of name: Name) -> Drawing {
@@ -170,8 +275,6 @@ enum VectorIcons {
             return Drawing(lines: "R1.5 M2.5 3.5 H10.5 V14.5 H2.5 Z M4.75 1.5 H13.5 V12.25")
         case .bookmark:
             return Drawing(lines: "R1.5 M3.5 1.5 H12.5 R0 V14.5 L8 11.5 L3.5 14.5 R1.5 Z")
-        case .sidebarToggle:
-            return Drawing(lines: "R2 M1.5 2.5 H14.5 V13.5 H1.5 Z M5.5 2.5 V13.5")
         case .chevronRight:
             return Drawing(lines: "M5.5 3 L10.5 8 L5.5 13")
         case .chevronLeft:
@@ -334,6 +437,43 @@ enum VectorIcons {
             return Drawing(lines: "M5.5 2.5 L2 6 L5.5 9.5 M2 6 H10 C12.4 6 14 7.6 14 9.75 C14 11.9 12.4 13.5 10 13.5 H5.5")
         case .redo:
             return Drawing(lines: "M10.5 2.5 L14 6 L10.5 9.5 M14 6 H6 C3.6 6 2 7.6 2 9.75 C2 11.9 3.6 13.5 6 13.5 H10.5")
+        case .navHome:
+            return Drawing(lines: "R1.5 M2.5 6.75 L8 2 L13.5 6.75 V13.75 H2.5 Z R0.75 M6.25 13.75 V9.75 H9.75 V13.75")
+        case .navInbox:
+            return Drawing(lines: "R2 M2.25 2.5 H13.75 V13.5 H2.25 Z R1 M2.25 9 H5.25 L6.5 11 H9.5 L10.75 9 H13.75")
+        case .navDocuments:
+            return Drawing(
+                lines: "R1.5 M2.25 4.75 H10.25 V14 H2.25 Z R1.75 M5.25 2 H13.25 V11.25 M4.75 8 H7.75 M4.75 10.75 H7.75"
+            )
+        case .navCalendar:
+            return Drawing(
+                lines: "R2 M2.25 3.25 H13.75 V13.75 H2.25 Z M2.25 6.75 H13.75 M5.25 1.75 V4.25 M10.75 1.75 V4.25",
+                dots: "O10.5 10.25 1.15"
+            )
+        case .navEvents:
+            return Drawing(lines: "O8 8 6 M8 4.5 V8 L10.5 9.5")
+        case .navProblems:
+            return Drawing(lines: "R1.75 M8 1.75 L14.5 13.5 H1.5 Z M8 6 V9", dots: "O8 11.25 0.85")
+        case .navFavorite:
+            return Drawing(lines: "R1.75 M3.75 2.25 H12.25 R0.5 V13.75 L8 10.75 L3.75 13.75 R1.75 Z")
+        case .navTasks:
+            return Drawing(lines: "R2.5 M2.25 2.25 H13.75 V13.75 H2.25 Z R0 M5.25 8.25 L7.25 10.25 L10.75 5.75")
+        case .navTrash:
+            return Drawing(
+                lines: "M2.25 4.25 H13.75 R1 M5.75 4.25 V2 H10.25 V4.25 R1.75 M3.5 4.25 L4.25 14 H11.75 L12.5 4.25 "
+                + "M6.75 7.25 V11 M9.25 7.25 V11")
+        case .navMasterData:
+            return Drawing(lines: "R1.5 M2.25 2.25 H7.5 L13.9 8.65 L8.65 13.9 L2.25 7.5 Z", dots: "O5.4 5.4 1.1")
+        case .navDocumentType:
+            return Drawing(
+                lines: "R1.5 M3.25 2 R0.75 H9.25 L12.75 5.5 R1.5 V14 H3.25 Z M5.75 8 H10.25 M5.75 11 H8.75"
+            )
+        case .navSettings:
+            return Drawing(
+                lines: "O10.25 5 2 O5.75 11 2 M1.75 5 H8.25 M12.25 5 H14.25 M1.75 11 H3.75 M7.75 11 H14.25"
+            )
+        case .navToggle:
+            return Drawing(lines: "R2.25 M1.75 2.75 H14.25 V13.25 H1.75 Z M6 2.75 V13.25")
         case .characters:
             return Drawing(lines: "M1.5 2.5 H7.5 M10.5 2.5 H14.5 M1.5 6 H4.5 M7.5 6 H14.5 M1.5 9.5 H10.5 M1.5 13 H7.5")
         case .barcode:

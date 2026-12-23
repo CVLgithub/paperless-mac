@@ -43,6 +43,18 @@ public struct Spring: Equatable {
             * ((decay - factor * swing) * cos(swing * time) + (decay * factor + swing) * sin(swing * time))
     }
 
+    /// Seconds until this share of the way is done for the first time. Never longer than the whole way takes.
+    public func time(toReach share: Double) -> Double {
+        guard share > 0 else { return 0 }
+        // Up to its first turn the movement only goes forward.
+        var early = 0.0, late = Double.pi / swing
+        for _ in 0..<30 {
+            let middle = (early + late) / 2
+            if progress(at: middle) < min(share, 1) { early = middle } else { late = middle }
+        }
+        return late
+    }
+
     /// Seconds until less than a thousandth of the way is left.
     public func settlingTime(speed: Double = 0) -> Double {
         let factor = (damping * frequency - speed) / swing
@@ -136,6 +148,39 @@ public struct SpringPose: Equatable {
     /// A pressed button gets at most 4 % smaller and never by more than 4 points.
     public static func pressedScale(width: CGFloat) -> Double {
         width > 0 ? max(0.96, 1 - 4 / Double(width)) : 1
+    }
+}
+
+/// Text beside an edge that passes it, like the names in a sidebar that gets narrow: it is gone before
+/// the edge would cut it off, and comes back only once there is room again.
+public struct EdgeFade: Equatable {
+    public let delay: Double
+    public let duration: Double
+
+    static let longest = 0.14
+    /// Two or three pictures of the display; anything shorter is a jump.
+    static let shortest = 0.04
+
+    /// - Parameter textEnd: Right end of the text, on the same scale as the places of the edge.
+    public static func compute(textEnd: Double, edgeFrom start: Double, to end: Double, with spring: Spring) -> EdgeFade {
+        guard end != start else { return EdgeFade(delay: 0, duration: longest) }
+        let passage = spring.time(toReach: (textEnd - start) / (end - start))
+        return end < start
+            ? EdgeFade(delay: 0, duration: min(longest, max(shortest, passage)))
+            : EdgeFade(delay: passage, duration: longest)
+    }
+}
+
+/// What a card does if the layout has given it another place.
+public enum LayoutStep: Equatable {
+    case stays, glides
+    /// It is in another row now. On its way there it would fly across the others.
+    case appears
+
+    public static func between(_ old: CGRect, _ new: CGRect) -> LayoutStep {
+        if abs(new.midY - old.midY) > min(old.height, new.height) / 2 { return .appears }
+        let changes = [new.minX - old.minX, new.minY - old.minY, new.width - old.width, new.height - old.height]
+        return changes.contains { abs($0) > 0.01 } ? .glides : .stays
     }
 }
 

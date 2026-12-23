@@ -128,7 +128,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private let rootView = DetailRootView()
     private let viewer = DocumentViewerView()
     private let inspector = FloatingSurfaceView(kind: .panel, shadow: .panel, cornerRadius: GlassRadius.stage)
-    private lazy var inspectorPresenter = FadingPresenter(inspector, travel: CGPoint(x: 24, y: 0), scale: 1)
+    /// It comes in from the edge of the window and leaves there, side by side with the edge of the document.
+    private lazy var inspectorPresenter = FadingPresenter(inspector, travel: .zero, scale: 1, spring: .shell, fades: false)
 
     // Details page
     private let detailsScroll = OverlayScrollView()
@@ -373,16 +374,39 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
     private func updateInspectorVisibility() {
         let next = (isOpen: state.isInspectorOpen, isFloating: state.isInspectorFloating)
-        if let shown = shownInspector, shown == next { return }
+        let former = shownInspector
+        if let shown = former, shown == next { return }
         shownInspector = next
+        let turns = former.map { $0.isOpen != next.isOpen } ?? false
+        let trace = turns ? LayoutTrace(of: viewer) : nil
         // Above the document it shows the pages below it, in a column of its own the desktop.
         inspector.glass.blending = next.isFloating ? .withinWindow : .behindWindow
         inspector.cornerRadius = next.isFloating
             ? GlassRadius.inner(of: GlassRadius.stage, distance: DetailLayout.floatingInset)
             : GlassRadius.stage
         view.needsLayout = true
+        if turns, view.window != nil { view.layoutSubtreeIfNeeded() }
+        // Beyond the edge of the window, with its shadow.
+        inspectorPresenter.travel.x = view.bounds.maxX - inspector.frame.minX + GlassShadow.panel.margin
         inspectorPresenter.setVisible(next.isOpen)
+        if turns { fadePages(isOpen: next.isOpen) }
+        trace?.glide(with: .shell)
         scheduleVisibilityCheck()
+    }
+
+    /// What is written in the inspector fades first when it leaves, and comes back when half of it is in the window.
+    private func fadePages(isOpen: Bool) {
+        let way = Double(inspectorPresenter.travel.x)
+        let fade = isOpen
+            ? EdgeFade.compute(textEnd: way / 2, edgeFrom: 0, to: way, with: .shell)
+            : EdgeFade.compute(textEnd: way * 3 / 4, edgeFrom: way, to: 0, with: .shell)
+        for page in inspector.glass.subviews where !(page is NSVisualEffectView) {
+            // Another page may be chosen while the inspector is closed.
+            let isLeaving = !isOpen && !page.isHidden
+            page.alphaValue = isLeaving ? 0 : 1
+            guard view.window?.isVisible == true, !page.isHidden, let layer = page.layer else { continue }
+            Motion.fade(layer, from: isOpen ? 0 : 1, to: isOpen ? 1 : 0, delay: fade.delay, duration: fade.duration)
+        }
     }
 
     // MARK: - Pages of the Inspector
@@ -2185,6 +2209,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     var demoViewer: DocumentViewerView { viewer }
     var demoFileText: String { fileRow.shownText }
     var demoPage: InspectorPage { activePage }
+    var demoTitle: TitleEditorView { titleEditor }
     var demoInspectorFrame: NSRect { inspectorPresenter.isVisible ? inspector.frame : .zero }
     /// Which parts at the end of the page have contents.
     var demoBuiltSections: [Bool] { [!notesBody.arrangedSubviews.isEmpty, versionsView != nil] }

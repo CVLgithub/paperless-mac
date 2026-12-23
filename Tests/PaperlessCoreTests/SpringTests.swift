@@ -121,6 +121,42 @@ final class SpringTests: XCTestCase {
         XCTAssertFalse(presence.finish(turn: presence.turn))
     }
 
+    func testTimeToReachAShareFitsTheMovement() {
+        for spring in [Spring.marker, .appear, .shell] {
+            for share in [0.05, 0.3, 0.5, 0.9, 0.99] {
+                XCTAssertEqual(spring.progress(at: spring.time(toReach: share)), share, accuracy: 1e-6)
+            }
+            XCTAssertEqual(spring.time(toReach: 0), 0)
+            XCTAssertEqual(spring.time(toReach: -1), 0)
+            XCTAssertEqual(spring.time(toReach: 3), spring.time(toReach: 1), accuracy: 1e-9)
+            XCTAssertLessThan(spring.time(toReach: 1), spring.settlingTime())
+        }
+    }
+
+    func testTextIsGoneBeforeTheEdgeCutsItOff() {
+        let wide = 232.0, narrow = 68.0
+        for end in stride(from: 70.0, through: 200, by: 10) {
+            let leaving = EdgeFade.compute(textEnd: end, edgeFrom: wide, to: narrow, with: .shell)
+            XCTAssertEqual(leaving.delay, 0)
+            let edge = wide + (narrow - wide) * Spring.shell.progress(at: leaving.duration)
+            // The very shortest fades may be passed by a hair, their last picture is all but invisible.
+            XCTAssertGreaterThan(edge, end - 1, "\(end)")
+
+            let coming = EdgeFade.compute(textEnd: end, edgeFrom: narrow, to: wide, with: .shell)
+            let place = narrow + (wide - narrow) * Spring.shell.progress(at: coming.delay)
+            XCTAssertGreaterThanOrEqual(place, end - 0.01, "\(end)")
+        }
+        XCTAssertEqual(EdgeFade.compute(textEnd: 100, edgeFrom: 68, to: 68, with: .shell).delay, 0)
+    }
+
+    func testCardsGlideInTheirRowAndAppearInAnother() {
+        let card = CGRect(x: 100, y: 200, width: 180, height: 260)
+        XCTAssertEqual(LayoutStep.between(card, card), .stays)
+        XCTAssertEqual(LayoutStep.between(card, card.offsetBy(dx: 164, dy: 0)), .glides)
+        XCTAssertEqual(LayoutStep.between(card, CGRect(x: 90, y: 210, width: 200, height: 284)), .glides)
+        XCTAssertEqual(LayoutStep.between(card, card.offsetBy(dx: -600, dy: 280)), .appears)
+    }
+
     func testPresenceWithoutMovement() {
         var presence = Presence(isShown: true)
         XCTAssertTrue(presence.setShown(false, animated: false))

@@ -1155,7 +1155,7 @@ final class DocumentCardItem: NSCollectionViewItem {
     }
 }
 
-private final class CardRootView: NSView {
+private final class CardRootView: NSView, MovesAsOne {
     var onDoubleClick: (() -> Void)?
     /// Makes the card a button: for mouse, keyboard and VoiceOver.
     var onClick: (() -> Void)?

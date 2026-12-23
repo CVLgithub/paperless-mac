@@ -663,6 +663,8 @@ final class TitleEditorView: NSView, NSTextFieldDelegate {
 
     let field = FocusReportingTextField()
     private let backdrop = ValueBackdropView(cornerRadius: 8)
+    /// For the check of the demo.
+    var ground: NSView { backdrop }
     private var hover: HoverTracker?
     private let sizingCell = NSTextFieldCell(textCell: "")
     private var measured: (text: String, width: CGFloat, height: CGFloat)?

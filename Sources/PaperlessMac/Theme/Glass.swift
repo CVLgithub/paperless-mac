@@ -395,23 +395,24 @@ final class GlassCapsule {
 }
 
 /// Behind the top bar: the soft end of the content and one shared material, cut to the controls of the bar.
-final class GlassBackdropView: NSView {
+final class GlassBackdropView: NSView, GlidesByItself {
     /// A picture of one column. Unlike a gradient layer it stands upright in every coordinate system.
     private let fade = CALayer()
     private let effectView = NSVisualEffectView()
     private var observer: GlassObserver?
-    private var capsules: [NSRect] = []
+    /// Material of the controls on the left while the bar gets wider or narrower: they glide the other way.
+    private var leadingView: NSVisualEffectView?
+    private var leadingCapsules: [NSRect] = []
+    private var trailingCapsules: [NSRect] = []
     private var shownCapsules: (rects: [NSRect], size: NSSize)?
+    private var glides = 0
 
     init() {
         super.init(frame: .zero)
         wantsLayer = true
         fade.stopImplicitAnimations()
         layer?.addSublayer(fade)
-        effectView.material = .hudWindow
-        effectView.blendingMode = .withinWindow
-        effectView.state = .active
-        effectView.wantsLayer = true
+        Self.prepare(effectView)
         addSubview(effectView)
         observer = GlassObserver { [weak self] in self?.applyAppearance() }
         applyAppearance()
@@ -425,19 +426,59 @@ final class GlassBackdropView: NSView {
     /// Height of the bar itself. The fade runs a little further.
     var barHeight: CGFloat = RedesignTheme.topbarHeight
 
-    /// - Parameter rects: The controls that are glass, in this view.
-    func setCapsules(_ rects: [NSRect]) {
-        capsules = rects
+    private static func prepare(_ view: NSVisualEffectView) {
+        view.material = .hudWindow
+        view.blendingMode = .withinWindow
+        view.state = .active
+        view.wantsLayer = true
+    }
+
+    /// The controls that are glass, in this view: those that keep to its left edge and those that keep to the right one.
+    func setCapsules(leading: [NSRect], trailing: [NSRect]) {
+        leadingCapsules = leading
+        trailingCapsules = trailing
         cutMaterial()
+    }
+
+    /// One material cannot move in two directions. For as long as it takes the left controls get their own.
+    func glide(from old: NSRect, with spring: Spring) {
+        guard let layer = layer, old.width != bounds.width else { return }
+        glides += 1
+        let glide = glides
+        fade.frame = NSRect(x: 0, y: 0, width: max(old.width, bounds.width), height: bounds.height)
+        if !effectView.isHidden, !leadingCapsules.isEmpty {
+            let view = leadingView ?? NSVisualEffectView()
+            if leadingView == nil {
+                Self.prepare(view)
+                addSubview(view)
+                leadingView = view
+            }
+            view.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barHeight)
+            view.maskImage = Self.mask(leadingCapsules, size: view.frame.size)
+        }
+        cutMaterial()
+        Motion.glide(effectView, fromX: old.width - bounds.width, with: spring)
+        Motion.springFrame(layer, from: old, to: frame, with: spring)
+        DispatchQueue.main.asyncAfter(deadline: .now() + spring.settlingTime()) { [weak self] in
+            guard let self = self, glide == self.glides else { return }
+            self.leadingView?.removeFromSuperview()
+            self.leadingView = nil
+            self.fade.frame = self.bounds
+            self.cutMaterial()
+        }
     }
 
     private func cutMaterial() {
         let size = NSSize(width: bounds.width, height: barHeight)
+        let capsules = (leadingView == nil ? leadingCapsules : []) + trailingCapsules
         guard size.width > 0, !effectView.isHidden, !isHidden else { return }
         if let shown = shownCapsules, shown.rects == capsules, shown.size == size { return }
         shownCapsules = (capsules, size)
-        let rects = capsules
-        effectView.maskImage = NSImage(size: size, flipped: true) { _ in
+        effectView.maskImage = Self.mask(capsules, size: size)
+    }
+
+    private static func mask(_ rects: [NSRect], size: NSSize) -> NSImage {
+        NSImage(size: size, flipped: true) { _ in
             NSColor.black.setFill()
             for rect in rects {
                 NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
@@ -455,7 +496,7 @@ final class GlassBackdropView: NSView {
         super.layout()
         let bar = NSRect(x: 0, y: 0, width: bounds.width, height: barHeight)
         if effectView.frame != bar { effectView.frame = bar }
-        if fade.frame != bounds { fade.frame = bounds }
+        if leadingView == nil, fade.frame != bounds { fade.frame = bounds }
         cutMaterial()
     }
 
@@ -472,6 +513,7 @@ final class GlassBackdropView: NSView {
     private func applyAppearance() {
         let mode = GlassEnvironment.shared.mode
         effectView.setIsHidden(!mode.isTranslucent)
+        leadingView?.setIsHidden(!mode.isTranslucent)
         fade.contents = fadePicture(GlassScrollEdge.stops(mode: mode, barHeight: barHeight))
         cutMaterial()
     }

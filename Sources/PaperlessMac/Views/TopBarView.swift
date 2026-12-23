@@ -143,9 +143,15 @@ final class TopBarView: NSView, NSPopoverDelegate {
     private func placeBackdrop() {
         guard hasContentBelow else { return }
         let opaque: [NSView] = [uploadButton, connectButton, saveButton]
-        backdrop.setCapsules(glassControls.filter { control in
+        let shown = glassControls.filter { control in
             !control.isHiddenOrHasHiddenAncestor && !opaque.contains { $0 === control }
-        }.map { backdrop.convert($0.bounds, from: $0) })
+        }
+        func places(_ controls: [NSView]) -> [NSRect] { controls.map { backdrop.convert($0.bounds, from: $0) } }
+        let leading: [NSView] = [historyPill, breadcrumb]
+        backdrop.setCapsules(
+            leading: places(shown.filter { control in leading.contains { $0 === control } }),
+            trailing: places(shown.filter { control in !leading.contains { $0 === control } })
+        )
     }
 
     override func layout() {
@@ -471,7 +477,8 @@ final class TopBarView: NSView, NSPopoverDelegate {
             detailRightStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
             detailRightStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            inspectorButton.widthAnchor.constraint(equalToConstant: h),
+            // As wide as its counterpart in the sidebar. It keeps to the right edge, below the mouse.
+            inspectorButton.widthAnchor.constraint(equalToConstant: RedesignTheme.sidebarToggleWidth),
             inspectorButton.heightAnchor.constraint(equalToConstant: h)
         ])
     }
@@ -638,6 +645,8 @@ final class TopBarView: NSView, NSPopoverDelegate {
     func openMoreMenuForDemo() { moreClicked() }
 
     /// Visible controls of an open document, from left to right.
+    var demoInspectorButton: NSButton { inspectorButton }
+
     var demoDetailControls: [NSView] {
         [historyPill, breadcrumb, discardButton, saveButton, saveAndNextButton, neighboursPill, actionsPill, inspectorButton]
             .filter { !$0.isHiddenOrHasHiddenAncestor }

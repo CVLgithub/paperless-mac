@@ -627,6 +627,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static let dashboardIgnores: StateChange = [.selection, .uploads]
 
     private func refresh(_ change: StateChange) {
+        let trace = isSidebarWidthOutdated ? LayoutTrace(of: workspaceContainer) : nil
         let formerSidebarWidth = updateSidebarWidth()
         updateCompactModes()
 
@@ -667,7 +668,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let title = (state.openDocument?.displayTitle ?? state.pageTitle) + " — Paperless"
         if window?.title != title { window?.title = title }
 
-        if let formerWidth = formerSidebarWidth { animateSidebar(from: formerWidth) }
+        if let formerWidth = formerSidebarWidth { animateSidebar(from: formerWidth, trace) }
         if page == .detail, isNewPage {
             detailVC.arrive(from: openedCard)
         } else if isNewPage, formerPage != nil, let view = pageViews[page] {
@@ -715,9 +716,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private var sidebarWidth: CGFloat {
+        state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
+    }
+
+    private var isSidebarWidthOutdated: Bool { sidebarWidthConstraint.map { $0.constant != sidebarWidth } ?? false }
+
     /// Returns the former width if it was changed.
     private func updateSidebarWidth() -> CGFloat? {
-        let width = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
+        let width = sidebarWidth
         guard let constraint = sidebarWidthConstraint, constraint.constant != width else { return nil }
         let formerWidth = constraint.constant
         constraint.constant = width
@@ -725,12 +732,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The new layout is in place already; sidebar and page glide there from the old one.
-    private func animateSidebar(from formerWidth: CGFloat) {
+    private func animateSidebar(from formerWidth: CGFloat, _ trace: LayoutTrace?) {
         guard let window = window, window.isVisible, !Motion.isReduced else { return }
         window.layoutIfNeeded()
-        let width = sidebarWidthConstraint?.constant ?? formerWidth
         sidebarVC.animateWidth(from: formerWidth)
-        Motion.glide(workspaceContainer, fromX: formerWidth - width, with: .shell)
+        trace?.glide(with: .shell)
     }
 
     func focusSearchField() {
@@ -2219,6 +2225,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             check("inspector \(name)", (detailVC.demoInspectorFrame.width > 0) == isOpen, "\(detailVC.demoInspectorFrame)")
         }
 
+        /// Clicked again and again without moving the mouse, a toggle does what it says every time.
+        func checkToggle(_ name: String, _ button: NSButton, isOpen: () -> Bool) {
+            let place = button.convert(button.bounds, to: nil)
+            let wasOpen = isOpen()
+            check("size of the toggle \(name)", place.width >= 40 && place.height >= 34, "\(place)")
+            check("shortcut of the toggle \(name)", button.toolTip?.contains("⌥⌘") == true, button.toolTip ?? "no tooltip")
+            for click in 1...4 {
+                button.performClick(nil)
+                state.flushPendingChanges()
+                window.layoutIfNeeded()
+                check("toggle \(name) \(click)", isOpen() == (wasOpen == (click % 2 == 0)))
+                check("place of the toggle \(name) \(click)", button.convert(button.bounds, to: nil) == place)
+                let middle = NSPoint(x: place.midX, y: place.midY)
+                let hit = window.contentView?.superview.flatMap { $0.hitTest($0.convert(middle, from: nil)) }
+                check("toggle \(name) can be hit \(click)", hit?.isDescendant(of: button) == true, "\(String(describing: hit))")
+            }
+        }
+        var iconFrames: [SidebarDestination: NSRect] = [:]
+
         let steps: [() -> Void] = [
             {
                 window.setContentSize(NSSize(width: 1320, height: 840))
@@ -2276,6 +2301,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                     self.state.flushPendingChanges()
                 }
                 check("sidebar is back", self.sidebarWidthConstraint?.constant == RedesignTheme.sidebarWidth)
+                checkToggle("of the sidebar", self.sidebarVC.demoToggle) { !self.state.isSidebarCollapsed }
+                checkToggle("of the inspector", self.topBar.demoInspectorButton) { self.state.isInspectorOpen }
+                check("window buttons stay free", self.sidebarVC.demoWindowButtons.isHidden || !self.sidebarVC.demoToggle
+                    .convert(self.sidebarVC.demoToggle.bounds, to: self.sidebarVC.demoWindowButtons)
+                    .intersects(self.sidebarVC.demoWindowButtons.bounds))
+                iconFrames = self.sidebarVC.demoIconFrames
+                self.state.isSidebarCollapsed = true
+            },
+            {
+                check("rows of the narrow sidebar", self.sidebarVC.showsCurrentRows)
+                let narrow = self.sidebarVC.demoIconFrames
+                check("icons of the narrow sidebar", narrow.count >= 6, "\(narrow.count)")
+                for (destination, frame) in narrow {
+                    guard let former = iconFrames[destination] else { continue }
+                    // Views change from an icon to letters, but around the same middle.
+                    check("icon stays: \(destination)",
+                          abs(former.midX - frame.midX) <= 1 && abs(former.midY - frame.midY) <= 1, "\(former) \(frame)")
+                }
+                composited("44-sidebar-collapsed-light-composited.png")
+                self.state.isSidebarCollapsed = false
+                // Typing changes neither the place of the text nor is anything of the frame cut off.
+                let title = self.detailVC.demoTitle
+                window.layoutIfNeeded()
+                let resting = title.field.convert(title.field.bounds, to: nil)
+                window.makeFirstResponder(title.field)
+                window.layoutIfNeeded()
+                check("text stays when typing begins", title.field.convert(title.field.bounds, to: nil) == resting)
+                check("frame of the title is complete", Self.isComplete(title.ground), "\(title.ground.frame)")
+            },
+            {
+                check("rows of the wide sidebar", self.sidebarVC.showsCurrentRows)
+                composited("45-focused-title-light-composited.png")
+                window.makeFirstResponder(nil)
             },
             {},
             {
@@ -2316,6 +2374,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static func visibleMaterials(in view: NSView) -> Int {
         guard !view.isHidden else { return 0 }
         return view.subviews.reduce(view is NSVisualEffectView ? 1 : 0) { $0 + visibleMaterials(in: $1) }
+    }
+
+    /// Whether every view around it is large enough. Before macOS 14 they cut off whatever lies outside of them,
+    /// newer systems do not show it.
+    private static func isComplete(_ view: NSView) -> Bool {
+        var parent = view.superview
+        while let outer = parent, !(outer is NSClipView) {
+            if !outer.bounds.insetBy(dx: -0.5, dy: -0.5).contains(outer.convert(view.bounds, from: view)) { return false }
+            parent = outer.superview
+        }
+        return true
     }
 
     /// Whether a movement of the app is still under way somewhere.
