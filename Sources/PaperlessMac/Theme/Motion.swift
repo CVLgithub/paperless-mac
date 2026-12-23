@@ -74,8 +74,8 @@ enum Motion {
             completion?()
             return
         }
-        let run = SpringRun.next(after: former, visible: [visible], to: [Double(end)], at: CACurrentMediaTime(), spring: spring)
-        add(run, to: layer, keyPath, from: visible, to: Double(end), stays: false, completion: completion)
+        let next = SpringRun.next(after: former, visible: [visible], to: [Double(end)], at: CACurrentMediaTime(), spring: spring)
+        add(next, to: layer, keyPath, from: visible, to: Double(end), stays: false, completion: completion)
     }
 
     /// Springs a layer to the frame it already has.
@@ -117,11 +117,11 @@ enum Motion {
             completion?()
             return
         }
-        let run = SpringRun.next(
+        let next = SpringRun.next(
             after: former, visible: visible.numbers, to: end.numbers, at: CACurrentMediaTime(), spring: spring
         )
         add(
-            run, to: layer, poseKeyPath, from: NSValue(caTransform3D: visible.transform),
+            next, to: layer, poseKeyPath, from: NSValue(caTransform3D: visible.transform),
             to: NSValue(caTransform3D: end.transform), stays: stays, completion: completion
         )
     }

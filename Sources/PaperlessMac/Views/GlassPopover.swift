@@ -11,6 +11,7 @@ final class GlassPopover: NSPopover {
         guard !wasShown, let content = contentViewController?.view else { return }
         placeGround(behind: content.window?.contentView)
         // What it holds follows a little later, from the button that was clicked.
+        content.wantsLayer = true
         Motion.fadeIn(content)
         Motion.slide(content, fromY: Motion.upwards(6, for: content))
     }
