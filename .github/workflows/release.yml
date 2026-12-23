@@ -1,0 +1,103 @@
+name: Release macOS 10.15 PaperlessMac
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Release x86_64 (macOS 10.15)
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Reject APIs newer than macOS 10.15
+        run: python3 scripts/check_catalina.py
+
+      - name: Select Xcode 16.4 & verify toolchain
+        run: |
+          if [[ -d /Applications/Xcode_16.4.app/Contents/Developer ]]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Run PaperlessCore unit tests
+        run: swift test --verbose
+
+      - name: Build x86_64 Release binary targeting macOS 10.15
+        run: swift build -c release --arch x86_64
+
+      - name: Package PaperlessMac.app & verify 10.15 / x86_64 compatibility
+        id: package
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${TAG}" == v* ]]; then
+            APP_VERSION="${TAG#v}"
+          else
+            APP_VERSION="1.0.0"
+            TAG="v${APP_VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+
+          chmod +x scripts/package_app.sh
+          APP_VERSION="${APP_VERSION}" ./scripts/package_app.sh .build/x86_64-apple-macosx/release/PaperlessMac
+
+          RELEASE_ZIP="dist/PaperlessMac-${TAG}-macos10.15-x86_64.zip"
+          cp dist/PaperlessMac-macos10.15-x86_64.zip "${RELEASE_ZIP}"
+          (cd dist && shasum -a 256 "PaperlessMac-${TAG}-macos10.15-x86_64.zip" > "PaperlessMac-${TAG}-macos10.15-x86_64.zip.sha256")
+          ls -lh dist/
+          cat "dist/PaperlessMac-${TAG}-macos10.15-x86_64.zip.sha256"
+
+      - name: Upload macOS 10.15 App ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperlessMac-${{ steps.package.outputs.tag }}-macos10.15-x86_64
+          path: |
+            dist/PaperlessMac-${{ steps.package.outputs.tag }}-macos10.15-x86_64.zip
+            dist/PaperlessMac-${{ steps.package.outputs.tag }}-macos10.15-x86_64.zip.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.package.outputs.tag }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          RELEASE_ZIP="dist/PaperlessMac-${TAG}-macos10.15-x86_64.zip"
+          RELEASE_SHA="dist/PaperlessMac-${TAG}-macos10.15-x86_64.zip.sha256"
+          SHA_VALUE="$(awk '{print $1}' "${RELEASE_SHA}")"
+
+          NOTES=$(cat <<EOF
+          ## PaperlessMac ${TAG}
+
+          - **Zielplattform:** macOS 10.15 Catalina oder neuer (\`x86_64\`)
+          - **App-Version:** \`${VERSION}\`
+          - **Signatur:** Ad-hoc signiert (bei Erststart ggf. per Rechtsklick → Öffnen)
+          - **SHA-256:** \`${SHA_VALUE}\`
+          EOF
+          )
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "PaperlessMac ${TAG}" --notes "${NOTES}"
+            gh release upload "${TAG}" "${RELEASE_ZIP}" "${RELEASE_SHA}" --clobber
+          else
+            gh release create "${TAG}" "${RELEASE_ZIP}" "${RELEASE_SHA}" \
+              --title "PaperlessMac ${TAG}" \
+              --notes "${NOTES}"
+          fi
