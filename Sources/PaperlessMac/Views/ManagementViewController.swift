@@ -32,7 +32,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private let reloadShareLinksButton = PillIconButton(icon: .refresh, title: "Aktualisieren")
 
     private let tableScroll = OverlayScrollView()
-    private let tableView = FullWidthTableView()
+    private let tableView = KeyboardRowTableView()
 
     private let emptyStateView = NSView()
     private let emptySpinner = NSProgressIndicator()
@@ -207,6 +207,11 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         tableView.delegate = self
         tableView.target = self
         tableView.doubleAction = #selector(rowDoubleClicked)
+        tableView.onActivate = { [weak self] in self?.openRow(at: $0) }
+        tableView.onDelete = { [weak self] row in
+            let cell = self?.tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? ManagementRowCellView
+            cell?.deleteWithKeyboard()
+        }
 
         tableScroll.documentView = tableView
         tableScroll.drawsBackground = false
@@ -455,7 +460,10 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     }
 
     @objc private func rowDoubleClicked() {
-        let idx = tableView.clickedRow
+        openRow(at: tableView.clickedRow)
+    }
+
+    private func openRow(at idx: Int) {
         guard idx >= 0, idx < rows.count else { return }
         switch rows[idx] {
         case .tag(let tag):
@@ -1709,4 +1717,5 @@ private final class ManagementRowCellView: NSTableCellView {
     @objc private func primaryActionClicked() { primaryActionHandler?() }
     @objc private func editClicked() { editHandler?() }
     @objc private func deleteClicked() { deleteHandler?() }
+    func deleteWithKeyboard() { deleteHandler?() }
 }

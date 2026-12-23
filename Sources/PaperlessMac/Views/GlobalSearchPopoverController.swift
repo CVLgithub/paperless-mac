@@ -89,6 +89,30 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
         runningRequests = []
         isLoadingResults = false
         currentQuery = ""
+        if isViewLoaded { tableView.deselectAll(nil) }
+    }
+
+    // MARK: - Keyboard
+
+    /// For the arrow keys of the search field, which keeps the focus.
+    func moveSelection(by step: Int) {
+        let selected = tableView.selectedRow
+        var row = selected < 0 && step < 0 ? rows.count - 1 : selected + step
+        while rows.indices.contains(row), !rows[row].isSelectable { row += step }
+        guard rows.indices.contains(row) else {
+            // Above the first result Return searches the documents again.
+            if step < 0 { tableView.deselectAll(nil) }
+            return
+        }
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        tableView.scrollRowToVisible(row)
+    }
+
+    /// `false` if no result is marked.
+    func openSelection() -> Bool {
+        guard rows.indices.contains(tableView.selectedRow) else { return false }
+        activateSelectedRow()
+        return true
     }
 
     override func loadView() {
