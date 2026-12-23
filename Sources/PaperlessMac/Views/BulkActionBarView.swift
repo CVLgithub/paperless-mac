@@ -462,12 +462,13 @@ final class BulkActionBarView: NSView {
         )) { [weak self] in
             guard let self = self else { return }
             self.setBusy(true)
-            self.state.performBulkDelete { [weak self] result in
+            let done = "\(plural) in den Papierkorb verschoben."
+            self.state.performBulkDelete(done: done) { [weak self] result in
                 guard let self = self else { return }
                 self.setBusy(false)
                 switch result {
                 case .success:
-                    self.state.showToast("\(plural) in den Papierkorb verschoben.")
+                    self.tellAccepted("\(plural) \(count == 1 ? "wird" : "werden") in den Papierkorb verschoben …", done: done)
                 case .failure(let error):
                     self.state.showToast(error.userMessage, isError: true)
                 }
@@ -484,12 +485,12 @@ final class BulkActionBarView: NSView {
     ) {
         guard !state.selectedDocumentIDs.isEmpty else { return }
         setBusy(true)
-        state.performBulkEdit(method: method, parameters: parameters) { [weak self] result in
+        state.performBulkEdit(method: method, parameters: parameters, done: successMessage) { [weak self] result in
             guard let self = self else { return }
             self.setBusy(false)
             switch result {
             case .success:
-                self.state.showToast(successMessage)
+                self.tellAccepted("Die Änderung wird übernommen …", done: successMessage)
             case .failure(let error):
                 self.state.showToast(error.userMessage, isError: true)
             }
@@ -554,12 +555,13 @@ final class BulkActionBarView: NSView {
             let versionLabel = rawLabel.isEmpty ? nil : String(rawLabel.prefix(64))
 
             self.setBusy(true)
-            self.state.performBulkMergeAsVersions(rootDocumentId: rootId, versionLabel: versionLabel) { [weak self] result in
+            let done = "Dokumente als Versionen zusammengeführt."
+            self.state.performBulkMergeAsVersions(rootDocumentId: rootId, versionLabel: versionLabel, done: done) { [weak self] result in
                 guard let self = self else { return }
                 self.setBusy(false)
                 switch result {
                 case .success:
-                    self.state.showToast("Dokumente als Versionen zusammengeführt.")
+                    self.tellAccepted("Dokumente werden als Versionen zusammengeführt …", done: done)
                 case .failure(let error):
                     self.state.showToast(error.userMessage, isError: true)
                 }
@@ -568,6 +570,11 @@ final class BulkActionBarView: NSView {
     }
 
     // MARK: - Helpers
+
+    /// The server has only accepted the action so far; `AppState` tells when it is done.
+    private func tellAccepted(_ running: String, done: String) {
+        state.showToast(state.isDemoMode ? done : running)
+    }
 
     private func setBusy(_ busy: Bool) {
         isBusy = busy

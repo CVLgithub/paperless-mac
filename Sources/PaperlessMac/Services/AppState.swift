@@ -301,6 +301,7 @@ final class AppState {
     /// Changes with every new list (page, filter, sorting), not when the same list is refreshed.
     private(set) var listIdentity = 0
     private(set) var totalCount: Int = 0
+    private var loadedDocuments = LoadedDocuments<SidebarDestination>()
     private(set) var currentPage: Int = 1
     private(set) var hasMorePages: Bool = false
     private(set) var isLoading: Bool = false
@@ -367,8 +368,8 @@ final class AppState {
     private var tasksCompletions: [() -> Void] = []
     private var trashGeneration = 0
     private let uploadLimiter = JobLimiter(limit: 2)
-    /// Documents rotated on the server; their previews are outdated once it is done.
-    private var rotatedDocumentIDs: Set<Int> = []
+    /// Documents turned or read anew by the server; their previews are outdated once it is done.
+    private var changingFileIDs: Set<Int> = []
     private lazy var changes = ChangeCoalescer(
         schedule: { work in
             RunLoop.main.perform(inModes: [.common], block: work)
@@ -387,8 +388,7 @@ final class AppState {
     private var snapshotSaveItem: DispatchWorkItem?
     /// First page of all documents in the default order, as it goes into the snapshot.
     private var snapshotDocuments: (documents: [PaperlessDocument], count: Int)?
-    private var taskPollGrace = 0
-    private var taskPollFailures = 0
+    private var taskPolling = TaskPollPlan()
     /// Asks the detail editor whether the open document may be left (unsaved changes).
     var confirmLeavingDocument: (() -> Bool)?
     private var searchDebounceItem: DispatchWorkItem?
@@ -777,13 +777,15 @@ final class AppState {
         previewBadgesItem = nil
         savedViewCounts.removeAll()
         lastStudiumProblems = nil
-        rotatedDocumentIDs = []
+        changingFileIDs = []
         loadMoreRetry.reset()
         snapshotSaveItem?.cancel()
         snapshotSaveItem = nil
         snapshotDocuments = nil
         taskPollItem?.cancel()
         taskPollItem = nil
+        taskPolling.stop()
+        loadedDocuments.removeAll()
         showDocuments([], count: 0)
         hasMorePages = false
         isLoading = false
@@ -846,11 +848,16 @@ final class AppState {
         return true
     }
 
-    /// The only place where the document list and its groups change.
     private func showDocuments(_ list: [PaperlessDocument], count: Int) {
-        documents = list
-        totalCount = count
-        groupedDocuments = groupCache.grouped(documents: list, sortField: sortField.rawValue)
+        loadedDocuments.show(list, count: count, in: destination)
+        showLoadedDocuments()
+    }
+
+    /// The only place where the document list and its groups change.
+    private func showLoadedDocuments() {
+        documents = loadedDocuments.documents
+        totalCount = loadedDocuments.count
+        groupedDocuments = groupCache.grouped(documents: documents, sortField: sortField.rawValue)
     }
 
     // MARK: - Local Snapshot
@@ -1426,7 +1433,7 @@ final class AppState {
         apiClient.fetchTaskStatusCounts(completion: receive { state, result in
             guard case .success(let counts) = result else { return }
             if state.assign(\.taskCounts, counts) { state.notifyChange(.tasks) }
-            if counts.inProgress > 0 { state.trackServerTasks() }
+            if counts.inProgress > 0 { state.trackServerTasks(expectsResult: false) }
         })
 
         if documents.isEmpty {
@@ -1672,7 +1679,7 @@ final class AppState {
         isLoadingMore = true
         notifyChange(.listStatus)
         let generation = listGeneration
-        let nextPage = currentPage + 1
+        let nextPage = loadedDocuments.nextPage(after: currentPage, pageSize: pageSize)
         let ordering = FilterRules.orderingParam(sortField: sortField.rawValue, sortReverse: sortReverse)
 
         activeListTask = apiClient.fetchDocuments(
@@ -1685,10 +1692,8 @@ final class AppState {
                 state.isLoadingMore = false
                 switch result {
                 case .success(let page):
-                    state.showDocuments(
-                        DocumentSelection.appending(page.results, to: state.documents),
-                        count: page.count
-                    )
+                    state.loadedDocuments.append(page.results, count: page.count)
+                    state.showLoadedDocuments()
                     state.currentPage = nextPage
                     state.hasMorePages = page.next != nil && state.documents.count < page.count
                     state.errorMessage = nil
@@ -1777,7 +1782,8 @@ final class AppState {
                 let msg = succeeded == 1 ? "1 Dokument hochgeladen." : "\(succeeded) Dokumente hochgeladen."
                 self?.showToast(failed > 0 ? "\(msg) (\(failed) fehlgeschlagen)" : msg, isError: failed > 0)
                 self?.refreshTasks()
-                self?.refreshDocuments()
+                // Accepted is not processed yet: the list follows when the server has made documents of it.
+                if self?.isDemoMode == true { self?.refreshDocuments() }
             } else if failed > 0 {
                 self?.showToast("Hochladen fehlgeschlagen.", isError: true)
             }
@@ -1967,8 +1973,9 @@ final class AppState {
             patch: patch,
             versionId: versionId,
             completion: deliver(to: { completion(completeAnswer($0)) }, onSuccess: { state, answer in
-                state.replaceDocumentInMemory(answer.keepingChangeRight(of: known))
-                state.documentsDidChange()
+                state.showSavedDocument(
+                    answer.keepingChangeRight(of: known), previous: known, textChanged: patch.content != .unchanged
+                )
             })
         )
     }
@@ -1986,8 +1993,9 @@ final class AppState {
         }
         apiClient.deleteDocument(id: id, completion: deliver(to: completion) { state, _ in
             if state.openDocument?.id == id { state.openDocument = nil }
-            state.removeDocumentsInMemory([id])
-            state.documentsDidChange()
+            state.listMemory = [:]
+            state.takeOffList([id])
+            state.countersDidChange()
         })
     }
 
@@ -2397,6 +2405,7 @@ final class AppState {
     func performBulkEdit(
         method: DocumentBulkEditMethod,
         parameters: [String: AnyCodableValue],
+        done: String? = nil,
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
         let ids = Array(selectedDocumentIDs).sorted()
@@ -2409,19 +2418,18 @@ final class AppState {
             }
             return
         }
-        apiClient.bulkEdit(
-            documentIds: ids,
-            method: method,
-            parameters: parameters,
-            completion: deliver(to: completion) { state, _ in
-                state.refreshDocuments()
-                state.refreshTasks()
-                state.trackServerTasks()
-            }
-        )
+        let rules = listRules
+        let leaving = documents.filter { document in
+            guard selectedDocumentIDs.contains(document.id) else { return false }
+            let known = DocumentTraits(document)
+            return rules.effect(from: known, to: known.applying(method, parameters)) == .leaves
+        }
+        startBulk(.edit, ids: ids, hiding: leaving.map { $0.id }, onlyHere: true, done: done, completion: completion) {
+            self.apiClient.bulkEdit(documentIds: ids, method: method, parameters: parameters, completion: $0)
+        }
     }
 
-    func performBulkDelete(completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
+    func performBulkDelete(done: String? = nil, completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
         let ids = Array(selectedDocumentIDs).sorted()
         guard !ids.isEmpty else { return }
         if isDemoMode {
@@ -2434,13 +2442,9 @@ final class AppState {
             }
             return
         }
-        apiClient.bulkDelete(documentIds: ids, completion: deliver(to: completion) { state, _ in
-            state.endSelection()
-            state.removeDocumentsInMemory(ids)
-            state.refreshDocuments()
-            state.refreshTasks()
-            state.trackServerTasks()
-        })
+        startBulk(.delete, ids: ids, hiding: ids, done: done, completion: completion) {
+            self.apiClient.bulkDelete(documentIds: ids, completion: $0)
+        }
     }
 
     func performBulkRotate(degrees: Int, completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
@@ -2456,12 +2460,9 @@ final class AppState {
             }
             return
         }
-        apiClient.bulkRotate(documentIds: ids, degrees: degrees, completion: deliver(to: completion) { state, _ in
-            for id in ids { DragFileManager.shared.invalidateCache(for: id) }
-            state.rotatedDocumentIDs.formUnion(ids)
-            state.refreshTasks()
-            state.trackServerTasks()
-        })
+        startBulk(.rotate, ids: ids, completion: completion) {
+            self.apiClient.bulkRotate(documentIds: ids, degrees: degrees, completion: $0)
+        }
     }
 
     func performBulkReprocess(completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
@@ -2475,10 +2476,9 @@ final class AppState {
             }
             return
         }
-        apiClient.bulkReprocess(documentIds: ids, completion: deliver(to: completion) { state, _ in
-            state.refreshTasks()
-            state.trackServerTasks()
-        })
+        startBulk(.reprocess, ids: ids, completion: completion) {
+            self.apiClient.bulkReprocess(documentIds: ids, completion: $0)
+        }
     }
 
     /// The selected documents as they stand in the list, from top to bottom.
@@ -2504,17 +2504,16 @@ final class AppState {
             }
             return
         }
-        apiClient.bulkMerge(documentIds: ids, request: request, completion: deliver(to: completion) { state, _ in
-            state.endSelection()
-            state.refreshDocuments()
-            state.refreshTasks()
-            state.trackServerTasks()
-        })
+        // The originals stay until the server has made the new document, also if they are to be deleted.
+        startBulk(.merge, ids: ids, completion: completion) {
+            self.apiClient.bulkMerge(documentIds: ids, request: request, completion: $0)
+        }
     }
 
     func performBulkMergeAsVersions(
         rootDocumentId: Int,
         versionLabel: String? = nil,
+        done: String? = nil,
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
         let ids = Array(selectedDocumentIDs).sorted()
@@ -2530,17 +2529,106 @@ final class AppState {
             }
             return
         }
-        apiClient.mergeDocumentsAsVersions(
-            ids: ids,
-            rootDocumentId: rootDocumentId,
-            versionLabel: versionLabel,
-            completion: deliver(to: completion) { state, _ in
-                state.endSelection()
-                state.refreshDocuments()
-                state.refreshVersionInbox()
-                state.trackServerTasks()
+        startBulk(
+            .mergeAsVersions, ids: ids, hiding: ids.filter { $0 != rootDocumentId }, done: done, completion: completion
+        ) {
+            self.apiClient.mergeDocumentsAsVersions(
+                ids: ids, rootDocumentId: rootDocumentId, versionLabel: versionLabel, completion: $0
+            )
+        }
+    }
+
+    /// Sends a bulk action. Nobody waits for the server: what the action takes off the list is gone at
+    /// once and comes back if the server refuses it or fails.
+    /// - Parameters:
+    ///   - onlyHere: The documents still exist and only leave the list that is open now.
+    ///   - done: Shown when the server is through.
+    ///   - completion: Called when the server has accepted the action, not when it is done.
+    private func startBulk(
+        _ action: BulkAction,
+        ids: [Int],
+        hiding: [Int] = [],
+        onlyHere: Bool = false,
+        done: String? = nil,
+        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void,
+        send: (@escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) -> Void
+    ) {
+        let selection = selectedDocumentIDs
+        let hidden = hiding.isEmpty ? nil : loadedDocuments.hide(Set(hiding), onlyIn: onlyHere ? destination : nil)
+        switch action {
+        case .delete, .merge, .mergeAsVersions: endSelection()
+        case .edit, .rotate, .reprocess: break
+        }
+        showLoadedDocuments()
+        pruneSelection()
+        notifyChange()
+
+        send(deliver(to: { [weak self] result in
+            if case .failure(let error) = result, error != .cancelled, let self = self {
+                self.showAgain(hidden)
+                if self.selectedDocumentIDs.isEmpty {
+                    self.selectedDocumentIDs = selection
+                    self.pruneSelection()
+                    self.isSelectionMode = !self.selectedDocumentIDs.isEmpty
+                }
+                self.notifyChange()
             }
-        )
+            completion(result)
+        }, onSuccess: { state, answer in
+            state.follow(action, answer, ids: ids, hidden: hidden, done: done)
+        }))
+    }
+
+    private func showAgain(_ hidden: Int?) {
+        guard let hidden = hidden else { return }
+        loadedDocuments.finishHiding(hidden, areGone: false)
+        showLoadedDocuments()
+    }
+
+    /// Waits for what the server has only accepted so far.
+    private func follow(_ action: BulkAction, _ answer: BulkOperationResponse, ids: [Int], hidden: Int?, done: String?) {
+        refreshShownTasks()
+        let epoch = sessionEpoch.current
+        func finish(_ outcome: BulkAction.Outcome, done: String?, after delay: TimeInterval = 0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self, self.sessionEpoch.isCurrent(epoch) else { return }
+                self.finishBulk(action, outcome, ids: ids, hidden: hidden, done: done)
+            }
+        }
+        guard let taskId = answer.taskId, !taskId.isEmpty else { return finish(.done, done: done) }
+        waitForServerTasks(
+            [taskId], maximumQuestions: BulkAction.maximumQuestions, stopsIfForbidden: true
+        ) { result in
+            switch result {
+            case .success: finish(.done, done: done)
+            case .failure(.cancelled): break
+            // The user may not look at tasks. The list tells what has become of it.
+            case .failure(.http(status: 403, message: _)): finish(.done, done: nil, after: 5)
+            case .failure(.http(status: 408, message: _)): finish(.unconfirmed, done: nil)
+            case .failure(.http(status: _, message: let reason)): finish(.failed(reason), done: nil)
+            case .failure(let error): finish(.failed(error.userMessage), done: nil)
+            }
+        }
+    }
+
+    private func finishBulk(_ action: BulkAction, _ outcome: BulkAction.Outcome, ids: [Int], hidden: Int?, done: String?) {
+        if let hidden = hidden {
+            loadedDocuments.finishHiding(hidden, areGone: outcome == .done)
+            showLoadedDocuments()
+            pruneSelection()
+            notifyChange()
+        }
+        if let message = action.message(for: outcome, done: done) { showToast(message.text, isError: message.isError) }
+        if action.hasFollowUps, outcome == .done {
+            // One more task for every file. Each of them shows as soon as it is through.
+            if action != .merge { changingFileIDs.formUnion(ids) }
+            trackServerTasks()
+            return
+        }
+        refreshShownTasks()
+        documentsDidChange()
+        if action == .mergeAsVersions { refreshVersionInbox() }
+        if let open = openDocument?.id, ids.contains(open) { refreshOpenDocument() }
     }
 
     func fetchSelectionData(completion: @escaping (Result<SelectionData, PaperlessAPIError>) -> Void) {
@@ -2855,9 +2943,38 @@ final class AppState {
 
     /// Loads again what depends on the documents after some of them were changed here.
     private func documentsDidChange() {
-        savedViewCounts.documentsDidChange()
         refreshDocuments()
+        countersDidChange()
+    }
+
+    private func countersDidChange() {
+        savedViewCounts.documentsDidChange()
         refreshStatistics()
+    }
+
+    /// Only one document is different now, so nothing else is loaded, unless it may belong elsewhere.
+    private func showSavedDocument(_ updated: PaperlessDocument, previous: PaperlessDocument?, textChanged: Bool) {
+        // An answer on its way may still be from before.
+        let isListCurrent = !isLoading && !isRefreshingList && documents.contains { $0.id == updated.id }
+        let effect = previous.map {
+            listRules.effect(from: DocumentTraits($0), to: DocumentTraits(updated), textChanged: textChanged)
+        }
+        replaceDocumentInMemory(updated)
+        listMemory = [:]
+        switch effect {
+        case .stays? where isListCurrent: rememberFirstPage()
+        case .leaves? where isListCurrent: takeOffList([updated.id])
+        default: refreshDocuments()
+        }
+        countersDidChange()
+    }
+
+    private var listRules: DocumentListRules {
+        DocumentListRules(
+            request: documentQuery?.request ?? .nothing,
+            sortField: sortField,
+            inboxTagIDs: Set(tags.filter { $0.isInboxTag == true }.map { $0.id })
+        )
     }
 
     private func refreshStatistics() {
@@ -2885,17 +3002,30 @@ final class AppState {
 
     /// Calls back once the server has processed all these uploads, or as soon as one failed.
     /// An accepted upload may still be turned down, so nothing may be deleted before.
-    func waitForServerTasks(_ taskIds: [String], completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
+    /// - Parameters:
+    ///   - maximumQuestions: The default is about half an hour; text recognition of a long scan takes its time.
+    ///   - stopsIfForbidden: Ends with the error 403 if the user may not look at tasks.
+    func waitForServerTasks(
+        _ taskIds: [String],
+        maximumQuestions: Int = 450,
+        stopsIfForbidden: Bool = false,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) {
         if isDemoMode {
             completion(.success(()))
             return
         }
-        pollServerTasks(ServerTaskWait(taskIds: taskIds), attempt: 0, epoch: sessionEpoch.current, completion: completion)
+        pollServerTasks(
+            ServerTaskWait(taskIds: taskIds), attempt: 0, limit: maximumQuestions, stopsIfForbidden: stopsIfForbidden,
+            epoch: sessionEpoch.current, completion: completion
+        )
     }
 
     private func pollServerTasks(
         _ wait: ServerTaskWait,
         attempt: Int,
+        limit: Int,
+        stopsIfForbidden: Bool,
         epoch: SessionEpoch.Ticket,
         completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
     ) {
@@ -2913,12 +3043,11 @@ final class AppState {
         case .waiting:
             break
         }
-        // About half an hour; text recognition of a long scan takes its time.
-        guard attempt < 450, let next = wait.open.first else {
+        guard attempt < limit, let next = wait.open.first else {
             completion(.failure(.http(status: 408, message: "Der Server ist mit der Verarbeitung noch nicht fertig.")))
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt < 5 ? 1.5 : 4)) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + ServerTaskWait.pause(beforeQuestion: attempt)) { [weak self] in
             guard let self = self, self.sessionEpoch.isCurrent(epoch) else {
                 completion(.failure(.cancelled))
                 return
@@ -2929,10 +3058,21 @@ final class AppState {
                     return
                 }
                 var updated = wait
-                if case .success(let list) = result { updated.update(with: list.results) }
+                switch result {
+                case .success(let list):
+                    updated.update(with: list.results)
+                case .failure(.http(status: 403, message: let message)) where stopsIfForbidden:
+                    completion(.failure(.http(status: 403, message: message)))
+                    return
+                case .failure:
+                    break
+                }
                 // Go on at once with the next part if this one is through.
                 let isNext = updated.open.first != next
-                state.pollServerTasks(updated, attempt: isNext ? 0 : attempt + 1, epoch: epoch, completion: completion)
+                state.pollServerTasks(
+                    updated, attempt: isNext ? 0 : attempt + 1, limit: limit, stopsIfForbidden: stopsIfForbidden,
+                    epoch: epoch, completion: completion
+                )
             })
         }
     }
@@ -2948,13 +3088,12 @@ final class AppState {
         }
     }
 
-    /// Follows server-side processing (consume, OCR, merge …) until it is done and then reloads the
-    /// affected data. Quiet: the UI is only notified when the counters change.
-    func trackServerTasks() {
+    /// Follows server-side processing (consume, OCR, merge …) and loads the affected data again as parts
+    /// of it are done. Quiet: the UI is only notified when the counters change.
+    /// - Parameter expectsResult: Whether something was started here that has to show in the end.
+    func trackServerTasks(expectsResult: Bool = true) {
         guard !isDemoMode, session != nil else { return }
-        taskPollGrace = 3 // the server may need a moment to register the task
-        taskPollFailures = 0
-        pollTasks(after: 1)
+        pollTasks(after: taskPolling.start(expectsResult: expectsResult, now: Date()))
     }
 
     private func pollTasks(after delay: TimeInterval) {
@@ -2962,26 +3101,19 @@ final class AppState {
         let epoch = sessionEpoch.current
         let item = DispatchWorkItem { [weak self] in
             guard let self = self, self.sessionEpoch.isCurrent(epoch), self.session != nil else { return }
-            self.apiClient.fetchTaskStatusCounts(completion: self.receive { state, result in
+            self.apiClient.fetchTaskStatusCounts(includingAcknowledged: true, completion: self.receive { state, result in
                 guard case .success(let counts) = result else {
-                    state.taskPollFailures += 1
-                    if state.taskPollFailures < 10 { state.pollTasks(after: 15) }
+                    if let pause = state.taskPolling.failed() { state.pollTasks(after: pause) }
                     return
                 }
-                state.taskPollFailures = 0
-                let didFinishSome = counts.completed + counts.needsAttention
-                    > state.taskCounts.completed + state.taskCounts.needsAttention
-                if state.assign(\.taskCounts, counts) { state.notifyChange(.tasks) }
-                // Turned pages are ready one by one; show them without waiting for the rest.
-                if didFinishSome, !state.rotatedDocumentIDs.isEmpty { state.refreshDocuments() }
-                if counts.inProgress > 0 {
-                    state.taskPollGrace = 0
-                    state.pollTasks(after: 4)
-                } else if state.taskPollGrace > 0 {
-                    state.taskPollGrace -= 1
-                    state.pollTasks(after: 2)
+                let step = state.taskPolling.answered(counts, loaded: state.documents.count, now: Date())
+                if step.reloadsDocuments { state.showFinishedTasks() }
+                if let pause = step.pause {
+                    if step.countsChanged { state.refreshShownTasks() }
+                    state.pollTasks(after: pause)
                 } else {
-                    state.serverTasksDidFinish()
+                    state.changingFileIDs = []
+                    state.refreshTasks()
                 }
             })
         }
@@ -2989,19 +3121,31 @@ final class AppState {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    private func serverTasksDidFinish() {
-        if !rotatedDocumentIDs.isEmpty {
+    private func showFinishedTasks() {
+        if !changingFileIDs.isEmpty {
             // The server may keep checksum and date, which name the cached preview.
-            ThumbnailCache.shared.invalidate(documentIDs: Array(rotatedDocumentIDs))
-            rotatedDocumentIDs = []
+            ThumbnailCache.shared.invalidate(documentIDs: Array(changingFileIDs))
         }
-        refreshTasks()
         documentsDidChange()
         refreshVersionInbox()
+        refreshOpenDocument()
+    }
+
+    private func refreshOpenDocument() {
         guard let openID = openDocument?.id else { return }
         fetchFullDocument(id: openID) { [weak self] result in
             if case .success(let full) = result { self?.adoptFullDocument(full) }
         }
+    }
+
+    /// The tasks themselves only where they can be seen, elsewhere just their number.
+    private func refreshShownTasks() {
+        guard destination != .tasks, destination != .dashboard else { return refreshTasks() }
+        guard !isDemoMode, session != nil else { return }
+        apiClient.fetchTaskStatusCounts(completion: receive { state, result in
+            guard case .success(let counts) = result, state.assign(\.taskCounts, counts) else { return }
+            state.notifyChange(.tasks)
+        })
     }
 
     /// Replaces the open (possibly truncated) list entry with the fully loaded document.
@@ -3812,24 +3956,27 @@ final class AppState {
     // MARK: - Internal Helpers
 
     private func replaceDocumentInMemory(_ updated: PaperlessDocument) {
-        if let idx = documents.firstIndex(where: { $0.id == updated.id }) {
-            var list = documents
-            list[idx] = updated
-            showDocuments(list, count: totalCount)
-        }
+        loadedDocuments.replace(updated)
+        showLoadedDocuments()
         if openDocument?.id == updated.id {
             openDocument = updated
         }
         notifyChange()
     }
 
-    /// Takes deleted documents off the list at once; the refresh that follows fills up the rest.
-    private func removeDocumentsInMemory(_ ids: [Int]) {
-        let gone = Set(ids)
-        let remaining = documents.filter { !gone.contains($0.id) }
-        selectedDocumentIDs.subtract(gone)
-        guard remaining.count != documents.count else { return }
-        showDocuments(remaining, count: max(remaining.count, totalCount - (documents.count - remaining.count)))
+    /// Takes documents off the list that are not part of it any more. The others stay where they are.
+    private func takeOffList(_ ids: Set<Int>) {
+        loadedDocuments.remove(ids)
+        showLoadedDocuments()
+        pruneSelection()
+        notifyChange()
+        if destination == .dashboard || isLoading || isRefreshingList || isLoadingMore {
+            // Few are shown there, or an answer on its way may still contain them.
+            refreshDocuments()
+        } else if documents.count < pageSize / 2 {
+            // Too few for scrolling on, which is what loads the next page otherwise.
+            loadNextPageIfNeeded()
+        }
     }
 
     private func endSelection() {

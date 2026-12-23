@@ -14,6 +14,16 @@ public struct ServerTaskWait: Equatable {
     public private(set) var open: [String]
     public private(set) var outcome: Outcome
 
+    /// Seconds before a question. Changing some documents takes the server hardly any time, text
+    /// recognition a lot.
+    public static func pause(beforeQuestion number: Int) -> TimeInterval {
+        switch number {
+        case 0: return 0.7
+        case 1..<5: return 1.5
+        default: return 4
+        }
+    }
+
     public init(taskIds: [String]) {
         open = taskIds
         outcome = taskIds.isEmpty ? .succeeded : .waiting
