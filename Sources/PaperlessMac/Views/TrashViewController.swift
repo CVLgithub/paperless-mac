@@ -554,9 +554,7 @@ private final class TrashRowCellView: NSTableCellView {
     private let restoreButton = PillIconButton(icon: .restore, title: "Wiederherstellen")
     private let deleteButton = PillIconButton(icon: .trash, title: "Endgültig löschen", style: .dangerSoft)
 
-    private static let thumbnailSize: CGFloat = 96
-    private var documentID: Int?
-    private lazy var thumbnail = DocumentThumbnailLoader(maxPixelSize: Self.thumbnailSize) { [weak self] image in
+    private lazy var thumbnail = DocumentThumbnailLoader(size: ThumbnailSize.row) { [weak self] image in
         self?.thumbView.image = image
         self?.applyColors()
     }
@@ -728,8 +726,6 @@ private final class TrashRowCellView: NSTableCellView {
         onRestore: @escaping () -> Void,
         onDeletePermanently: @escaping () -> Void
     ) {
-        let isSameDocument = documentID == document.id
-        documentID = document.id
         self.isRowSelected = isSelected
         self.onToggleSelect = onToggleSelect
         self.onRestore = onRestore
@@ -770,12 +766,7 @@ private final class TrashRowCellView: NSTableCellView {
         }
 
         applyColors()
-        thumbnail.load(
-            document,
-            key: ThumbnailCache.shared.key(for: document, maxPixelSize: Self.thumbnailSize),
-            isSameDocument: isSameDocument,
-            state: state
-        )
+        thumbnail.load(document, scale: pixelsPerPoint, state: state)
     }
 
     @objc private func checkboxToggled() { onToggleSelect?() }

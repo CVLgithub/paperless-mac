@@ -55,6 +55,10 @@ final class ThumbnailCache {
         q.qualityOfService = .utility
         return q
     }()
+    /// Previews wait for each other, not the rest of the app for them. The limit of connections does not
+    /// help over HTTP/2, where one connection carries any number of requests.
+    private let requests = JobLimiter(limit: 4)
+    private let requestQueue = DispatchQueue(label: "de.cvl.paperless-mac.thumbnail-requests", qos: .utility)
     private let bundler = RequestBundler<String, NSImage?>()
     private let failures = FailureMemo<String>(lifetime: 60)
     private let diskDirectory: URL
@@ -70,7 +74,8 @@ final class ThumbnailCache {
     init() {
         memoryCache.countLimit = 200
         // A shown picture exists three times: the bitmap, the copy of Core Animation and the
-        // texture in graphics memory. The limit is for the bitmap alone.
+        // texture in graphics memory. The limit is for the bitmap alone. It holds about 80 cards at 1x
+        // and 20 at 2x; those on screen keep their picture anyway, and the others are soon back from disk.
         memoryCache.totalCostLimit = 30 * 1024 * 1024
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -124,18 +129,18 @@ final class ThumbnailCache {
     }
 
     /// Names the picture a view shows; changes whenever a new one has to be loaded.
-    func key(for document: PaperlessDocument, maxPixelSize: CGFloat) -> String {
+    func key(for document: PaperlessDocument, size: ThumbnailSize) -> String {
         lock.lock()
         defer { lock.unlock() }
-        return "\(serverKey)_\(document.id)_\(version(of: document))_\(Int(maxPixelSize.rounded()))"
+        return "\(serverKey)_\(document.id)_\(version(of: document))_\(size.pixels)"
     }
 
-    /// The server delivers one size, so all sizes share a file.
-    private func diskFile(for document: PaperlessDocument) -> URL {
+    private func files(for document: PaperlessDocument) -> ThumbnailFiles {
         lock.lock()
-        let name = CacheKey.thumbnail(server: serverKey, documentId: document.id, version: version(of: document))
-        lock.unlock()
-        return diskDirectory.appendingPathComponent("\(name).bin")
+        defer { lock.unlock() }
+        return ThumbnailFiles(name: CacheKey.thumbnail(
+            server: serverKey, documentId: document.id, version: version(of: document)
+        ))
     }
 
     /// Call with the lock held.
@@ -149,24 +154,24 @@ final class ThumbnailCache {
     }
 
     /// Delivers the picture on the main thread; at once if it is in memory. `nil` if there is none.
+    /// - Parameter apiClient: Without one only the caches are asked.
     @discardableResult
     func loadThumbnail(
         for document: PaperlessDocument,
-        maxPixelSize: CGFloat,
+        size: ThumbnailSize,
         apiClient: PaperlessAPIClient?,
         demoContext: DemoContext?,
         completion: @escaping (NSImage?) -> Void
     ) -> ThumbnailToken {
         let token = ThumbnailToken()
-        let key = self.key(for: document, maxPixelSize: maxPixelSize)
-        if let cached = cachedImage(forKey: key) {
+        let pictureKey = self.key(for: document, size: size)
+        if let cached = cachedImage(forKey: pictureKey) {
             completion(cached)
             return token
         }
-        if failures.failedRecently(key) || (demoContext == nil && apiClient == nil) {
-            completion(nil)
-            return token
-        }
+        let client = failures.failedRecently(pictureKey) ? nil : apiClient
+        // Whoever asks the server must not join somebody who only looks into the cache.
+        let key = demoContext == nil && client == nil ? "\(pictureKey)|cached" : pictureKey
 
         token.key = key
         let isFirst = bundler.join(key, id: token.id) { image in
@@ -181,12 +186,20 @@ final class ThumbnailCache {
         load.operation = operation
         if let demo = demoContext {
             operation.addExecutionBlock { [weak self] in
-                self?.drawDemoPage(for: document, context: demo, maxPixelSize: maxPixelSize, key: key, load: load)
+                self?.drawDemoPage(for: document, context: demo, size: size, key: key, load: load)
             }
-        } else if let client = apiClient {
-            let file = diskFile(for: document)
+        } else {
+            let files = self.files(for: document)
             operation.addExecutionBlock { [weak self] in
-                self?.fetch(document, from: client, file: file, maxPixelSize: maxPixelSize, key: key, load: load)
+                guard let self = self, !load.isCancelled else { return }
+                if let image = self.cachedPicture(files, size: size) {
+                    self.remember(image, key: pictureKey)
+                    self.finish(load, key: key, image: image)
+                } else if let client = client {
+                    self.fetch(document, from: client, files: files, size: size, key: key, load: load)
+                } else {
+                    self.finish(load, key: key, image: self.blurredPicture(files, size: size))
+                }
             }
         }
         lock.lock()
@@ -232,7 +245,7 @@ final class ThumbnailCache {
     private func drawDemoPage(
         for document: PaperlessDocument,
         context: DemoContext,
-        maxPixelSize: CGFloat,
+        size: ThumbnailSize,
         key: String,
         load: Load
     ) {
@@ -246,55 +259,109 @@ final class ThumbnailCache {
             )
             guard !load.isCancelled,
                   let page = PDFDocument(data: pdfData)?.page(at: 0) else { return nil }
-            let drawn = page.thumbnail(of: NSSize(width: maxPixelSize, height: maxPixelSize * 1.414), for: .mediaBox)
-            guard let bitmap = drawn.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return drawn }
-            return NSImage(cgImage: bitmap, size: drawn.size)
+            func draw(_ width: Int) -> (image: NSImage, bitmap: CGImage?) {
+                let drawn = page.thumbnail(of: NSSize(width: width, height: width * 1414 / 1000), for: .mediaBox)
+                return (drawn, drawn.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            }
+            // PDFKit may already draw for a Retina screen by itself.
+            let plain = min(size.pixels, ThumbnailSize.card(scale: 1).pixels)
+            var drawn = draw(plain)
+            if let bitmap = drawn.bitmap, bitmap.width < size.pixels * 3 / 4, plain < size.pixels { drawn = draw(size.pixels) }
+            guard let bitmap = drawn.bitmap else { return drawn.image }
+            return NSImage(cgImage: bitmap, size: drawn.image.size)
         }
         if let image = image { remember(image, key: key) }
         finish(load, key: key, image: image)
     }
 
+    /// The picture from disk, if there is one that is sharp enough.
+    private func cachedPicture(_ files: ThumbnailFiles, size: ThumbnailSize) -> NSImage? {
+        let startGeneration = currentGeneration
+        for name in files.candidates(for: size) {
+            let file = diskDirectory.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: file),
+                  let image = Self.downsampledImage(from: data, maxPixelSize: size.pixels) else { continue }
+            // The date tells which files were not needed for the longest time.
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+            if name == files.original, currentGeneration == startGeneration {
+                store(data, shown: image, files: files, size: size, isStored: true)
+            }
+            return image
+        }
+        return nil
+    }
+
+    /// Too small for this screen, but better than nothing.
+    private func blurredPicture(_ files: ThumbnailFiles, size: ThumbnailSize) -> NSImage? {
+        files.smaller(than: size).lazy.compactMap { name in
+            (try? Data(contentsOf: self.diskDirectory.appendingPathComponent(name)))
+                .flatMap { Self.downsampledImage(from: $0, maxPixelSize: size.pixels) }
+        }.first
+    }
+
+    private var currentGeneration: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    private func isAbandoned(_ load: Load, key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return loads[key] !== load
+    }
+
+    /// Asks the server as soon as fewer than four others are doing so.
     private func fetch(
         _ document: PaperlessDocument,
         from client: PaperlessAPIClient,
-        file: URL,
-        maxPixelSize: CGFloat,
+        files: ThumbnailFiles,
+        size: ThumbnailSize,
         key: String,
         load: Load
     ) {
-        guard !load.isCancelled else { return }
-        if let data = try? Data(contentsOf: file),
-           let image = Self.downsampledImage(from: data, maxPixelSize: maxPixelSize) {
-            // The date tells which files were not needed for the longest time.
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
-            remember(image, key: key)
-            finish(load, key: key, image: image)
-            return
+        requestQueue.async {
+            self.requests.add { done in
+                // Never at once: after fast scrolling hundreds of these are over one after the other.
+                let leave = { self.requestQueue.async(execute: done) }
+                guard !self.isAbandoned(load, key: key) else { return leave() }
+                self.request(document, from: client, files: files, size: size, key: key, load: load, whenAnswered: leave)
+            }
         }
+    }
 
-        lock.lock()
-        let startGeneration = generation
-        lock.unlock()
+    private func request(
+        _ document: PaperlessDocument,
+        from client: PaperlessAPIClient,
+        files: ThumbnailFiles,
+        size: ThumbnailSize,
+        key: String,
+        load: Load,
+        whenAnswered: @escaping () -> Void
+    ) {
+        let startGeneration = currentGeneration
         let request = client.fetchThumbnailData(
             documentId: document.id,
             cacheKey: document.thumbnailCacheKey
         ) { [weak self] result in
+            whenAnswered()
             guard let self = self else { return }
             switch result {
-            case .failure(let error):
-                if error != .cancelled { self.failures.recordFailure(key) }
+            case .failure(.cancelled):
                 self.finish(load, key: key, image: nil)
+            case .failure:
+                self.failures.recordFailure(key)
+                self.decodeQueue.addOperation {
+                    self.finish(load, key: key, image: self.blurredPicture(files, size: size))
+                }
             case .success(let data):
                 self.decodeQueue.addOperation {
-                    let image = Self.downsampledImage(from: data, maxPixelSize: maxPixelSize)
+                    let image = Self.downsampledImage(from: data, maxPixelSize: size.pixels)
                     // Discarded in the meantime: this one may still be from before.
-                    let isSameKey = self.key(for: document, maxPixelSize: maxPixelSize) == key
-                    self.lock.lock()
-                    let isCurrent = self.generation == startGeneration && isSameKey
-                    self.lock.unlock()
+                    let isCurrent = self.currentGeneration == startGeneration && self.key(for: document, size: size) == key
                     if let image = image, isCurrent {
                         // Only keep what can be displayed; a broken answer must not stick on disk.
-                        self.write(data, to: file)
+                        self.store(data, shown: image, files: files, size: size, isStored: false)
                         self.remember(image, key: key)
                     } else if image == nil {
                         self.failures.recordFailure(key)
@@ -310,8 +377,29 @@ final class ThumbnailCache {
         if isAbandoned { request?.cancel() }
     }
 
-    private func write(_ data: Data, to file: URL) {
-        try? data.write(to: file, options: .atomic)
+    /// Keeps a picture the way it opens fastest next time.
+    /// - Parameters:
+    ///   - data: As it came from the server.
+    ///   - shown: The same picture in the size asked for.
+    ///   - isStored: `data` is what the cache has already.
+    private func store(_ data: Data, shown: NSImage, files: ThumbnailFiles, size: ThumbnailSize, isStored: Bool) {
+        func smallFile() -> Data? {
+            guard Self.isOpaque(shown) else { return nil }
+            if size.filePixels == size.pixels { return Self.jpeg(of: shown) }
+            return Self.downsampledImage(from: data, maxPixelSize: size.filePixels).flatMap(Self.jpeg)
+        }
+        guard let jpeg = smallFile() else {
+            if !isStored { write(data, to: files.original, insteadOf: files) }
+            return
+        }
+        write(jpeg, to: files.jpeg(for: size), insteadOf: files)
+    }
+
+    private func write(_ data: Data, to name: String, insteadOf files: ThumbnailFiles) {
+        guard (try? data.write(to: diskDirectory.appendingPathComponent(name), options: .atomic)) != nil else { return }
+        for old in files.replaced(by: name) {
+            try? FileManager.default.removeItem(at: diskDirectory.appendingPathComponent(old))
+        }
         lock.lock()
         writesSinceCheck += 1
         let isDue = writesSinceCheck >= Self.writesBetweenChecks
@@ -340,7 +428,9 @@ final class ThumbnailCache {
                 bitsPerPixel: 32,
                 bytesPerRow: bitmap.width * 4,
                 space: space,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                bitmapInfo: CGBitmapInfo(
+                    rawValue: (bitmap.isOpaque ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue
+                ),
                 provider: provider,
                 decode: nil,
                 shouldInterpolate: true,
@@ -351,9 +441,20 @@ final class ThumbnailCache {
         return NSImage(cgImage: cgImage, size: NSSize(width: bitmap.width, height: bitmap.height))
     }
 
-    private static func downsampledImage(from data: Data, maxPixelSize: CGFloat) -> NSImage? {
+    private static func isOpaque(_ image: NSImage) -> Bool {
+        guard let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
+        return [.none, .noneSkipFirst, .noneSkipLast].contains(bitmap.alphaInfo)
+    }
+
+    private static func jpeg(of image: NSImage) -> Data? {
+        image.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap {
+            NSBitmapImageRep(cgImage: $0).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+        }
+    }
+
+    private static func downsampledImage(from data: Data, maxPixelSize: Int) -> NSImage? {
         if WebPDecoder.isWebP(data) {
-            return webPImage(from: data, maxPixelSize: max(64, Int(maxPixelSize)))
+            return webPImage(from: data, maxPixelSize: maxPixelSize)
         }
         let sourceOptions: [CFString: Any] = [
             kCGImageSourceShouldCache: false
@@ -365,7 +466,7 @@ final class ThumbnailCache {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(64, Int(maxPixelSize))
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
         ]
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
             return NSImage(data: data)
@@ -376,9 +477,11 @@ final class ThumbnailCache {
 
 extension AppState {
     /// Loads a preview with what the current mode needs for it.
+    /// - Parameter asksServer: `false` for one that is only worth showing if it is there already.
     func loadThumbnail(
         for document: PaperlessDocument,
-        maxPixelSize: CGFloat,
+        size: ThumbnailSize,
+        asksServer: Bool = true,
         completion: @escaping (NSImage?) -> Void
     ) -> ThumbnailToken {
         let context: ThumbnailCache.DemoContext? = isDemoMode
@@ -390,8 +493,8 @@ extension AppState {
             : nil
         return ThumbnailCache.shared.loadThumbnail(
             for: document,
-            maxPixelSize: maxPixelSize,
-            apiClient: apiClient,
+            size: size,
+            apiClient: asksServer ? apiClient : nil,
             demoContext: context,
             completion: completion
         )

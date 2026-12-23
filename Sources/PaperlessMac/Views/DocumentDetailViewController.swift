@@ -106,7 +106,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private var originalDraft: DocumentDraft?
     private var draft: DocumentDraft?
     private var isSavingDocument: Bool = false
-    /// List entries carry truncated OCR text. It must never be editable or saved.
+    /// List entries carry no OCR text or only its beginning. It must never be editable or saved.
     private var isContentComplete = false {
         didSet { ocrTextView.isEditable = isContentComplete }
     }
@@ -115,14 +115,17 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private var isVisibilityCheckScheduled = false
     /// History and share links are fetched when their page is opened.
     private var isInfoLoaded = false
+    /// The file comes first, see `loadFileAndDetails`.
+    private var loading: LoadSteps?
     /// Counts the files shown, so a late one never replaces a newer one.
     private var viewerGeneration = 0
+    private var placeholderToken: ThumbnailToken?
 
     // What the inspector shows. It is rebuilt only where this differs from the draft.
     private var shownLookups: Lookups?
     private var lookupEntries: (correspondents: [ChoiceEntry], documentTypes: [ChoiceEntry], storagePaths: [ChoiceEntry]) = ([], [], [])
     private var shownSuggestions: [Suggestion]?
-    private var shownCustomFields: (values: [CustomFieldInstance], definitions: [CustomField])?
+    private var shownCustomFields: (values: [CustomFieldInstance]?, definitions: [CustomField])?
     private var customFieldInputs: [Int: TextValueView] = [:]
     private var shownInspector: (isOpen: Bool, isFloating: Bool)?
     private var shownEditingState = DetailEditingState()
@@ -165,7 +168,9 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
     private let addFieldButton = PillIconButton(icon: .plus, title: "Feld", style: .accentSoft, height: 25, iconSize: 10)
     private let customFieldRows = ValueRowsView()
-    private let noCustomFieldsLabel = NSTextField(labelWithString: "Keine eigenen Felder zugewiesen")
+    private let noCustomFieldsLabel = NSTextField(labelWithString: "")
+    /// Says that the full document could not be loaded.
+    private let customFieldsNotice = NSStackView()
     private lazy var fieldPopover = ChoicePopover()
 
     private let notesHeading = SectionHeadingView("Notizen")
@@ -323,6 +328,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
         guard let doc = state.openDocument else {
             currentDocument = nil
+            loading = nil
             isContentComplete = false
             originalDraft = nil
             draft = nil
@@ -349,6 +355,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             originalDraft = fresh
             draft = fresh
             showStudiumSection(for: doc)
+            reloadStudiumSection()
             if versionsChanged, let versions = doc.versions, !versions.isEmpty {
                 documentVersions = DocumentVersionsView.sortNewestFirst(versions)
                 selectVersion(documentVersions[0].id)
@@ -370,9 +377,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
               let current = currentDocument,
               current.id == changedID else { return }
         DragFileManager.shared.invalidateCache(for: current.id)
-        fetchRemoteDocumentDetails(for: current)
-        loadViewerFile(for: current)
-        reloadInfo()
+        isInfoLoaded = false
+        loadFileAndDetails(for: current)
     }
 
     func printCurrentDocument() {
@@ -501,6 +507,10 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                 ocrTextView.string = content
                 // What could be undone belongs to the former text.
                 contentUndoManager.removeAllActions()
+                if !ocrSearchField.stringValue.isEmpty { performOCRSearch() }
+            }
+            if ocrSearchField.stringValue.isEmpty {
+                ocrMatchLabel.stringValue = isWaitingForContent ? "Text wird geladen …" : ""
             }
         case .metadata:
             rebuildMetadataUI()
@@ -641,6 +651,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         noCustomFieldsLabel.font = ValueStyle.labelFont
         noCustomFieldsLabel.textColor = RedesignTheme.secondaryOnGlass
         add(noCustomFieldsLabel, to: stack)
+        configureList(customFieldsNotice)
+        addLoadingError("Die eigenen Felder ließen sich nicht laden.", to: customFieldsNotice) { [weak self] in
+            self?.retryDetails()
+        }
+        add(customFieldsNotice, to: stack)
         add(customFieldRows, to: stack)
 
         // Notes and versions get their contents later
@@ -850,9 +865,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         configureTextBox(ocrScroll, containing: ocrTextView)
 
         configureList(contentNotice)
-        addLoadingError("Bisher ist nur der Anfang des Textes da, deshalb lässt er sich nicht bearbeiten.", to: contentNotice) { [weak self] in
-            guard let self = self, let doc = self.currentDocument else { return }
-            self.fetchRemoteDocumentDetails(for: doc)
+        addLoadingError("Der vollständige Text ließ sich nicht laden.", to: contentNotice) { [weak self] in
+            self?.retryDetails()
         }
 
         for view in [header, ocrSearchField, ocrMatchLabel, ocrPrevMatchBtn, ocrNextMatchBtn, contentNotice, ocrScroll] as [NSView] {
@@ -989,9 +1003,23 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         updateCounts()
         scrollToTop()
 
-        loadViewerFile(for: document)
-        fetchRemoteDocumentDetails(for: document)
-        if activePage == .info { loadInfoIfNeeded() }
+        loadFileAndDetails(for: document)
+    }
+
+    /// Whoever opens a document wants to see it: its file has the server and the connection to itself
+    /// until it begins to arrive, but the rest does not wait for long. In the demo nothing has to wait.
+    private func loadFileAndDetails(for document: PaperlessDocument) {
+        let file: LoadSteps.Load = { [weak self] in self?.loadViewerFile(for: document, answered: $0) }
+        let details: LoadSteps.Load = { [weak self] answered in
+            guard let self = self, self.currentDocument?.id == document.id else { return }
+            self.fetchRemoteDocumentDetails(for: document)
+            self.reloadStudiumSection()
+            if self.activePage == .info { self.loadInfoIfNeeded() }
+            answered()
+        }
+        let steps = LoadSteps(state.isDemoMode ? [[file, details]] : [[file], [details]], patience: 1)
+        loading = steps
+        steps.start()
     }
 
     private func effectiveVersionParamForAPI() -> Int? {
@@ -1008,20 +1036,23 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         }
     }
 
-    private func loadViewerFile(for document: PaperlessDocument) {
+    private func loadViewerFile(for document: PaperlessDocument, answered: @escaping () -> Void = {}) {
         loadedLocalFileURL = nil
         shownPageCount = nil
-        viewer.showMessage("Dokument wird geladen …")
+        viewer.showLoading()
         updateFileRow()
 
         viewerGeneration += 1
         let generation = viewerGeneration
+        showPlaceholder(for: document)
         DragFileManager.shared.ensureLocalFile(
             for: document,
             state: state,
             original: showOriginal,
-            versionId: effectiveVersionParamForAPI()
+            versionId: effectiveVersionParamForAPI(),
+            onAnswer: answered
         ) { [weak self] result in
+            answered()
             guard let self = self, self.viewerGeneration == generation else { return }
             switch result {
             case .success(let fileURL):
@@ -1044,6 +1075,21 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         }
     }
 
+    /// The list has a picture of the first page already. It is not worth a request that the file would
+    /// have to share the server with. Older versions may look different.
+    private func showPlaceholder(for document: PaperlessDocument) {
+        placeholderToken?.cancel()
+        placeholderToken = nil
+        guard !showOriginal, effectiveVersionParamForAPI() == nil, document.isShownAsPages else { return }
+        let generation = viewerGeneration
+        placeholderToken = state.loadThumbnail(
+            for: document, size: .card(scale: view.pixelsPerPoint), asksServer: false
+        ) { [weak self] image in
+            guard let self = self, self.viewerGeneration == generation, let image = image else { return }
+            self.viewer.showPlaceholder(image, pageCount: document.pageCount ?? 1)
+        }
+    }
+
     private func fetchRemoteDocumentDetails(for document: PaperlessDocument) {
         let docID = document.id
 
@@ -1055,11 +1101,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                 // Fields edited in the meantime stay as they are, the others follow the server.
                 self.adoptServerDraft(DocumentDraft.from(fullDoc), sent: self.originalDraft)
                 self.isContentComplete = true
-                self.update(.content)
                 self.update(.metadata)
                 self.state.adoptFullDocument(fullDoc)
             }
             self.showContentNotice(!self.isContentComplete)
+            self.update(.content)
             let fullDoc = try? result.get()
             if let known = fullDoc?.notes {
                 self.showNotes(known)
@@ -1184,9 +1230,18 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         stack.addArrangedSubview(DetailChipButton(title: "Erneut versuchen", onClick: retry))
     }
 
-    /// The list only carries the beginning of the text. Without the rest it can be read but not edited.
+    private func retryDetails() {
+        guard let doc = currentDocument else { return }
+        fetchRemoteDocumentDetails(for: doc)
+    }
+
+    /// The text and the custom fields only come with the full document.
+    private var isWaitingForContent: Bool { draft != nil && draft?.content == nil && contentNotice.isHidden }
+
+    /// Says that the full document is missing. Until it is there the text cannot be edited.
     private func showContentNotice(_ isShown: Bool) {
         contentNotice.setIsHidden(!isShown)
+        showCustomFields()
         // Never both at once, not even in between.
         (isShown ? contentTopWithoutNotice : contentTopWithNotice)?.isActive = false
         (isShown ? contentTopWithNotice : contentTopWithoutNotice)?.isActive = true
@@ -1444,15 +1499,20 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
     private func showCustomFields() {
         guard let draft = draft else { return }
+        let fields = draft.customFields ?? []
+        let isKnown = draft.customFields != nil
+        let hasFailed = !isKnown && !contentNotice.isHidden
+        customFieldsNotice.setIsHidden(!hasFailed)
+        noCustomFieldsLabel.setIsHidden(!fields.isEmpty || hasFailed)
+        noCustomFieldsLabel.stringValue = isKnown ? "Keine eigenen Felder zugewiesen" : "Eigene Felder werden geladen …"
         if let shown = shownCustomFields, shown.values == draft.customFields, shown.definitions == state.customFields {
             return
         }
         shownCustomFields = (draft.customFields, state.customFields)
         let editedID = customFieldInputs.first { $0.value.isEditing }?.key
         customFieldInputs = [:]
-        customFieldRows.show(draft.customFields.map(makeCustomFieldRow))
-        customFieldRows.setIsHidden(draft.customFields.isEmpty)
-        noCustomFieldsLabel.setIsHidden(!draft.customFields.isEmpty)
+        customFieldRows.show(fields.map(makeCustomFieldRow))
+        customFieldRows.setIsHidden(fields.isEmpty)
         if let id = editedID, let input = customFieldInputs[id] { view.window?.makeFirstResponder(input.field) }
 
         let canAdd = !availableCustomFields.isEmpty
@@ -1462,7 +1522,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     private var availableCustomFields: [CustomField] {
-        let used = Set((draft?.customFields ?? []).map { $0.field })
+        guard let used = draft?.customFields.map({ Set($0.map { $0.field }) }) else { return [] }
         return state.customFields.filter { !used.contains($0.id) }
     }
 
@@ -1563,16 +1623,16 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     private func removeCustomField(fieldID: Int) {
-        draft?.customFields.removeAll { $0.field == fieldID }
+        draft?.customFields?.removeAll { $0.field == fieldID }
         showDraft()
     }
 
     /// The control shows the value already, so it is not built again.
     private func setCustomFieldValue(fieldID: Int, value: AnyCodableValue) {
-        guard var d = draft, let idx = d.customFields.firstIndex(where: { $0.field == fieldID }) else { return }
-        d.customFields[idx] = CustomFieldInstance(field: fieldID, value: value)
-        draft = d
-        shownCustomFields?.values = d.customFields
+        guard var fields = draft?.customFields, let idx = fields.firstIndex(where: { $0.field == fieldID }) else { return }
+        fields[idx] = CustomFieldInstance(field: fieldID, value: value)
+        draft?.customFields = fields
+        shownCustomFields?.values = fields
         updateEditingState()
     }
 
@@ -1590,19 +1650,22 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     private func addCustomField(_ fieldID: Int) {
-        guard var d = draft, !d.customFields.contains(where: { $0.field == fieldID }) else { return }
+        guard let fields = draft?.customFields, !fields.contains(where: { $0.field == fieldID }) else { return }
         let value: AnyCodableValue
         switch state.customField(for: fieldID)?.dataType {
         case .boolean: value = .bool(false)
         case .documentlink: value = .array([])
         default: value = .null
         }
-        d.customFields.append(CustomFieldInstance(field: fieldID, value: value))
-        draft = d
+        draft?.customFields = fields + [CustomFieldInstance(field: fieldID, value: value)]
         showDraft()
     }
 
     // MARK: - Study Event
+
+    private func reloadStudiumSection() {
+        (studiumView as? StudiumDocumentEventView)?.reload()
+    }
 
     private func showStudiumSection(for document: PaperlessDocument) {
         if let shown = studiumView as? StudiumDocumentEventView {
@@ -1987,18 +2050,18 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             patch.tags = .value(cur.tags.sorted())
         }
 
-        if cur.customFields != orig.customFields {
-            for field in cur.customFields where state.customField(for: field.field)?.dataType == .date {
+        if let fields = cur.changedCustomFields(since: orig) {
+            for field in fields where state.customField(for: field.field)?.dataType == .date {
                 if let text = field.value.stringValue, !text.isEmpty, !GermanDateInput.isValid(iso: text) {
                     let name = state.customField(for: field.field)?.name ?? "Eigenes Feld"
                     return .failure(PatchValidationError(message: "\(name): „\(text)“ ist kein Datum. Bitte wie 22.12.2026 eingeben."))
                 }
             }
-            patch.customFields = .value(cur.customFields)
+            patch.customFields = .value(fields)
         }
 
-        if isContentComplete && cur.content != orig.content {
-            patch.content = .value(cur.content)
+        if isContentComplete, let text = cur.changedContent(since: orig) {
+            patch.content = .value(text)
         }
 
         return .success(patch)

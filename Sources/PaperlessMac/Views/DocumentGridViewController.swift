@@ -525,7 +525,6 @@ final class GroupSectionHeaderView: NSView, NSCollectionViewElement {
 // MARK: - Document Card Item (Zero NSVisualEffectView per card for Catalina smoothness!)
 
 final class DocumentCardItem: NSCollectionViewItem {
-    private static let thumbnailSize: CGFloat = 360
     private static let white = NSColor.white.cgColor
     private static let dateFont = NSFont.systemFont(ofSize: 11.5, weight: .regular)
     private static let microSizingLabel: NSTextField = {
@@ -586,7 +585,7 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var document: PaperlessDocument?
     private weak var state: AppState?
     private var shown: DocumentCardModel?
-    private lazy var thumbnail = DocumentThumbnailLoader(maxPixelSize: DocumentCardItem.thumbnailSize) { [weak self] image in
+    private lazy var thumbnail = DocumentThumbnailLoader(size: ThumbnailSize.card) { [weak self] image in
         self?.thumbImageView.image = image
         self?.applySheetColor()
     }
@@ -631,6 +630,7 @@ final class DocumentCardItem: NSCollectionViewItem {
         root.onContextMenu = { [weak self] in self?.buildContextMenu() }
         root.onAppearanceChanged = { [weak self] in self?.applyColors() }
         root.onLayout = { [weak self] in self?.placeSubviews() }
+        root.onScaleChanged = { [weak self] in self?.thumbnail.scaleDidChange(to: $0) }
         self.view = root
 
         root.addSubview(sheetShadowWrapper)
@@ -948,18 +948,13 @@ final class DocumentCardItem: NSCollectionViewItem {
         self.onExport = onExport
         self.onToggleSelect = onToggleSelect
 
-        let model = DocumentCardModel(document: document, state: state, tagLimit: 5, thumbnailSize: Self.thumbnailSize)
+        let model = DocumentCardModel(document: document, state: state, tagLimit: 5)
         let old = shown
         if model != old {
             shown = model
             show(model, insteadOf: old)
         }
-        thumbnail.load(
-            document,
-            key: model.thumbnailKey,
-            isSameDocument: old?.documentID == model.documentID,
-            state: state
-        )
+        thumbnail.load(document, scale: view.pixelsPerPoint, state: state)
     }
 
     private func show(_ model: DocumentCardModel, insteadOf old: DocumentCardModel?) {
@@ -1178,6 +1173,7 @@ private final class CardRootView: NSView, MovesAsOne {
     var onContextMenu: (() -> NSMenu?)?
     var onAppearanceChanged: (() -> Void)?
     var onLayout: (() -> Void)?
+    var onScaleChanged: ((CGFloat) -> Void)?
 
     private var laidOutScale: CGFloat = 0
     private var tracking: NSTrackingArea?
@@ -1214,6 +1210,7 @@ private final class CardRootView: NSView, MovesAsOne {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         if laidOutScale != pixelsPerPoint { needsLayout = true }
+        if window != nil { onScaleChanged?(pixelsPerPoint) }
     }
 
     override func layout() {

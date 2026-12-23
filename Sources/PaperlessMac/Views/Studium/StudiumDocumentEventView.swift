@@ -50,20 +50,21 @@ final class StudiumDocumentEventView: NSView {
         self.hostWindowProvider = hostWindowProvider
         super.init(frame: .zero)
         setup()
-        reload()
+        showLoading()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) not supported")
     }
 
+    /// Shows that the event is loading. `reload` loads it, which may wait until the file is there.
     func update(document: PaperlessDocument) {
         if document.id != self.document.id {
             assignment = nil
             isBusy = false
         }
         self.document = document
-        reload()
+        showLoading()
     }
 
     /// The server changes the document along with its event, which must not mix with edits in progress.
@@ -73,11 +74,14 @@ final class StudiumDocumentEventView: NSView {
         updateUI()
     }
 
-    func reload() {
+    private func showLoading() {
         isLoading = true
         spinner.startAnimation(nil)
         updateUI()
+    }
 
+    func reload() {
+        showLoading()
         let docId = document.id
         state.fetchStudiumDocumentAssignment(documentId: docId) { [weak self] result in
             guard let self = self, self.document.id == docId else { return }

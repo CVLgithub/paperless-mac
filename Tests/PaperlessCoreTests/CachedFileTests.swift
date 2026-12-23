@@ -133,6 +133,63 @@ final class CachedFileTests: XCTestCase {
         if case .failure = take(nil, status: 304, knownTag: nil, to: fresh) {} else { XCTFail("304 ohne Frage ist ein Fehler.") }
     }
 
+    /// Compressing a PDF once more only holds it up. Answers with text still arrive compressed.
+    func testFilesAndPicturesAreNotCompressedAgain() throws {
+        XCTAssertEqual(
+            download(knownTag: nil, status: 404, tag: nil, body: "").request?.value(forHTTPHeaderField: "Accept-Encoding"), "identity"
+        )
+        let client = PaperlessAPIClient(
+            sessionProvider: { PaperlessSession(serverURL: "https://mock.paperless.invalid", token: "unit-test-token") }
+        )
+        XCTAssertNil(try client.buildURLRequest(path: "/api/documents/").value(forHTTPHeaderField: "Accept-Encoding"))
+        XCTAssertEqual(
+            try client.buildURLRequest(path: "/api/documents/5/thumb/", accept: PaperlessAPIClient.binaryAcceptHeader)
+                .value(forHTTPHeaderField: "Accept-Encoding"),
+            "identity"
+        )
+    }
+
+    // MARK: - The steps of a download
+
+    private func running(_ steps: (RunningDownload) -> Void) -> [String] {
+        var log: [String] = []
+        steps(RunningDownload(
+            take: { file, _ in
+                log.append("take \(file?.lastPathComponent ?? "nothing")")
+                return file == nil ? .success(.unchanged) : .success(.loaded(tag: "t"))
+            },
+            onAnswer: { log.append("answer") },
+            completion: { log.append("\($0)") }
+        ))
+        return log
+    }
+
+    func testDownloadTellsOnceThatItsAnswerBegins() {
+        let file = URL(fileURLWithPath: "/tmp/Datei.pdf")
+        let loaded = "success(PaperlessCore.PaperlessAPIClient.Download.loaded(tag: Optional(\"t\")))"
+        XCTAssertEqual(running {
+            $0.answerBegins()
+            $0.answerBegins()
+            $0.finish(file: file, answer: nil)
+            $0.complete(answer: nil, error: nil)
+        }, ["answer", "take Datei.pdf", loaded])
+        // A small file is there before anybody hears of its first bytes.
+        XCTAssertEqual(running {
+            $0.finish(file: file, answer: nil)
+            $0.complete(answer: nil, error: nil)
+        }, ["take Datei.pdf", "answer", loaded])
+    }
+
+    func testDownloadWithoutAFileOrWithAnErrorEndsTheWaitingAsWell() {
+        XCTAssertEqual(running { $0.complete(answer: nil, error: nil) }, [
+            "answer", "take nothing", "success(PaperlessCore.PaperlessAPIClient.Download.unchanged)"
+        ])
+        XCTAssertEqual(running {
+            $0.answerBegins()
+            $0.complete(answer: nil, error: .timeout)
+        }, ["answer", "failure(PaperlessCore.PaperlessAPIError.timeout)"])
+    }
+
     func testOnlyAMissingAnswerIsTemporary() {
         XCTAssertTrue(PaperlessAPIError.timeout.isTemporary)
         XCTAssertTrue(PaperlessAPIError.http(status: 502, message: "").isTemporary)

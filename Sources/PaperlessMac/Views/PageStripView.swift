@@ -21,6 +21,8 @@ final class PageStripView: NSView {
     private var spareCells: [PageStripCell] = []
     private var pageCount = 0
     private var currentPage = 0
+    /// Pixels per point the pictures were drawn for.
+    private var drawnScale: CGFloat = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -85,6 +87,16 @@ final class PageStripView: NSView {
 
     // MARK: - Layout
 
+    /// On another screen all pages are drawn again. Those in sight stay until the new ones are there.
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard drawnScale != 0, drawnScale != pixelsPerPoint else { return }
+        jobs.values.forEach { $0.cancel() }
+        jobs = [:]
+        images.removeAllObjects()
+        cells.keys.forEach(draw)
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         let isNew = newSize != frame.size
         super.setFrameSize(newSize)
@@ -141,9 +153,14 @@ final class PageStripView: NSView {
         )
         if let known = images.object(forKey: NSNumber(value: index)) {
             cell.show(known)
-            return
+        } else {
+            draw(index)
         }
+    }
+
+    private func draw(_ index: Int) {
         let scale = pixelsPerPoint
+        drawnScale = scale
         // Pages are taller than the frame, so their width decides about the sharpness.
         let size = NSSize(width: Self.pageSize.width * scale * 1.1, height: Self.pageSize.height * scale * 1.1)
         jobs[index] = worker?.renderThumbnail(ofPage: index, size: size) { [weak self] image in

@@ -1,6 +1,8 @@
 import Foundation
 
-/// The editable fields of a document as they stand in the inspector.
+/// The editable fields of a document as they stand in the inspector. A list entry has neither its
+/// custom fields nor its text: they are `nil` until the full document is there, and cannot be changed or
+/// saved before.
 public struct DocumentDraft: Equatable {
     public var title: String
     public var createdDate: String
@@ -9,8 +11,8 @@ public struct DocumentDraft: Equatable {
     public var storagePath: Int?
     public var archiveSerialNumberText: String
     public var tags: [Int]
-    public var customFields: [CustomFieldInstance]
-    public var content: String
+    public var customFields: [CustomFieldInstance]?
+    public var content: String?
 
     public init(
         title: String,
@@ -20,8 +22,8 @@ public struct DocumentDraft: Equatable {
         storagePath: Int?,
         archiveSerialNumberText: String,
         tags: [Int],
-        customFields: [CustomFieldInstance],
-        content: String
+        customFields: [CustomFieldInstance]?,
+        content: String?
     ) {
         self.title = title
         self.createdDate = createdDate
@@ -41,7 +43,7 @@ public struct DocumentDraft: Equatable {
         } else {
             dateOnly = doc.effectiveCreatedDateString ?? ""
         }
-        let normalizedFields = (doc.customFields ?? []).map {
+        let normalizedFields = doc.customFields?.map {
             CustomFieldInstance(field: $0.field, value: $0.value)
         }
         return DocumentDraft(
@@ -53,7 +55,7 @@ public struct DocumentDraft: Equatable {
             archiveSerialNumberText: doc.archiveSerialNumber.map { String($0) } ?? "",
             tags: Array(Set(doc.tags ?? [])).sorted(),
             customFields: normalizedFields,
-            content: doc.content ?? ""
+            content: doc.content
         )
     }
 
@@ -78,5 +80,18 @@ public struct DocumentDraft: Equatable {
             customFields: pick(\.customFields),
             content: pick(\.content)
         )
+    }
+
+    /// The custom fields to save. `nil` without a change, and as long as either side is unknown: saving
+    /// would put an empty list in place of what the server has.
+    public func changedCustomFields(since original: DocumentDraft) -> [CustomFieldInstance]? {
+        guard let fields = customFields, let known = original.customFields, fields != known else { return nil }
+        return fields
+    }
+
+    /// The text to save, by the same rule.
+    public func changedContent(since original: DocumentDraft) -> String? {
+        guard let text = content, let known = original.content, text != known else { return nil }
+        return text
     }
 }

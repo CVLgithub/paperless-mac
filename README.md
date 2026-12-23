@@ -47,7 +47,7 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 - **Server-Verwaltung:** Workflows, E-Mail, Konfiguration, Benutzer & Gruppen und Protokolle öffnen sich im Browser, sichtbar je nach Rechten des Kontos.
 
 ### Vorschaubilder
-Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst dekodiert. Die App bringt deshalb den Decoder von libwebp mit (`Sources/CWebPDecoder`).
+Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst dekodiert. Die App bringt deshalb den Decoder von libwebp mit (`Sources/CWebPDecoder`). Auf der Festplatte behält sie die Bilder verkleinert als JPEG, damit sie nur einmal dekodiert werden; Bilder mit durchsichtigen Stellen bleiben, wie sie sind. Auf Retina-Bildschirmen laden die Karten doppelt so große Bilder.
 
 ## Tastenkürzel (Auswahl)
 - `⌘,` — Einstellungen

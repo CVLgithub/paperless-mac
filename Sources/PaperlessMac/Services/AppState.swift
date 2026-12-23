@@ -87,6 +87,14 @@ enum SidebarDestination: Hashable {
             return false
         }
     }
+
+    /// These load their own data.
+    var isStudyPage: Bool {
+        switch self {
+        case .studiumCalendar, .studiumEvents, .studiumProblems, .studiumSettings: return true
+        default: return false
+        }
+    }
 }
 
 enum UploadQueueStatus: Equatable {
@@ -314,6 +322,10 @@ final class AppState {
     private(set) var isLoadingMore: Bool = false
     /// Page 1 is on its way, visibly or not.
     private var isRefreshingList = false
+    /// Waits for the answer of the list that is on its way, or of the one that replaces it.
+    private var listWaiters: [() -> Void] = []
+    /// What a start or a refresh still has to load, see `loadInitialServerData`.
+    private var initialLoad: LoadSteps?
     private(set) var errorMessage: String?
     // Why the last attempt to load these lists failed. What was there before stays.
     private(set) var tasksError: String?
@@ -367,6 +379,10 @@ final class AppState {
     private var savedViewCounts = SavedViewCounts()
     private var lastStudiumProblems: [StudiumProblemItem]?
     private let tasksGate = RefreshGate()
+    /// The window of the uploads lists the running tasks.
+    var isUploadWindowOpen = false {
+        didSet { if isUploadWindowOpen, !oldValue { refreshTasks() } }
+    }
     private let versionInboxGate = RefreshGate()
     private var isLoadingStudiumSummary = false
     /// The study page in view began to load at the same time as the summary or later.
@@ -779,6 +795,9 @@ final class AppState {
     /// Drops everything loaded for the previous session so no data leaks into the next one.
     private func clearLoadedData() {
         sessionEpoch.advance()
+        initialLoad = nil
+        listWaiters = []
+        isRefreshingList = false
         isSessionExpired = false
         pendingOriginalDeletions = 0
         listGeneration += 1
@@ -1047,19 +1066,14 @@ final class AppState {
         errorMessage = nil
 
         if case .savedView(let viewId) = newDestination, let view = savedViewByID[viewId] {
-            if let sf = view.sortField, let mapped = SortField(rawValue: sf) {
-                sortField = mapped
-            } else {
-                sortField = .created
-            }
-            sortReverse = view.sortReverse
+            (sortField, sortReverse) = Self.sorting(of: view)
         }
 
         switch newDestination {
         case .dashboard:
             showRememberedDocuments()
             reloadDocuments()
-            refreshTasks()
+            refreshShownTasks()
         case .tasks:
             refreshTasks()
             notifyChange()
@@ -1076,6 +1090,10 @@ final class AppState {
             reloadDocuments()
         }
         recordNavigationHistory()
+    }
+
+    private static func sorting(of view: SavedView) -> (SortField, Bool) {
+        (view.sortField.flatMap { SortField(rawValue: $0) } ?? .created, view.sortReverse)
     }
 
     /// Documents of the page left behind must not stand under the new title.
@@ -1416,7 +1434,7 @@ final class AppState {
             case .dashboard:
                 showRememberedDocuments()
                 reloadDocuments()
-                refreshTasks()
+                refreshShownTasks()
             case .tasks:
                 refreshTasks()
             case .trash:
@@ -1461,49 +1479,101 @@ final class AppState {
         apiClient.fetchStatistics(completion: deliver(to: { result in
             if case .failure(let error) = result, error.isTemporary { return completion(false) }
             completion(true)
-        }, onSuccess: { state, _ in
+        }, onSuccess: { state, statistics in
             state.savedViewCounts.documentsDidChange()
+            state.show(statistics)
             state.loadInitialServerData(isRefresh: true, isSilent: true)
-            if state.destination == .tasks || state.destination == .dashboard { state.refreshTasks() }
-            state.refreshOpenDocument()
         }))
     }
 
     // MARK: - Initial & Paginated Data Loading
 
+    /// The page in view comes first and has the server to itself; the rest begins with its answer, and at
+    /// the latest after a few seconds. What only marks documents or fills a menu is last.
+    /// - Parameter isSilent: After a longer absence. The statistics are there already.
     private func loadInitialServerData(isRefresh: Bool = false, isSilent: Bool = false) {
         guard !isDemoMode, session != nil else { return }
+        let isStudyPage = destination.isStudyPage
+        var isLoadingViews = false
 
-        apiClient.fetchAllTags(completion: receive { $0.applyLookup(\.tags, $1) })
-        apiClient.fetchAllCorrespondents(completion: receive { $0.applyLookup(\.correspondents, $1) })
-        apiClient.fetchAllDocumentTypes(completion: receive { $0.applyLookup(\.documentTypes, $1) })
-        apiClient.fetchAllStoragePaths(completion: receive { $0.applyLookup(\.storagePaths, $1) })
-        apiClient.fetchAllCustomFields(completion: receive { $0.applyLookup(\.customFields, $1) })
-        reloadSavedViews()
-        loadUiSettings()
-        refreshStatistics()
+        let page: LoadSteps.Load = { [weak self] answered in
+            guard let self = self else { return }
+            if isSilent { self.refreshOpenDocument() }
+            if case .savedView(let id) = self.destination {
+                isLoadingViews = true
+                // Its rules may have changed. Without them there is nothing to ask for.
+                guard self.savedViewByID[id] != nil else {
+                    return self.reloadSavedViews { [weak self] in self?.afterList(answered) }
+                }
+                self.reloadSavedViews()
+            }
+            if isSilent {
+                if !self.isLoading { self.refreshDocuments(isSilent: true) }
+            } else if self.documents.isEmpty {
+                self.reloadDocuments()
+            } else {
+                self.refreshDocuments()
+            }
+            if self.destination == .tasks { self.refreshTasks() }
+            if isStudyPage { self.refreshStudiumSummary(dataChanged: isRefresh) }
+            self.afterList(answered)
+        }
+        var overview: [LoadSteps.Load] = [
+            { [weak self] in self?.reloadTaxonomies(answered: $0) },
+            { [weak self] in isLoadingViews ? $0() : self?.reloadSavedViews(answered: $0) },
+            { [weak self] in self?.loadUiSettings(answered: $0) },
+            { [weak self] in self?.loadTaskCounts(answered: $0) }
+        ]
+        if !isSilent { overview.append { [weak self] in self?.refreshStatistics(answered: $0) } }
+        let marks: LoadSteps.Load = { [weak self] answered in
+            self?.refreshVersionInbox()
+            if isStudyPage {
+                self?.loadStudiumBadgesForCurrentDocuments()
+            } else {
+                self?.refreshStudiumSummary(dataChanged: isRefresh)
+            }
+            answered()
+        }
+        let loading = LoadSteps([[page], overview, [marks]], patience: 3)
+        initialLoad = loading
+        loading.start()
+    }
 
-        apiClient.fetchTaskStatusCounts(completion: receive { state, result in
+    /// Runs `work` as soon as no list is on its way any more, whatever became of it.
+    private func afterList(_ work: @escaping () -> Void) {
+        if isRefreshingList { listWaiters.append(work) } else { work() }
+    }
+
+    private func listDidAnswer() {
+        // Whoever heard of the answer may have asked for the next list already.
+        guard !isRefreshingList else { return }
+        let waiting = listWaiters
+        listWaiters = []
+        waiting.forEach { $0() }
+    }
+
+    /// Tells `answered` once an answer was dealt with, a failure included.
+    private func reporting<Value>(
+        _ answered: @escaping () -> Void, _ completion: @escaping (Result<Value, PaperlessAPIError>) -> Void
+    ) -> (Result<Value, PaperlessAPIError>) -> Void {
+        { result in
+            completion(result)
+            DispatchQueue.main.async(execute: answered)
+        }
+    }
+
+    private func loadTaskCounts(answered: @escaping () -> Void) {
+        apiClient.fetchTaskStatusCounts(completion: reporting(answered, receive { state, result in
             guard case .success(let counts) = result else { return }
             if state.assign(\.taskCounts, counts) { state.notifyChange(.tasks) }
             if counts.inProgress > 0 { state.trackServerTasks(expectsResult: false) }
-        })
-
-        if isSilent {
-            if !isLoading { refreshDocuments(isSilent: true) }
-        } else if documents.isEmpty {
-            reloadDocuments()
-        } else {
-            refreshDocuments()
-        }
-        refreshVersionInbox()
-        refreshStudiumSummary(dataChanged: isRefresh)
+        }))
     }
 
-    private func loadUiSettings() {
+    private func loadUiSettings(answered: @escaping () -> Void = {}) {
         guard !isDemoMode, session != nil else { return }
         let generation = uiSettingsGeneration
-        apiClient.fetchUiSettings(completion: receive { state, result in
+        apiClient.fetchUiSettings(completion: reporting(answered, receive { state, result in
             switch result {
             case .success(let settings):
                 // Something was saved in the meantime: this answer may still be from before.
@@ -1525,7 +1595,7 @@ final class AppState {
             case .failure(let error):
                 if state.assign(\.uiSettingsLoadError, error.userMessage) { state.notifyChange(.lookups) }
             }
-        })
+        }))
     }
 
     /// Loads again what is missing for the saved views.
@@ -1600,8 +1670,10 @@ final class AppState {
 
         guard session != nil else {
             showDocuments([], count: 0)
+            isRefreshingList = false
             isLoading = false
             notifyChange()
+            listDidAnswer()
             return
         }
 
@@ -1637,10 +1709,12 @@ final class AppState {
             pageSize: requestedCount,
             ordering: ordering,
             extraQuery: query,
+            fields: .list,
             completion: receive { state, result in
                 guard state.listGeneration == generation else { return }
                 state.isRefreshingList = false
                 state.isLoading = false
+                defer { state.listDidAnswer() }
                 switch result {
                 case .success(let page):
                     state.showDocuments(page.results, count: page.count)
@@ -1744,6 +1818,7 @@ final class AppState {
             pageSize: pageSize,
             ordering: ordering,
             extraQuery: query,
+            fields: .list,
             completion: receive { state, result in
                 guard state.listGeneration == generation else { return }
                 state.isLoadingMore = false
@@ -1803,6 +1878,7 @@ final class AppState {
             pageSize: limit,
             ordering: FilterRules.orderingParam(sortField: savedView.sortField, sortReverse: savedView.sortReverse),
             extraQuery: params,
+            fields: .list,
             completion: deliver(to: { [weak self] result in
                 if case .success(let res) = result {
                     self?.loadStudiumBadges(forPreviews: res.results)
@@ -1847,7 +1923,7 @@ final class AppState {
             if succeeded > 0 {
                 let msg = succeeded == 1 ? "1 Dokument hochgeladen." : "\(succeeded) Dokumente hochgeladen."
                 self?.showToast(failed > 0 ? "\(msg) (\(failed) fehlgeschlagen)" : msg, isError: failed > 0)
-                self?.refreshTasks()
+                self?.refreshShownTasks()
                 // Accepted is not processed yet: the list follows when the server has made documents of it.
                 if self?.isDemoMode == true { self?.refreshDocuments() }
             } else if failed > 0 {
@@ -1931,7 +2007,7 @@ final class AppState {
                 completion(result)
             }, onSuccess: { state, taskId in
                 state.updateUploadItem(id: uploadId, progress: 1.0, status: .succeeded, taskId: taskId)
-                state.refreshTasks()
+                state.refreshShownTasks()
                 state.trackServerTasks()
             })
             let onProgress: (UploadProgress) -> Void = { [weak self] progress in
@@ -2315,7 +2391,7 @@ final class AppState {
             page: 1,
             pageSize: 60,
             ordering: "-modified",
-            extraQuery: [:],
+            fields: .versionInbox,
             completion: receive { state, result in
                 state.isLoadingVersionInbox = false
                 switch result {
@@ -2969,14 +3045,29 @@ final class AppState {
     }
 
     private func showSavedViews(_ views: [SavedView]) {
+        let former = (views: savedViewByID, request: documentQuery?.request)
         guard assign(\.savedViews, views) else { return }
         rebuildLookupTables()
         scheduleSnapshotSave()
-        if case .savedView(let id) = destination, savedViewByID[id] == nil {
-            leaveDeletedDestination(destination)
-            showToast("Die geöffnete Ansicht gibt es nicht mehr.")
+        if case .savedView(let id) = destination {
+            if let view = savedViewByID[id] {
+                follow(view, from: former.views[id], request: former.request)
+            } else {
+                leaveDeletedDestination(destination)
+                showToast("Die geöffnete Ansicht gibt es nicht mehr.")
+            }
         }
         notifyChange()
+    }
+
+    /// The open view was changed elsewhere, or only now it is known: its list has to follow. A sorting
+    /// chosen by the user stays.
+    private func follow(_ view: SavedView, from former: SavedView?, request: DocumentQuery.Request?) {
+        let sorting = Self.sorting(of: view)
+        let isSortedByView = former.map { Self.sorting(of: $0) == (sortField, sortReverse) } ?? true
+        let changesSorting = isSortedByView && sorting != (sortField, sortReverse)
+        if changesSorting { (sortField, sortReverse) = sorting }
+        if changesSorting || documentQuery?.request != request { reloadDocuments() }
     }
 
     func deleteSavedView(id: Int, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
@@ -2997,20 +3088,28 @@ final class AppState {
         })
     }
 
-    private func reloadTaxonomies() {
+    private func reloadTaxonomies(answered: @escaping () -> Void = {}) {
         guard !isDemoMode, session != nil else { return }
-        apiClient.fetchAllTags(completion: receive { $0.applyLookup(\.tags, $1) })
-        apiClient.fetchAllCorrespondents(completion: receive { $0.applyLookup(\.correspondents, $1) })
-        apiClient.fetchAllDocumentTypes(completion: receive { $0.applyLookup(\.documentTypes, $1) })
-        apiClient.fetchAllStoragePaths(completion: receive { $0.applyLookup(\.storagePaths, $1) })
-        apiClient.fetchAllCustomFields(completion: receive { $0.applyLookup(\.customFields, $1) })
+        let group = DispatchGroup()
+        func leaving<Value>(
+            _ completion: @escaping (Result<Value, PaperlessAPIError>) -> Void
+        ) -> (Result<Value, PaperlessAPIError>) -> Void {
+            group.enter()
+            return reporting({ group.leave() }, completion)
+        }
+        apiClient.fetchAllTags(completion: leaving(receive { $0.applyLookup(\.tags, $1) }))
+        apiClient.fetchAllCorrespondents(completion: leaving(receive { $0.applyLookup(\.correspondents, $1) }))
+        apiClient.fetchAllDocumentTypes(completion: leaving(receive { $0.applyLookup(\.documentTypes, $1) }))
+        apiClient.fetchAllStoragePaths(completion: leaving(receive { $0.applyLookup(\.storagePaths, $1) }))
+        apiClient.fetchAllCustomFields(completion: leaving(receive { $0.applyLookup(\.customFields, $1) }))
+        group.notify(queue: .main, execute: answered)
     }
 
-    private func reloadSavedViews() {
+    private func reloadSavedViews(answered: @escaping () -> Void = {}) {
         guard !isDemoMode, session != nil else { return }
         savedViewsGeneration += 1
         let generation = savedViewsGeneration
-        apiClient.fetchAllSavedViews(completion: receive { state, result in
+        apiClient.fetchAllSavedViews(completion: reporting(answered, receive { state, result in
             guard state.savedViewsGeneration == generation else { return }
             var loadError: String?
             switch result {
@@ -3025,7 +3124,7 @@ final class AppState {
                 loadError = error.userMessage
             }
             if state.assign(\.savedViewsLoadError, loadError) { state.notifyChange(.lookups) }
-        })
+        }))
     }
 
     // MARK: - Tasks & Trash
@@ -3066,14 +3165,18 @@ final class AppState {
         )
     }
 
-    private func refreshStatistics() {
+    private func refreshStatistics(answered: @escaping () -> Void = {}) {
         guard !isDemoMode, session != nil else { return }
-        apiClient.fetchStatistics(completion: receive { state, result in
-            guard case .success(let stats) = result, state.assign(\.statistics, stats) else { return }
-            state.inboxCount = stats.documentsInbox ?? 0
-            state.scheduleSnapshotSave()
-            state.notifyChange(.counters)
-        })
+        apiClient.fetchStatistics(completion: reporting(answered, receive { state, result in
+            if case .success(let stats) = result { state.show(stats) }
+        }))
+    }
+
+    private func show(_ stats: Statistics) {
+        guard assign(\.statistics, stats) else { return }
+        inboxCount = stats.documentsInbox ?? 0
+        scheduleSnapshotSave()
+        notifyChange(.counters)
     }
 
     /// The file of a document is another one now: nothing made from the old one may be shown again.
@@ -3208,7 +3311,7 @@ final class AppState {
                     state.pollTasks(after: pause)
                 } else {
                     state.announceChangedFiles()
-                    state.refreshTasks()
+                    state.refreshShownTasks()
                 }
             })
         }
@@ -3245,8 +3348,8 @@ final class AppState {
 
     /// The tasks themselves only where they can be seen, elsewhere just their number.
     private func refreshShownTasks() {
-        guard destination != .tasks, destination != .dashboard else { return refreshTasks() }
-        guard !isDemoMode, session != nil else { return }
+        guard !isDemoMode, destination != .tasks, !isUploadWindowOpen else { return refreshTasks() }
+        guard session != nil else { return }
         apiClient.fetchTaskStatusCounts(completion: receive { state, result in
             guard case .success(let counts) = result, state.assign(\.taskCounts, counts) else { return }
             state.notifyChange(.tasks)
@@ -3605,7 +3708,8 @@ final class AppState {
         var wanted = documents.map { $0.id }
         if destination == .dashboard { wanted += previewDocumentIDs.subtracting(wanted) }
         let ids = wanted.filter { !badgeRequestedIDs.contains($0) }
-        guard !ids.isEmpty else { return }
+        // The last step of a start asks for all of them.
+        guard !ids.isEmpty, initialLoad?.isHoldingBack != true else { return }
         if isDemoMode {
             badgeRequestedIDs.formUnion(ids)
             applyBadges(studiumDemoStore.badges(for: ids), requested: ids)
@@ -3868,7 +3972,7 @@ final class AppState {
         // Everything beyond that is still assigned with "Termin wählen …".
         let ids = items.prefix(100).map { String($0.document.id) }
         apiClient.fetchDocuments(
-            page: 1, pageSize: ids.count, extraQuery: ["id__in": ids.joined(separator: ",")],
+            page: 1, pageSize: ids.count, extraQuery: ["id__in": ids.joined(separator: ",")], fields: .eventCandidates,
             completion: deliver(to: { (result: Result<Results<PaperlessDocument>, PaperlessAPIError>) in
                 completion((try? result.get())?.results.map { document in
                     StudiumCandidateDocument(
@@ -4134,6 +4238,7 @@ final class AppState {
         errorMessage = error
         pruneSelection()
         notifyChange()
+        listDidAnswer()
     }
 
     private func resetFiltersInternal() {

@@ -124,6 +124,17 @@ final class UploadProgressPopoverController: NSViewController {
         refresh()
     }
 
+    /// The tasks are only loaded where somebody sees them.
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        state.isUploadWindowOpen = true
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        state.isUploadWindowOpen = false
+    }
+
     // MARK: - Section Setup
 
     private func setupUploadsSection() {
