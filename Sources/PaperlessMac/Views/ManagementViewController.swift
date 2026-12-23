@@ -32,7 +32,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private let reloadShareLinksButton = PillIconButton(icon: .refresh, title: "Aktualisieren")
 
     private let tableScroll = OverlayScrollView()
-    private let tableView = FullWidthTableView()
+    private let tableView = KeyboardRowTableView()
 
     private let emptyStateView = NSView()
     private let emptySpinner = NSProgressIndicator()
@@ -48,11 +48,28 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private var isLoadingShareLinks: Bool = false
     private var shareLinksLoadedForKey: String?
     private var shareLinksError: String?
+    private var shareLinksGeneration = 0
 
     init(state: AppState, onOpenDocumentID: @escaping (Int) -> Void) {
         self.state = state
         self.onOpenDocumentID = onOpenDocumentID
         super.init(nibName: nil, bundle: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(sessionDidChange), name: .paperlessSessionDidChange, object: state
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    /// Links of the former account are nobody else's business.
+    @objc private func sessionDidChange() {
+        shareLinksGeneration += 1
+        shareLinks = []
+        shareLinksLoadedForKey = nil
+        shareLinksError = nil
+        isLoadingShareLinks = false
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -190,6 +207,11 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         tableView.delegate = self
         tableView.target = self
         tableView.doubleAction = #selector(rowDoubleClicked)
+        tableView.onActivate = { [weak self] in self?.openRow(at: $0) }
+        tableView.onDelete = { [weak self] row in
+            let cell = self?.tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? ManagementRowCellView
+            cell?.deleteWithKeyboard()
+        }
 
         tableScroll.documentView = tableView
         tableScroll.drawsBackground = false
@@ -334,6 +356,10 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
             subtitleLabel.setText("Freigabelinks werden geladen …")
             return
         }
+        if section == .shareLinks, shareLinksError != nil, !shareLinks.isEmpty {
+            subtitleLabel.setText("Nicht aktuell, das Laden ist fehlgeschlagen")
+            return
+        }
         let count = rows.count
         subtitleLabel.setText(count == 1 ? "1 Eintrag" : "\(count) Einträge")
     }
@@ -349,7 +375,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
 
         emptySpinner.stopAnimation(nil)
 
-        if section == .shareLinks, let err = shareLinksError, rows.isEmpty {
+        if section == .shareLinks, let err = shareLinksError, shareLinks.isEmpty {
             emptyLabel.textColor = RedesignTheme.danger
             emptyLabel.setText(err)
             emptyStateView.setIsHidden(false)
@@ -389,8 +415,10 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         }
 
         let cacheKey = shareLinksCacheKey
+        shareLinksGeneration += 1
+        let generation = shareLinksGeneration
         state.fetchAllShareLinks { [weak self] result in
-            guard let self = self else { return }
+            guard let self = self, self.shareLinksGeneration == generation else { return }
             self.isLoadingShareLinks = false
             self.shareLinksLoadedForKey = cacheKey
             switch result {
@@ -432,7 +460,10 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     }
 
     @objc private func rowDoubleClicked() {
-        let idx = tableView.clickedRow
+        openRow(at: tableView.clickedRow)
+    }
+
+    private func openRow(at idx: Int) {
         guard idx >= 0, idx < rows.count else { return }
         switch rows[idx] {
         case .tag(let tag):
@@ -981,7 +1012,7 @@ private final class TaxonomyEditorSheetController: DialogController {
                 nameField.show(cf.name)
                 showDataTypes(selected: cf.dataType)
                 if let opts = cf.extraData?.selectOptions {
-                    selectOptionsField.show(opts.map { $0.label }.joined(separator: ", "))
+                    selectOptionsField.show(SelectOptionChange.text(for: opts))
                 }
                 currencyField.show(cf.extraData?.defaultCurrency ?? "")
             }
@@ -1054,6 +1085,7 @@ private final class TaxonomyEditorSheetController: DialogController {
         }
 
         var payload = TaxonomyPayload(name: trimmedName)
+        var removedOptions: [CustomFieldSelectOption] = []
 
         switch kind {
         case .tags:
@@ -1092,42 +1124,20 @@ private final class TaxonomyEditorSheetController: DialogController {
             payload.dataType = dataType
 
             if dataType == .select {
-                let rawParts = selectOptionsField.text
-                    .split(separator: ",")
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                guard !rawParts.isEmpty else {
-                    showError("Bitte gib mindestens eine Auswahloption ein (kommasepariert).")
-                    selectOptionsField.focus()
-                    return
-                }
                 let existingOptions: [CustomFieldSelectOption]
                 if case .customField(let cf)? = existing {
                     existingOptions = cf.extraData?.selectOptions ?? []
                 } else {
                     existingOptions = []
                 }
-
-                var usedIDs = Set<String>()
-                var options: [CustomFieldSelectOption] = []
-                for label in rawParts {
-                    if let matched = existingOptions.first(where: { $0.label.caseInsensitiveCompare(label) == .orderedSame }),
-                       !usedIDs.contains(matched.id) {
-                        usedIDs.insert(matched.id)
-                        options.append(CustomFieldSelectOption(id: matched.id, label: label))
-                    } else {
-                        let baseID = slugifyOptionID(label)
-                        var candidate = baseID.isEmpty ? String(UUID().uuidString.prefix(8)).lowercased() : baseID
-                        var suffix = 2
-                        while usedIDs.contains(candidate) {
-                            candidate = "\(baseID)-\(suffix)"
-                            suffix += 1
-                        }
-                        usedIDs.insert(candidate)
-                        options.append(CustomFieldSelectOption(id: candidate, label: label))
-                    }
+                let change = SelectOptionChange(existing: existingOptions, text: selectOptionsField.text)
+                guard !change.options.isEmpty else {
+                    showError("Bitte gib mindestens eine Auswahloption ein (kommasepariert).")
+                    selectOptionsField.focus()
+                    return
                 }
-                payload.extraData = CustomFieldExtraData(selectOptions: options, defaultCurrency: nil)
+                removedOptions = change.removed
+                payload.extraData = CustomFieldExtraData(selectOptions: change.options, defaultCurrency: nil)
             } else if dataType == .monetary {
                 let curr = currencyField.text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                 if !curr.isEmpty && (curr.count != 3 || !curr.allSatisfy { $0.isASCII && $0.isLetter }) {
@@ -1140,6 +1150,23 @@ private final class TaxonomyEditorSheetController: DialogController {
         }
 
         showError(nil)
+        guard !removedOptions.isEmpty else {
+            save(payload, name: trimmedName)
+            return
+        }
+        let names = removedOptions.map { "„\($0.label)“" }.joined(separator: ", ")
+        let question = ConfirmDialog.Question(
+            title: removedOptions.count == 1 ? "Auswahloption entfernen?" : "\(removedOptions.count) Auswahloptionen entfernen?",
+            message: "\(names) \(removedOptions.count == 1 ? "steht" : "stehen") nicht mehr in der Liste. Dokumente mit "
+                + "diesem Wert verlieren ihn, und das lässt sich nicht rückgängig machen.",
+            confirmTitle: "Entfernen und speichern", isDestructive: true
+        )
+        ConfirmDialog.ask(question, in: window) { [weak self] answer in
+            if answer == .confirm { self?.save(payload, name: trimmedName) }
+        }
+    }
+
+    private func save(_ payload: TaxonomyPayload, name: String) {
         setBusy(true)
 
         let completion: (Result<Void, PaperlessAPIError>) -> Void = { [weak self] result in
@@ -1148,7 +1175,7 @@ private final class TaxonomyEditorSheetController: DialogController {
             switch result {
             case .success:
                 let actionWord = self.existing == nil ? "erstellt" : "aktualisiert"
-                self.state.showToast("\(self.kind.singularTitle) „\(trimmedName)“ \(actionWord).")
+                self.state.showToast("\(self.kind.singularTitle) „\(name)“ \(actionWord).")
                 self.closeDialog()
                 self.onSaved()
             case .failure(let err):
@@ -1171,26 +1198,6 @@ private final class TaxonomyEditorSheetController: DialogController {
             ? matchTextField.text.trimmingCharacters(in: .whitespacesAndNewlines)
             : ""
         payload.isInsensitive = insensitiveCheckbox.isOn
-    }
-
-    private func slugifyOptionID(_ raw: String) -> String {
-        let lowered = raw.lowercased()
-        let allowed = CharacterSet.alphanumerics
-        var result = ""
-        var prevDash = false
-        for scalar in lowered.unicodeScalars {
-            if allowed.contains(scalar) {
-                result.append(Character(scalar))
-                prevDash = false
-            } else if !prevDash && !result.isEmpty {
-                result.append("-")
-                prevDash = true
-            }
-        }
-        while result.hasSuffix("-") {
-            result.removeLast()
-        }
-        return result
     }
 
     private func setBusy(_ busy: Bool) {
@@ -1710,4 +1717,5 @@ private final class ManagementRowCellView: NSTableCellView {
     @objc private func primaryActionClicked() { primaryActionHandler?() }
     @objc private func editClicked() { editHandler?() }
     @objc private func deleteClicked() { deleteHandler?() }
+    func deleteWithKeyboard() { deleteHandler?() }
 }

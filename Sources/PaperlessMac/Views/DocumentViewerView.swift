@@ -42,6 +42,7 @@ final class DocumentViewerView: NSView {
     private let strip = PageStripView()
     private let pill = ViewerPillView()
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
+    private let retryButton = PillTextButton(title: "Erneut versuchen", style: .neutral, height: 28)
     // Built only for documents that need them.
     private var banner: VersionBannerView?
     private var textView: OverlayScrollView?
@@ -71,6 +72,8 @@ final class DocumentViewerView: NSView {
         messageLabel.textColor = RedesignTheme.textSecondary
         messageLabel.alignment = .center
         addSubview(messageLabel)
+        retryButton.isHidden = true
+        addSubview(retryButton)
 
         pill.isHidden = true
         pill.onZoom = { [weak self] in self?.zoom(by: $0) }
@@ -132,6 +135,10 @@ final class DocumentViewerView: NSView {
         messageLabel.place(NSRect(
             x: free.midX - messageWidth / 2, y: free.midY - messageHeight / 2, width: messageWidth, height: messageHeight
         ))
+        let retrySize = retryButton.intrinsicContentSize
+        set(retryButton, NSRect(
+            x: free.midX - retrySize.width / 2, y: free.midY + messageHeight / 2 + 12, width: retrySize.width, height: retrySize.height
+        ))
         if let card = passwordCard {
             let size = card.fittingSize
             set(card, NSRect(x: free.midX - size.width / 2, y: free.midY - size.height / 2, width: size.width, height: size.height))
@@ -145,12 +152,14 @@ final class DocumentViewerView: NSView {
 
     // MARK: - Contents
 
-    /// Takes the former document away; the text says what is going on.
-    func showMessage(_ text: String) {
+    /// Takes the former document away; the text says what is going on. With `retry` a button comes along.
+    func showMessage(_ text: String, retry: (() -> Void)? = nil) {
         lockedDocument = nil
         pdfView.document = nil
         messageLabel.setText(text)
         arrange(pages: false, message: true)
+        retryButton.onClick = retry
+        retryButton.setIsHidden(retry == nil)
     }
 
     func clear() {
@@ -180,6 +189,7 @@ final class DocumentViewerView: NSView {
         pdfView.setIsHidden(!pages)
         pill.setIsHidden(!pages)
         messageLabel.setIsHidden(!message)
+        retryButton.setIsHidden(true)
         textView?.setIsHidden(true)
         passwordCard?.setIsHidden(true)
         if !pages {

@@ -8,6 +8,8 @@ struct DetailEditingState: Equatable {
     var isSaving = false
     /// There is another document in the list to go on with.
     var hasNext = false
+    /// The user may only look at the document.
+    var isReadOnly = false
 }
 
 /// Buttons in the header that belong to the open document (D9).
@@ -93,6 +95,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private var historyEntries: [AuditLogEntry] = []
     private var shareLinks: [ShareLink] = []
     private var isLoadingInfo: Bool = false
+    private var isLoadingShareLinks = false
+    /// Answers for a version that is no longer shown are dropped.
+    private var metadataGeneration = 0
+    private var hasMetadataFailed = false
+    private var historyError: String?
+    private var shareLinksError: String?
 
     // Form draft & dirty tracking
     private var originalDraft: DocumentDraft?
@@ -165,6 +173,10 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private let noteInputScroll = OverlayScrollView()
     private let noteInputView = FocusReportingTextView(frame: NSRect(x: 0, y: 0, width: 280, height: 58))
     private let addNoteButton = PillTextButton(title: "Notiz hinzufügen", style: .neutral, height: 28)
+    private var noteBeingSent: String?
+    // Each text has its own, so it can be emptied when another document comes.
+    private let noteUndoManager = UndoManager()
+    private let contentUndoManager = UndoManager()
     private let notesListStack = NSStackView()
 
     private let addVersionButton = PillIconButton(icon: .plus, title: "Neue Version…", style: .neutral, height: 25, iconSize: 10)
@@ -179,6 +191,13 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private let ocrPrevMatchBtn = PillGroupItemButton(icon: .chevronUp, iconSize: 12, size: 24)
     private let ocrNextMatchBtn = PillGroupItemButton(icon: .chevronDown, iconSize: 12, size: 24)
     private let ocrScroll = OverlayScrollView()
+    private let contentNotice: NSStackView = {
+        let stack = NSStackView()
+        stack.isHidden = true
+        return stack
+    }()
+    private var contentTopWithNotice: NSLayoutConstraint?
+    private var contentTopWithoutNotice: NSLayoutConstraint?
     private let ocrTextView = FocusReportingTextView(frame: NSRect(x: 0, y: 0, width: 280, height: 300))
 
     // Info & history page
@@ -265,15 +284,38 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
     /// Returns `true` if there is nothing to lose or the user agrees to discard the edits.
     func confirmDiscardingChanges() -> Bool {
-        guard hasUnsavedChanges else { return true }
-        let question = ConfirmDialog.Question(
+        guard hasOpenInput else { return true }
+        var question = ConfirmDialog.Question(
             title: "Ungespeicherte Änderungen verwerfen?",
             message: "Deine Änderungen an diesem Dokument wurden noch nicht gespeichert.",
             confirmTitle: "Weiter bearbeiten", cancelTitle: nil, sideTitle: "Verwerfen", icon: .edit
         )
+        if !hasUnsavedChanges {
+            question.title = "Angefangene Notiz verwerfen?"
+            question.message = "Die Notiz wurde noch nicht hinzugefügt."
+        } else if !unsentNote.isEmpty {
+            question.message = "Deine Änderungen an diesem Dokument und die angefangene Notiz wurden noch nicht gespeichert."
+        }
         guard ConfirmDialog.askAndWait(question, in: view.window) == .side else { return false }
         draft = originalDraft
+        clearNoteInput()
         return true
+    }
+
+    /// Edited fields or a note that was not sent yet.
+    var hasOpenInput: Bool { hasUnsavedChanges || !unsentNote.isEmpty }
+
+    /// It is not part of the draft: the note has a button of its own and "Speichern" does not send it.
+    private var unsentNote: String {
+        let text = noteInputView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text == noteBeingSent ? "" : text
+    }
+
+    private func clearNoteInput() {
+        noteInputView.string = ""
+        noteBeingSent = nil
+        noteUndoManager.removeAllActions()
+        addNoteButton.isEnabled = true
     }
 
     func refresh() {
@@ -286,6 +328,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             draft = nil
             loadedLocalFileURL = nil
             shownPageCount = nil
+            clearNoteInput()
             viewerGeneration += 1
             viewer.clear()
             // The next document starts with its details again.
@@ -315,7 +358,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     var canSaveCurrentDocument: Bool {
-        currentDocument != nil && hasUnsavedChanges && !isSavingDocument
+        currentDocument?.isReadOnly == false && hasUnsavedChanges && !isSavingDocument
     }
 
     func saveCurrentDocument() {
@@ -454,7 +497,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             makeVersionsView().configure(document: doc, versions: documentVersions, selectedVersionId: selectedVersionId)
         case .content:
             let content = draft?.content ?? ""
-            if ocrTextView.string != content { ocrTextView.string = content }
+            if ocrTextView.string != content {
+                ocrTextView.string = content
+                // What could be undone belongs to the former text.
+                contentUndoManager.removeAllActions()
+            }
         case .metadata:
             rebuildMetadataUI()
         case .shareLinks:
@@ -685,6 +732,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         noteInputView.autoresizingMask = [.width]
         noteInputView.textContainer?.widthTracksTextView = true
         noteInputView.setAccessibilityLabel("Neue Notiz")
+        noteInputView.allowsUndo = true
+        noteInputView.delegate = self
 
         configureTextBox(noteInputScroll, containing: noteInputView)
         noteInputScroll.heightAnchor.constraint(equalToConstant: 58).isActive = true
@@ -739,8 +788,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         created.onSelectVersion = { [weak self] versionId in
             self?.selectVersion(versionId)
         }
-        created.onVersionsChanged = { [weak self] updatedVersions, preferredId in
-            guard let self = self else { return }
+        created.onVersionsChanged = { [weak self] documentID, updatedVersions, preferredId in
+            guard let self = self, self.currentDocument?.id == documentID else { return }
             self.documentVersions = DocumentVersionsView.sortNewestFirst(updatedVersions)
             self.selectedVersionId = preferredId ?? self.documentVersions.first?.id
             self.updateVersionBanner()
@@ -796,10 +845,17 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         ocrTextView.autoresizingMask = [.width]
         ocrTextView.textContainer?.widthTracksTextView = true
         ocrTextView.setAccessibilityLabel("Erkannter Text")
+        ocrTextView.allowsUndo = true
         ocrTextView.delegate = self
         configureTextBox(ocrScroll, containing: ocrTextView)
 
-        for view in [header, ocrSearchField, ocrMatchLabel, ocrPrevMatchBtn, ocrNextMatchBtn, ocrScroll] as [NSView] {
+        configureList(contentNotice)
+        addLoadingError("Bisher ist nur der Anfang des Textes da, deshalb lässt er sich nicht bearbeiten.", to: contentNotice) { [weak self] in
+            guard let self = self, let doc = self.currentDocument else { return }
+            self.fetchRemoteDocumentDetails(for: doc)
+        }
+
+        for view in [header, ocrSearchField, ocrMatchLabel, ocrPrevMatchBtn, ocrNextMatchBtn, contentNotice, ocrScroll] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             page.addSubview(view)
         }
@@ -821,11 +877,17 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             ocrPrevMatchBtn.trailingAnchor.constraint(equalTo: ocrNextMatchBtn.leadingAnchor, constant: -2),
             ocrPrevMatchBtn.centerYAnchor.constraint(equalTo: ocrNextMatchBtn.centerYAnchor),
 
-            ocrScroll.topAnchor.constraint(equalTo: ocrNextMatchBtn.bottomAnchor, constant: 6),
+            contentNotice.topAnchor.constraint(equalTo: ocrNextMatchBtn.bottomAnchor, constant: 6),
+            contentNotice.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            contentNotice.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+
             ocrScroll.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             ocrScroll.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             ocrScroll.bottomAnchor.constraint(equalTo: page.bottomAnchor, constant: -inset)
         ])
+        contentTopWithoutNotice = ocrScroll.topAnchor.constraint(equalTo: ocrNextMatchBtn.bottomAnchor, constant: 6)
+        contentTopWithNotice = ocrScroll.topAnchor.constraint(equalTo: contentNotice.bottomAnchor, constant: 8)
+        showContentNotice(!contentNotice.isHidden)
     }
 
     // MARK: - Page with File, Links and History
@@ -891,6 +953,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         metadata = nil
         historyEntries = []
         shareLinks = []
+        hasMetadataFailed = false
+        historyError = nil
+        shareLinksError = nil
+        showContentNotice(false)
+        clearNoteInput()
         ocrMatchRanges = []
         ocrCurrentMatchIndex = 0
         ocrSearchField.stringValue = ""
@@ -969,7 +1036,10 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                     }
                 }
             case .failure(let error):
-                self.viewer.showMessage(error.userMessage)
+                self.viewer.showMessage(error.userMessage) { [weak self] in
+                    guard let self = self, let doc = self.currentDocument else { return }
+                    self.loadViewerFile(for: doc)
+                }
             }
         }
     }
@@ -989,6 +1059,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                 self.update(.metadata)
                 self.state.adoptFullDocument(fullDoc)
             }
+            self.showContentNotice(!self.isContentComplete)
             let fullDoc = try? result.get()
             if let known = fullDoc?.notes {
                 self.showNotes(known)
@@ -1053,13 +1124,19 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private func loadMetadata(for document: PaperlessDocument) {
         let docID = document.id
         let versionParam = effectiveVersionParamForAPI()
+        metadataGeneration += 1
+        let generation = metadataGeneration
+        if hasMetadataFailed {
+            hasMetadataFailed = false
+            update(.metadata)
+        }
         state.fetchDocumentMetadata(id: docID, versionId: versionParam) { [weak self] result in
-            guard let self = self, self.currentDocument?.id == docID else { return }
-            if case .success(let meta) = result {
-                self.metadata = meta
-                self.updateFileRow()
-                self.update(.metadata)
-            }
+            guard let self = self, self.currentDocument?.id == docID, self.metadataGeneration == generation else { return }
+            // Those of another version would be wrong.
+            self.metadata = try? result.get()
+            self.hasMetadataFailed = self.metadata == nil
+            self.updateFileRow()
+            self.update(.metadata)
         }
     }
 
@@ -1067,21 +1144,52 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         guard let docID = currentDocument?.id, !isInfoLoaded else { return }
         isInfoLoaded = true
         isLoadingInfo = true
+        historyError = nil
         update(.history)
         state.fetchDocumentHistory(id: docID) { [weak self] result in
             guard let self = self, self.currentDocument?.id == docID else { return }
             self.isLoadingInfo = false
-            if case .success(let entries) = result { self.historyEntries = entries }
+            switch result {
+            case .success(let entries): self.historyEntries = entries
+            case .failure(let error):
+                self.historyError = error.userMessage
+                self.isInfoLoaded = false
+            }
             self.update(.history)
         }
 
+        isLoadingShareLinks = true
+        shareLinksError = nil
+        update(.shareLinks)
         state.fetchDocumentShareLinks(documentId: docID) { [weak self] result in
             guard let self = self, self.currentDocument?.id == docID else { return }
-            if case .success(let links) = result {
-                self.shareLinks = links
-                self.update(.shareLinks)
+            self.isLoadingShareLinks = false
+            switch result {
+            case .success(let links): self.shareLinks = links
+            case .failure(let error):
+                self.shareLinksError = error.userMessage
+                self.isInfoLoaded = false
             }
+            self.update(.shareLinks)
         }
+    }
+
+    /// Says that a part of the page is missing and offers to load it again.
+    private func addLoadingError(_ text: String, to stack: NSStackView, retry: @escaping () -> Void) {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = NSFont.systemFont(ofSize: 12)
+        label.textColor = RedesignTheme.secondaryOnGlass
+        label.preferredMaxLayoutWidth = Self.contentWidth
+        stack.addArrangedSubview(label)
+        stack.addArrangedSubview(DetailChipButton(title: "Erneut versuchen", onClick: retry))
+    }
+
+    /// The list only carries the beginning of the text. Without the rest it can be read but not edited.
+    private func showContentNotice(_ isShown: Bool) {
+        contentNotice.setIsHidden(!isShown)
+        // Never both at once, not even in between.
+        (isShown ? contentTopWithoutNotice : contentTopWithNotice)?.isActive = false
+        (isShown ? contentTopWithNotice : contentTopWithoutNotice)?.isActive = true
     }
 
     /// The document was changed on the server, so its history has a new entry.
@@ -1202,7 +1310,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
     private func updateEditingState() {
         let next = DetailEditingState(
-            hasChanges: hasUnsavedChanges, isSaving: isSavingDocument, hasNext: state.canNavigateNextDocument
+            hasChanges: hasUnsavedChanges, isSaving: isSavingDocument, hasNext: state.canNavigateNextDocument,
+            isReadOnly: currentDocument?.isReadOnly == true
         )
         guard next != shownEditingState else { return }
         shownEditingState = next
@@ -1624,6 +1733,13 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             if let pages = doc.pageCount {
                 addInfoRow(to: metadataStack, key: "Seiten", value: "\(pages)")
             }
+            if hasMetadataFailed {
+                addLoadingError("Weitere Metadaten konnten nicht geladen werden.", to: metadataStack) { [weak self] in
+                    guard let self = self, let doc = self.currentDocument else { return }
+                    self.loadMetadata(for: doc)
+                }
+                return
+            }
             let loading = NSTextField(labelWithString: "Weitere Metadaten werden geladen …")
             loading.font = NSFont.systemFont(ofSize: 11.5)
             loading.textColor = RedesignTheme.secondaryOnGlass
@@ -1634,12 +1750,17 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private func rebuildShareLinksUI() {
         clearStack(shareLinksListStack)
 
-        if shareLinks.isEmpty {
-            let empty = NSTextField(labelWithString: "Keine aktiven Freigabelinks.")
+        if let error = shareLinksError {
+            addLoadingError("Freigabelinks konnten nicht geladen werden: \(error)", to: shareLinksListStack) { [weak self] in
+                self?.loadInfoIfNeeded()
+            }
+        } else if shareLinks.isEmpty {
+            let empty = NSTextField(
+                labelWithString: isLoadingShareLinks ? "Freigabelinks werden geladen …" : "Keine aktiven Freigabelinks."
+            )
             empty.font = NSFont.systemFont(ofSize: 12)
             empty.textColor = RedesignTheme.secondaryOnGlass
             shareLinksListStack.addArrangedSubview(empty)
-            return
         }
 
         for link in shareLinks {
@@ -1717,7 +1838,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             return
         }
 
-        if historyEntries.isEmpty {
+        if let error = historyError {
+            addLoadingError("Verlauf konnte nicht geladen werden: \(error)", to: historyListStack) { [weak self] in
+                self?.loadInfoIfNeeded()
+            }
+        } else if historyEntries.isEmpty {
             let lbl = NSTextField(labelWithString: "Keine Verlaufseinträge vorhanden.")
             lbl.font = NSFont.systemFont(ofSize: 12)
             lbl.textColor = RedesignTheme.secondaryOnGlass
@@ -1896,6 +2021,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             return
         }
 
+        guard !doc.isReadOnly else {
+            state.showToast("Du darfst dieses Dokument nur ansehen. Deine Änderungen lassen sich nicht speichern.", isError: true)
+            return
+        }
+
         let patchResult = buildPatch()
         let patch: DocumentPatch
         switch patchResult {
@@ -1907,6 +2037,9 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         }
 
         if patch.isEmpty {
+            // Only spaces or the order differ, which the server would not keep.
+            draft = originalDraft
+            showDraft()
             if openNextAfter && state.canNavigateNextDocument {
                 state.openNextDocument()
             }
@@ -2093,17 +2226,33 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         guard !text.isEmpty else { return }
 
         addNoteButton.isEnabled = false
+        noteBeingSent = text
         state.addDocumentNote(documentId: doc.id, note: text) { [weak self] result in
             guard let self = self else { return }
-            self.addNoteButton.isEnabled = true
-            guard self.currentDocument?.id == doc.id else { return }
+            // Another document may be open by now, with a note of its own in the field.
+            let isShown = self.currentDocument?.id == doc.id
+            if isShown {
+                self.addNoteButton.isEnabled = true
+                self.noteBeingSent = nil
+            }
             switch result {
             case .success(let updatedNotes):
-                self.noteInputView.string = ""
-                self.showNotes(updatedNotes)
+                if isShown {
+                    if self.unsentNote == text { self.clearNoteInput() }
+                    self.showNotes(updatedNotes)
+                }
                 self.state.showToast("Notiz hinzugefügt.")
-            case .failure(let error):
+            case .failure(.cancelled):
+                break
+            case .failure(let error) where isShown:
                 self.state.showToast(error.userMessage, isError: true)
+            case .failure(let error):
+                // The field is empty again, so the text would be lost.
+                ConfirmDialog.tell(
+                    "Notiz nicht hinzugefügt",
+                    message: "Die Notiz zu „\(doc.displayTitle)“ ließ sich nicht speichern: \(error.userMessage)\n\nDein Text:\n\(text)",
+                    icon: .warning, in: self.view.window
+                )
             }
         }
     }
@@ -2311,6 +2460,10 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     // MARK: - NSTextViewDelegate
+
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        view === noteInputView ? noteUndoManager : contentUndoManager
+    }
 
     func textDidChange(_ notification: Notification) {
         guard let textView = notification.object as? NSTextView, textView === ocrTextView else { return }

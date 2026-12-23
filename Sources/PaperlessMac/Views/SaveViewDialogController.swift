@@ -85,7 +85,7 @@ final class SaveViewDialogController: DialogController {
         if !sortFieldValues.contains(sortValue) {
             // The server knows more fields than the app; such a view keeps its own.
             sortFieldValues.append(sortValue)
-            titles.append(sortValue)
+            titles.append(SortField(rawValue: sortValue)?.title ?? sortValue)
         }
         sortButton.show(
             titles.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element) },

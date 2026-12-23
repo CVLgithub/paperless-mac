@@ -51,6 +51,11 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         files.release(url)
     }
 
+    /// When the server last said that a file is the current one, by file.
+    private let confirmations = Atomic<[URL: Date]>([:])
+    /// The server is not asked about the same file again for this long.
+    private static let confirmationTime: TimeInterval = 60
+
     private let namespaceLock = NSLock()
     private var cacheNamespace = "demo"
 
@@ -69,7 +74,8 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         return cacheNamespace
     }
 
-    /// Stable short key: a changed document (new version, OCR, rotation) never hits an old file.
+    /// Stable short key: a changed document (new version, rotation) never hits an old file. Text
+    /// recognition does not show in it, so the server is asked as well, see `isConfirmed`.
     private func contentKey(for document: PaperlessDocument) -> String {
         let namespace = currentNamespace
         var hash: UInt64 = 0xcbf29ce484222325
@@ -148,16 +154,25 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     }
 
     func invalidateCache(for documentId: Int) {
+        invalidateCache(for: [documentId])
+    }
+
+    func invalidateCache(for documentIDs: Set<Int>) {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: cacheRoot, includingPropertiesForKeys: nil) else { return }
-        let prefixExact = String(documentId)
-        let prefixWithUnderscore = "\(documentId)_"
         for url in entries {
-            let name = url.lastPathComponent
-            if name == prefixExact || name.hasPrefix(prefixWithUnderscore) {
-                try? fm.removeItem(at: url)
-            }
+            guard let id = url.lastPathComponent.split(separator: "_").first.flatMap({ Int($0) }),
+                  documentIDs.contains(id) else { continue }
+            try? fm.removeItem(at: url)
         }
+    }
+
+    /// Whether a cached file can be shown without asking the server. Files without a tag cannot be
+    /// asked about; their key has to do.
+    private func isConfirmed(_ file: URL, state: AppState) -> Bool {
+        if state.isDemoMode || ContentTag.read(for: file) == nil { return true }
+        guard let date = confirmations.value[file] else { return false }
+        return abs(date.timeIntervalSinceNow) < Self.confirmationTime
     }
 
     /// Only looks, for example to name a menu item.
@@ -183,7 +198,8 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         versionId: Int? = nil,
         completion: @escaping (Result<URL, PaperlessAPIError>) -> Void
     ) {
-        if let existing = localFileURLIfCached(for: document, original: original, versionId: versionId) {
+        if let existing = localFileURLIfCached(for: document, original: original, versionId: versionId),
+           isConfirmed(existing, state: state) {
             DispatchQueue.main.async { completion(.success(existing)) }
             return
         }
@@ -205,23 +221,66 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             DispatchQueue.global(qos: .userInitiated).async {
                 self.finishLoading(target, with: Self.write(file, to: target))
             }
-        case .server(let client, let documentID, let original, let versionID):
+        case .server:
             let namespace = currentNamespace
-            _ = client.downloadDocument(
-                documentId: documentID,
-                original: original,
-                versionId: versionID,
-                destinationURL: target
-            ) { result in
-                guard self.currentNamespace == namespace else {
-                    // Logged out in the meantime: nothing of that account may stay behind.
-                    try? FileManager.default.removeItem(at: target.deletingLastPathComponent())
-                    self.finishLoading(target, with: .failure(.cancelled))
-                    return
-                }
-                self.finishLoading(target, with: result)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let known = ContentTag.known(for: target, in: self.cacheRoot)
+                self.fetch(source, to: target, known: known, namespace: namespace)
             }
         }
+    }
+
+    /// - Parameter known: A file that is still right if the server says so, for example under an old title.
+    private func fetch(_ source: FileSource, to target: URL, known: ContentTag.KnownFile?, namespace: String) {
+        guard case .server(let client, let documentID, let original, let versionID) = source else { return }
+        // Without a network the file that is there has to do, and nobody should wait long for that.
+        let hasFile = FolderCache.contains(target)
+        if let known = known { files.hold(known.file) }
+        _ = client.downloadDocument(
+            documentId: documentID,
+            original: original,
+            versionId: versionID,
+            knownTag: known?.tag,
+            timeout: hasFile ? 10 : 120,
+            destinationURL: target
+        ) { result in
+            defer { if let known = known { self.files.release(known.file) } }
+            guard self.currentNamespace == namespace else {
+                // Logged out in the meantime: nothing of that account may stay behind.
+                try? FileManager.default.removeItem(at: target.deletingLastPathComponent())
+                self.finishLoading(target, with: .failure(.cancelled))
+                return
+            }
+            switch result {
+            case .success(.loaded(let tag)):
+                ContentTag.write(tag, for: target)
+            case .success(.unchanged):
+                guard let known = known, self.take(known, as: target) else {
+                    // The file is gone after all.
+                    self.fetch(source, to: target, known: nil, namespace: namespace)
+                    return
+                }
+            case .failure(let error):
+                let isUsable = hasFile && error.isTemporary && FolderCache.contains(target)
+                self.finishLoading(target, with: isUsable ? .success(target) : .failure(error))
+                return
+            }
+            var confirmed = self.confirmations.value.filter { abs($0.value.timeIntervalSinceNow) < Self.confirmationTime }
+            confirmed[target] = Date()
+            self.confirmations.value = confirmed
+            self.finishLoading(target, with: .success(target))
+        }
+    }
+
+    /// Puts a known file where it belongs under the present title and date.
+    private func take(_ known: ContentTag.KnownFile, as target: URL) -> Bool {
+        guard FolderCache.contains(known.file) else { return false }
+        guard known.file != target else { return true }
+        let manager = FileManager.default
+        try? manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard (try? FileReplacement.copy(known.file, to: target)) != nil else { return false }
+        ContentTag.write(known.tag, for: target)
+        return true
     }
 
     private func finishLoading(_ target: URL, with result: Result<URL, PaperlessAPIError>) {
@@ -343,10 +402,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     /// Replaces what is at the destination, but only if there is something to put there.
     private static func copyFile(_ file: URL, to destination: URL) throws {
         guard FolderCache.contains(file) else { throw error("Die lokale Datei ist nicht mehr vorhanden.") }
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
-        }
-        try FileManager.default.copyItem(at: file, to: destination)
+        try FileReplacement.copy(file, to: destination)
     }
 
     // MARK: - Export

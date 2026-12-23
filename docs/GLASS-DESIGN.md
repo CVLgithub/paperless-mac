@@ -28,7 +28,7 @@ prüfen Kontrast, Geometrie und Federn. Diese Seite erklärt sie nur.
 | Popovers | `sheet` | System | bringt das System mit |
 
 Kein Glas haben: Karten, Listen, Filterleiste, Seiten für Einstellungen, Aufgaben, Verwaltung und Studium,
-das Terminpanel im Kalender, das PDF-Fenster und das Anmeldefenster. Auf Seiten, die erst unter der Topbar
+das Terminpanel im Kalender, das PDF-Fenster (bis auf seinen Toast) und das Anmeldefenster. Auf Seiten, die erst unter der Topbar
 beginnen, sind deren Gruppen deckend: Dahinter gäbe es nichts zu sehen.
 
 ### Anzahl der Materialien
@@ -42,7 +42,8 @@ Erlaubt sind höchstens fünf `NSVisualEffectView` gleichzeitig. Die Demo-Prüfu
 | Übrige Seiten | 1 (Seitenleiste) | 3 mit Toast und Datei-Ablage |
 
 Ein Dialog bringt eines in seinem eigenen Fenster mit. Alle Gruppen der Topbar teilen sich **ein** Material,
-das auf ihre Umrisse zugeschnitten ist (`GlassBackdropView`).
+das auf ihre Umrisse zugeschnitten ist (`GlassBackdropView`). Nur während die Seitenleiste auf- oder zugeht,
+bekommt die linke Gruppe für gut eine halbe Sekunde ein eigenes: Links und rechts bewegen sich dann verschieden.
 
 ## Aufbau einer Glasfläche
 
@@ -78,22 +79,60 @@ Am oberen Rand läuft der Inhalt in 72 pt weich in die Hintergrundfarbe aus (94 
 | --- | --- | --- | --- |
 | `marker` | 0,39 s | 0,17 s | Auswahl-Marker, Druck-Rückmeldung |
 | `appear` | 0,53 s | 0,19 s | Erscheinen, Seitenwechsel, Karte unter der Maus |
-| `shell` | 0,57 s | 0,28 s | Seitenleiste, Dokument aus der Karte |
+| `shell` | 0,57 s | 0,28 s | Seitenleiste, Inspektor, Dokument aus der Karte |
 
 | Was | Weg |
 | --- | --- |
 | Umschalter, Seitenleiste | Der Marker gleitet zum neuen Eintrag. |
 | Knöpfe | Sie geben höchstens 4 % und höchstens 4 pt nach. Zeilen und Links nicht. |
 | Sammelleiste, Toast | Größe 94 → 100 % und 18 bzw. 14 pt Weg, dazu Einblenden in 0,14 s |
-| Inspektor | 24 pt von rechts |
+| Inspektor auf und zu | Er kommt vom Fensterrand, die Kante des Dokuments gleitet mit derselben Feder mit. |
 | Popover, Dialog | Der Inhalt folgt mit 6 bzw. 8 pt Weg. |
 | Seitenwechsel, Raster ↔ Liste | 8 pt von unten, Deckkraft ab 20 % |
 | Dokument aus Karte | Das Dokument wächst aus dem Umriss der Karte. |
-| Seitenleiste auf und zu | Fläche, Marker und Seite gleiten gemeinsam. |
+| Seitenleiste auf und zu | Kante, Marker und alles auf der Seite daneben gleiten gemeinsam. |
 
 Jede Bewegung lässt sich mittendrin umkehren. Die nächste beginnt beim sichtbaren Wert (`presentation()`)
 und behält das Tempo (`SpringRun`). Was hinausgeht, nimmt keine Klicks mehr an. Animiert werden nur
 `transform`, `opacity`, `bounds` und `position`. Im Ruhezustand läuft nichts.
+
+### Seitenleiste und Inspektor
+
+- **Der Inhalt der Seitenleiste ist immer 232 pt breit.** Die schmale Leiste zeigt nur seinen linken Teil (68 pt).
+  Symbole, Zeilen und Umschalter behalten ihren Platz, und beim Klappen wird in ihr fast nichts neu angeordnet.
+  Die Überschriften der Abschnitte werden unsichtbar, ihre Höhe bleibt.
+- **Texte sind weg, bevor die Kante sie erreicht.** `EdgeFade` rechnet für jeden Text aus, wann das ist
+  (40 bis 140 ms). Beim Aufklappen kommen sie zurück, sobald die Kante vorbei ist.
+- **Die Seite daneben wird einmal neu angeordnet.** `LayoutTrace` merkt sich vorher, wo alles war, und lässt es
+  von dort zum neuen Platz gleiten. Was am rechten Rand hängt, bleibt stehen. Karten, die in eine andere
+  Reihe rutschen, blenden dort ein, statt quer über die anderen zu fliegen.
+
+### Der Umschalter
+
+Er liegt **fest unter den Fensterknöpfen**, auf der Achse der Symbole, offen wie zu am selben Punkt. So lässt
+er sich beliebig oft klicken, ohne die Maus zu bewegen, und kommt den Fensterknöpfen nie nahe (14 pt Abstand).
+Die Alternative, mit der Kante mitzuwandern, wäre auch ruhig gewesen, aber nach jedem Klick läge er 164 pt
+weiter. Der Preis ist eine Kopfzeile mehr in der offenen Leiste (34 pt), in der jetzt „Paperless“ steht.
+Klickfläche 46 × 36 pt, Hinweis „Seitenleiste ein-/ausblenden (⌥⌘S)“. Das Gegenstück für den Inspektor sitzt
+fest am rechten Ende der Topbar, 46 × 34 pt, ⌥⌘I.
+
+## Symbole der Seitenleiste
+
+Raster 16, gezeichnet auf 18 pt. Alle nutzen dasselbe Feld (etwa 1,75 bis 14,25), eine Strichstärke
+(1,35 pt, auf 1x genau eine Pixelreihe) und runde Enden. Die offene Seite zeigt die gefüllte Form mit
+ausgesparten Linien, auch in der schmalen Leiste. Neue Symbole brauchen beide Formen (`drawing(of:)` und
+`activeDrawing(of:)` in `VectorIcons.swift`), ihr Name beginnt mit `nav`.
+
+## Rahmen von Textfeldern
+
+Vor macOS 14 schneidet jede Ansicht mit Ebene ab, was ihre Unteransichten außerhalb zeichnen. Bilder von
+neueren Systemen zeigen das nicht. Deshalb gilt:
+
+- Grund und Rahmen eines Feldes (2 pt, Radius 8, 8 pt Innenabstand) liegen **im** Feld. `alignmentRectInsets`
+  richtet den Text aus, nicht den Grund. Beim Fokus ändert sich nur die Farbe, der Text bleibt stehen.
+- Was außen liegen muss, also Schatten und der Ring der Tastatur um Knöpfe, ruft `letOverflow(by:)` auf.
+  Das öffnet die Ansichten ringsum bis zur nächsten Scroll-Ansicht oder abgerundeten Fläche.
+- `checkGlass` prüft am Titelfeld, dass keine umgebende Ansicht zu klein ist.
 
 ## Barrierefreiheit
 

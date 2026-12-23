@@ -13,7 +13,8 @@ final class DocumentVersionsView: NSView {
     private var uploadErrorMessage: String?
 
     var onSelectVersion: ((Int) -> Void)?
-    var onVersionsChanged: (([DocumentVersionInfo], Int?) -> Void)?
+    /// The document comes along: another one may be open by the time the server has answered.
+    var onVersionsChanged: ((_ documentID: Int, _ versions: [DocumentVersionInfo], _ selectedID: Int?) -> Void)?
 
     private let rootStack = NSStackView()
     private let listStack = NSStackView()
@@ -306,9 +307,13 @@ final class DocumentVersionsView: NSView {
             let data = try? Data(contentsOf: fileURL)
             DispatchQueue.main.async {
                 guard let data = data else {
-                    guard let self = self, self.document?.id == doc.id else { return }
+                    let message = "Datei konnte nicht gelesen werden."
+                    guard let self = self, self.document?.id == doc.id else {
+                        state.showToast("„\(doc.displayTitle)“: \(message)", isError: true)
+                        return
+                    }
                     self.isUploadingVersion = false
-                    self.uploadErrorMessage = "Datei konnte nicht gelesen werden."
+                    self.uploadErrorMessage = message
                     self.updateStatusBanner()
                     return
                 }
@@ -326,7 +331,15 @@ final class DocumentVersionsView: NSView {
     }
 
     private func finishVersionUpload(_ result: Result<Void, PaperlessAPIError>, for doc: PaperlessDocument) {
-        guard document?.id == doc.id else { return }
+        guard document?.id == doc.id else {
+            // Another document is shown by now, so the message has to say which one it is about.
+            switch result {
+            case .success: state.showToast("Neue Version von „\(doc.displayTitle)“ hochgeladen.")
+            case .failure(.cancelled): break
+            case .failure(let error): state.showToast("„\(doc.displayTitle)“: \(error.userMessage)", isError: true)
+            }
+            return
+        }
         isUploadingVersion = false
         switch result {
         case .success:
@@ -359,7 +372,7 @@ final class DocumentVersionsView: NSView {
                     self.versions = self.versions.map { $0.id == updatedInfo.id ? updatedInfo : $0 }
                     self.rebuildList()
                     self.state.showToast("Versionsbezeichnung gespeichert.")
-                    self.onVersionsChanged?(self.versions, self.selectedVersionId)
+                    self.onVersionsChanged?(doc.id, self.versions, self.selectedVersionId)
                 case .failure(let error):
                     self.state.showToast(error.userMessage, isError: true)
                 }
@@ -427,7 +440,7 @@ final class DocumentVersionsView: NSView {
                 }
                 self.selectedVersionId = nextId
                 self.rebuildList()
-                self.onVersionsChanged?(sorted, nextId)
+                self.onVersionsChanged?(doc.id, sorted, nextId)
             }
         }
     }

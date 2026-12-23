@@ -96,7 +96,17 @@ extension PaperlessDocument {
         copy(title: newTitle, content: content)
     }
 
-    private func copy(title: String?, content: String?) -> PaperlessDocument {
+    /// Some answers leave out whether the user may change the document. What was known before then
+    /// still holds.
+    public func keepingChangeRight(of known: PaperlessDocument?) -> PaperlessDocument {
+        guard userCanChange == nil, let known = known, known.id == id, let right = known.userCanChange else { return self }
+        return copy(title: title, content: content, userCanChange: right)
+    }
+
+    /// Servers that say nothing about it decide when the change is sent.
+    public var isReadOnly: Bool { userCanChange == false }
+
+    private func copy(title: String?, content: String?, userCanChange newRight: Bool? = nil) -> PaperlessDocument {
         PaperlessDocument(
             id: id,
             correspondent: correspondent,
@@ -120,7 +130,7 @@ extension PaperlessDocument {
             customFields: customFields,
             deletedAt: deletedAt,
             rootDocument: rootDocument,
-            userCanChange: userCanChange,
+            userCanChange: newRight ?? userCanChange,
             owner: owner
         )
     }

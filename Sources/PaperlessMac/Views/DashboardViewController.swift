@@ -25,6 +25,7 @@ final class DashboardViewController: NSViewController {
     // Views on the dashboard
     private var viewSections: [(id: Int, view: DashboardSectionView)] = []
     private var previewCache: [Int: [PaperlessDocument]] = [:]
+    private var previewErrors: [Int: String] = [:]
     private var loadedPreviewContextKey: String = ""
     private var loadedViewsKey: String = ""
     /// The previews were asked for together with the document list, so its arrival is no news.
@@ -37,7 +38,8 @@ final class DashboardViewController: NSViewController {
 
     private lazy var recentSection = DashboardSectionView(
         state: state, icon: .clock, isAccented: false, linkTitle: "Alle Dokumente",
-        actions: cardActions, onShowAll: { [weak self] in self?.onNavigate(.allDocuments) }
+        actions: cardActions, onShowAll: { [weak self] in self?.onNavigate(.allDocuments) },
+        onRetry: { [weak self] in self?.state.reloadDocuments() }
     )
 
     private enum Metrics {
@@ -66,6 +68,9 @@ final class DashboardViewController: NSViewController {
         )
         self.onNavigate = onNavigate
         super.init(nibName: nil, bundle: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(sessionDidChange), name: .paperlessSessionDidChange, object: state
+        )
     }
 
     required init?(coder: NSCoder) {
@@ -74,6 +79,16 @@ final class DashboardViewController: NSViewController {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    /// Views of another account can have the same numbers.
+    @objc private func sessionDidChange() {
+        previewCache = [:]
+        previewErrors = [:]
+        awaitedPreviews = []
+        previewLoadGeneration += 1
+        loadedPreviewContextKey = ""
+        loadedViewsKey = ""
     }
 
     override func loadView() {
@@ -222,7 +237,7 @@ final class DashboardViewController: NSViewController {
 
         let recent = Array(state.documents.prefix(DashboardSectionView.documentLimit))
         let recentContent: DashboardSectionView.Content = recent.isEmpty
-            ? (state.isLoading ? .loading : .message("Noch keine Dokumente vorhanden."))
+            ? (state.isLoading ? .loading : state.errorMessage.map { DashboardSectionView.Content.failure($0) } ?? .message("Noch keine Dokumente vorhanden."))
             : .documents(recent)
         recentSection.show(title: "Zuletzt hinzugefügt", count: nil, content: recentContent)
         view.needsLayout = true
@@ -233,6 +248,7 @@ final class DashboardViewController: NSViewController {
             viewSections.forEach { $0.view.removeFromSuperview() }
             viewSections = []
             previewCache = [:]
+            previewErrors = [:]
             showEmptyViewsCard()
             return
         }
@@ -248,7 +264,8 @@ final class DashboardViewController: NSViewController {
                 let id = view.id
                 let section = DashboardSectionView(
                     state: state, icon: .filter, isAccented: true, linkTitle: "Alle anzeigen",
-                    actions: cardActions, onShowAll: { [weak self] in self?.onNavigate(.savedView(id)) }
+                    actions: cardActions, onShowAll: { [weak self] in self?.onNavigate(.savedView(id)) },
+                    onRetry: { [weak self] in self?.retryPreview(of: id) }
                 )
                 page.addSubview(section)
                 return (id, section)
@@ -295,16 +312,29 @@ final class DashboardViewController: NSViewController {
         let generation = previewLoadGeneration
 
         for view in views {
+            // After a failure only news or the user ask again, not every change of the page.
+            let isMissing = previewCache[view.id] == nil && previewErrors[view.id] == nil
+            let isAsking = (needsFetch || isMissing) && awaitedPreviews.insert(view.id).inserted
+            if isAsking { previewErrors[view.id] = nil }
             show(view, isLoading: true)
-            guard needsFetch || previewCache[view.id] == nil, awaitedPreviews.insert(view.id).inserted else { continue }
-            state.fetchPreviewDocuments(for: view, limit: limit) { [weak self] documents in
+            guard isAsking else { continue }
+            state.fetchPreviewDocuments(for: view, limit: limit) { [weak self] result in
                 guard let self = self, self.previewLoadGeneration == generation else { return }
                 self.awaitedPreviews.remove(view.id)
-                self.previewCache[view.id] = documents
+                switch result {
+                case .success(let documents): self.previewCache[view.id] = documents
+                // Cards that are there already stay.
+                case .failure(let error): self.previewErrors[view.id] = error.userMessage
+                }
                 self.show(view, isLoading: false)
                 self.view.needsLayout = true
             }
         }
+    }
+
+    private func retryPreview(of id: Int) {
+        previewErrors[id] = nil
+        refresh()
     }
 
     private func show(_ view: SavedView, isLoading: Bool) {
@@ -314,6 +344,8 @@ final class DashboardViewController: NSViewController {
         if let documents = previewCache[view.id] {
             content = documents.isEmpty ? .message("Keine Dokumente in dieser Ansicht.") : .documents(documents)
             count = max(count ?? 0, documents.count)
+        } else if let error = previewErrors[view.id] {
+            content = .failure(error)
         } else {
             content = isLoading ? .loading : .message("Keine Dokumente in dieser Ansicht.")
         }

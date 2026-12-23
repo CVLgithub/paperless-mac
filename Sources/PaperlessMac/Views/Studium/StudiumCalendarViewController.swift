@@ -83,6 +83,8 @@ final class StudiumCalendarViewController: NSViewController {
         )
     }()
 
+    /// Panel and gap, the hours, and at least 56 pt for each day.
+    private static let widthBesidePanel: CGFloat = 332 + 48 + 7 * 56
     private var calendarTrailingToPanel: NSLayoutConstraint?
     private var calendarTrailingToEdge: NSLayoutConstraint?
     private var panelWidthConstraint: NSLayoutConstraint?
@@ -339,18 +341,30 @@ final class StudiumCalendarViewController: NSViewController {
         periodView.show(week: heading.week, days: heading.days, relative: heading.relative, isCurrent: heading.isCurrent)
     }
 
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        placeEventPanel()
+    }
+
+    /// In a narrow window seven days next to the panel could not be read, so it covers some of them.
+    private func placeEventPanel() {
+        let isBeside = selectedEventID != nil && splitContainer.bounds.width >= Self.widthBesidePanel
+        guard let toPanel = calendarTrailingToPanel, let toEdge = calendarTrailingToEdge,
+              toPanel.isActive != isBeside else { return }
+        (isBeside ? toEdge : toPanel).isActive = false
+        (isBeside ? toPanel : toEdge).isActive = true
+    }
+
     private func selectEvent(_ event: StudiumEvent?) {
         let formerID = selectedEventID
         selectedEventID = event?.id
         if let event = event {
             eventPanel.setIsHidden(false)
-            calendarTrailingToEdge?.isActive = false
-            calendarTrailingToPanel?.isActive = true
+            placeEventPanel()
             eventPanel.showEvent(event, unassignedCandidates: unassignedDocuments)
         } else {
             eventPanel.setIsHidden(true)
-            calendarTrailingToPanel?.isActive = false
-            calendarTrailingToEdge?.isActive = true
+            placeEventPanel()
             eventPanel.showEvent(nil)
         }
         guard formerID != selectedEventID else { return }
@@ -1174,18 +1188,25 @@ private final class CalendarMonthDayCell: NSView {
             eventsStack.addArrangedSubview(chip)
             chip.widthAnchor.constraint(equalTo: eventsStack.widthAnchor).isActive = true
         }
-        if events.count > maxVisible {
-            let more = NSTextField(labelWithString: "+\(events.count - maxVisible) weitere")
-            more.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
-            more.textColor = RedesignTheme.textSecondary
-            eventsStack.addArrangedSubview(more)
-        }
         if let firstDoc = unassignedDocs.first {
             let docChip = CalendarDocChip(document: firstDoc) {
                 onOpenDocumentID(firstDoc.id)
             }
             eventsStack.addArrangedSubview(docChip)
             docChip.widthAnchor.constraint(equalTo: eventsStack.widthAnchor).isActive = true
+        }
+        let hiddenCount = max(0, events.count - maxVisible) + max(0, unassignedDocs.count - 1)
+        if hiddenCount > 0 {
+            let more = RingButton()
+            more.isBordered = false
+            more.attributedTitle = NSAttributedString(string: "+\(hiddenCount) weitere", attributes: [
+                .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+                .foregroundColor: RedesignTheme.textSecondary
+            ])
+            more.toolTip = "Alle Termine und Dokumente in der Woche zeigen"
+            more.target = self
+            more.action = #selector(dayClicked)
+            eventsStack.addArrangedSubview(more)
         }
 
         NSLayoutConstraint.activate([

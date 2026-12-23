@@ -239,6 +239,14 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         if !removed.isEmpty { tableView.removeRows(at: removed, withAnimation: []) }
         if !inserted.isEmpty { tableView.insertRows(at: inserted, withAnimation: []) }
         tableView.endUpdates()
+
+        // The first header is lower than the others, and another one may be the first now.
+        let headers = IndexSet(newKeys.indices.filter { newKeys[$0].documentID == nil })
+        guard !headers.isEmpty, !(removed.isEmpty && inserted.isEmpty) else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            tableView.noteHeightOfRows(withIndexesChanged: headers)
+        }
     }
 
     private func reload(with newGroups: [DocumentTimeGroup]) {
@@ -488,9 +496,12 @@ extension DocumentListViewController: NSMenuDelegate {
         if let url = DragFileManager.shared.localFileURLIfCached(for: doc) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } else {
-            DragFileManager.shared.ensureLocalFile(for: doc, state: state) { result in
-                if case .success(let url) = result {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
+            DragFileManager.shared.ensureLocalFile(for: doc, state: state) { [weak self] result in
+                switch result {
+                case .success:
+                    self?.state.showToast("„\(doc.displayTitle)“ ist geladen und kann in den Browser gezogen werden.")
+                case .failure(let error):
+                    self?.state.showToast(error.userMessage, isError: true)
                 }
             }
         }

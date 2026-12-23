@@ -12,6 +12,15 @@ public enum PaperlessAPIError: Error, Equatable {
     case http(status: Int, message: String)
     case parse(String)
 
+    /// Says nothing about what was asked for, only that there was no answer.
+    public var isTemporary: Bool {
+        switch self {
+        case .network, .timeout, .tlsError: return true
+        case .http(status: let status, message: _): return status >= 500 || status == 429
+        default: return false
+        }
+    }
+
     public var userMessage: String {
         switch self {
         case .readOnlyViolation(let method, let path):
@@ -524,6 +533,9 @@ public final class PaperlessAPIClient {
         allItems.append(contentsOf: queryItems)
         if !allItems.isEmpty {
             components.queryItems = allItems
+            // `URLComponents` leaves "+" as it is, but the server reads it as a space.
+            components.percentEncodedQuery = components.percentEncodedQuery?
+                .replacingOccurrences(of: "+", with: "%2B")
         }
 
         guard let url = components.url else {
@@ -1183,13 +1195,27 @@ public final class PaperlessAPIClient {
         )
     }
 
+    /// What came of asking for a file.
+    public enum Download: Equatable {
+        /// It is at the destination now. The tag names its content for the next question, if there is one.
+        case loaded(tag: String?)
+        /// The file with the known tag is still the right one. Nothing was loaded.
+        case unchanged
+    }
+
+    /// Asks for the preview and not for `download`: both deliver the same file, but only the preview has a tag.
+    /// - Parameters:
+    ///   - knownTag: The tag of a file that is there already.
+    ///   - timeout: How long the server may be silent.
     @discardableResult
     public func downloadDocument(
         documentId: Int,
         original: Bool = false,
         versionId: Int? = nil,
+        knownTag: String? = nil,
+        timeout: TimeInterval = 120,
         destinationURL: URL,
-        completion: @escaping (Result<URL, PaperlessAPIError>) -> Void
+        completion: @escaping (Result<Download, PaperlessAPIError>) -> Void
     ) -> URLSessionDownloadTask? {
         var query: [String: String] = [:]
         if original {
@@ -1199,15 +1225,16 @@ public final class PaperlessAPIClient {
             query["version"] = String(versionId)
         }
 
-        let request: URLRequest
+        var request: URLRequest
         do {
             request = try buildURLRequest(
                 method: .get,
-                path: "/api/documents/\(documentId)/download/",
+                path: "/api/documents/\(documentId)/preview/",
                 query: query,
                 accept: Self.binaryAcceptHeader,
-                timeout: 120
+                timeout: timeout
             )
+            if let tag = knownTag { request.setValue(tag, forHTTPHeaderField: "If-None-Match") }
         } catch let apiError as PaperlessAPIError {
             completion(.failure(apiError))
             return nil
@@ -1228,38 +1255,33 @@ public final class PaperlessAPIClient {
                 return
             }
 
-            if !(200..<300).contains(http.statusCode) {
-                if http.statusCode == 401 {
-                    self?.reportUnauthorized(request)
-                    completion(.failure(.unauthorized))
-                } else {
-                    completion(.failure(.http(status: http.statusCode, message: Self.statusMessage(http.statusCode))))
-                }
-                return
-            }
-
-            guard let tempURL = tempURL else {
-                completion(.failure(.network("Keine Dateidaten vom Server erhalten.")))
-                return
-            }
-
-            do {
-                let fm = FileManager.default
-                let parent = destinationURL.deletingLastPathComponent()
-                if !fm.fileExists(atPath: parent.path) {
-                    try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-                }
-                if fm.fileExists(atPath: destinationURL.path) {
-                    try fm.removeItem(at: destinationURL)
-                }
-                try fm.moveItem(at: tempURL, to: destinationURL)
-                completion(.success(destinationURL))
-            } catch {
-                completion(.failure(.network("Datei konnte lokal nicht gespeichert werden: \(error.localizedDescription)")))
-            }
+            if http.statusCode == 401 { self?.reportUnauthorized(request) }
+            completion(Self.takeDownload(tempURL, answer: http, knownTag: knownTag, to: destinationURL))
         }
         task.resume()
         return task
+    }
+
+    /// What the answer to a download means, and the file at its place if there is a new one.
+    static func takeDownload(
+        _ tempURL: URL?, answer: HTTPURLResponse, knownTag: String?, to destinationURL: URL
+    ) -> Result<Download, PaperlessAPIError> {
+        switch answer.statusCode {
+        case 200..<300: break
+        case 304 where knownTag != nil: return .success(.unchanged)
+        case 401: return .failure(.unauthorized)
+        default: return .failure(.http(status: answer.statusCode, message: statusMessage(answer.statusCode)))
+        }
+        guard let tempURL = tempURL else { return .failure(.network("Keine Dateidaten vom Server erhalten.")) }
+        do {
+            let fm = FileManager.default
+            try fm.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if fm.fileExists(atPath: destinationURL.path) { try fm.removeItem(at: destinationURL) }
+            try fm.moveItem(at: tempURL, to: destinationURL)
+            return .success(.loaded(tag: answer.value(forHTTPHeaderField: "ETag")))
+        } catch {
+            return .failure(.network("Datei konnte lokal nicht gespeichert werden: \(error.localizedDescription)"))
+        }
     }
 
     @discardableResult
@@ -1817,11 +1839,18 @@ public final class PaperlessAPIClient {
         )
     }
 
+    /// Counts what nobody has marked as read yet, as the web interface does. Marking as read includes
+    /// tasks that are still running, so who waits for them needs all of them.
     @discardableResult
     public func fetchTaskStatusCounts(
+        includingAcknowledged: Bool = false,
         completion: @escaping (Result<PaperlessTaskStatusCounts, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
-        return getJSON(path: "/api/tasks/status_counts/", completion: completion)
+        return getJSON(
+            path: "/api/tasks/status_counts/",
+            query: includingAcknowledged ? [:] : ["acknowledged": FilterRules.queryValue(false)],
+            completion: completion
+        )
     }
 
     @discardableResult
@@ -1891,6 +1920,11 @@ public final class PaperlessAPIClient {
     }
 
     // MARK: - Search
+
+    /// The server turns down a shorter text for the search in everything.
+    public static func canSearchEverything(for query: String) -> Bool {
+        query.unicodeScalars.count >= 3
+    }
 
     @discardableResult
     public func searchAutocomplete(

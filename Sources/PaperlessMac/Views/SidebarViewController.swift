@@ -340,6 +340,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.action = #selector(rowClicked)
         tableView.wantsLayer = true
         tableView.onWidthChange = { [weak self] in self?.placeMarker(with: .shell) }
+        tableView.ringInset = NSSize(width: SidebarMetrics.cellInset, height: 1)
+        tableView.canActivate = { [weak self] in self?.canActivate($0) ?? false }
+        tableView.onActivate = { [weak self] row in
+            guard let self = self, self.rows.indices.contains(row) else { return }
+            self.activate(self.rows[row])
+        }
+        tableView.firstRow = { [weak self] in
+            self?.rows.firstIndex { if case .nav(let row) = $0 { return row.isActive } else { return false } }
+        }
 
         scrollView.documentView = tableView
         scrollView.drawsBackground = false
@@ -400,6 +409,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         // The scroller would cover the icons; scrolling itself keeps working.
         scrollView.hasVerticalScroller = !collapsed
         userButtonWidth?.constant = SidebarMetrics.rowWidth(isCollapsed: collapsed)
+        // The rows go on behind the edge of the narrow sidebar.
+        tableView.ringWidth = SidebarMetrics.rowWidth(isCollapsed: collapsed)
     }
 
     private func updateFooter() {
@@ -563,6 +574,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         activate(rows[idx])
     }
 
+    private func canActivate(_ row: Int) -> Bool {
+        guard rows.indices.contains(row) else { return false }
+        switch rows[row] {
+        case .nav, .collapsibleHeader, .retryHint: return true
+        case .divider, .sectionLabel, .emptyHint: return false
+        }
+    }
+
     private func activate(_ item: RowItem) {
         switch item {
         case .nav(let row):
@@ -714,7 +733,7 @@ private final class SidebarRootView: NSView {
     }
 }
 
-private final class SidebarTableView: FullWidthTableView {
+private final class SidebarTableView: KeyboardRowTableView {
     var onWidthChange: (() -> Void)?
 
     override func setFrameSize(_ newSize: NSSize) {

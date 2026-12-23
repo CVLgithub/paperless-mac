@@ -202,6 +202,12 @@ final class UploadDialogController: DialogController {
                 asnField.focus()
                 return
             }
+            // The server turns down every further file with the same number.
+            guard selectedURLs.count == 1 else {
+                showError("Eine ASN gehört zu genau einem Dokument. Lade die Dateien einzeln hoch oder lass das Feld leer.")
+                asnField.focus()
+                return
+            }
             fields.archiveSerialNumber = asnValue
         }
 

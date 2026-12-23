@@ -89,6 +89,30 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
         runningRequests = []
         isLoadingResults = false
         currentQuery = ""
+        if isViewLoaded { tableView.deselectAll(nil) }
+    }
+
+    // MARK: - Keyboard
+
+    /// For the arrow keys of the search field, which keeps the focus.
+    func moveSelection(by step: Int) {
+        let selected = tableView.selectedRow
+        var row = selected < 0 && step < 0 ? rows.count - 1 : selected + step
+        while rows.indices.contains(row), !rows[row].isSelectable { row += step }
+        guard rows.indices.contains(row) else {
+            // Above the first result Return searches the documents again.
+            if step < 0 { tableView.deselectAll(nil) }
+            return
+        }
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        tableView.scrollRowToVisible(row)
+    }
+
+    /// `false` if no result is marked.
+    func openSelection() -> Bool {
+        guard rows.indices.contains(tableView.selectedRow) else { return false }
+        activateSelectedRow()
+        return true
     }
 
     override func loadView() {
@@ -125,8 +149,14 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
         }
 
         let seq = requestSequence
-        isLoadingResults = true
+        isLoadingResults = canSearch(trimmed)
         errorMessage = nil
+        if !isLoadingResults {
+            // Results of a longer text would no longer match.
+            searchResult = GlobalSearchResult()
+            rows = []
+            if isViewLoaded { tableView.reloadData() }
+        }
         if isViewLoaded {
             updateUIState()
         }
@@ -140,6 +170,11 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
     }
 
     // MARK: - Search Execution
+
+    /// Suggestions come from two characters on, the server searches from three on.
+    private func canSearch(_ query: String) -> Bool {
+        state.isDemoMode || PaperlessAPIClient.canSearchEverything(for: query)
+    }
 
     private func executeSearch(query: String, sequence: Int) {
         let suggestions = state.searchAutocomplete(term: query, limit: 8) { [weak self] result in
@@ -170,10 +205,16 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             }
         }
 
+        guard canSearch(query) else {
+            runningRequests = [suggestions].compactMap { $0 }
+            return
+        }
         let results = state.globalSearch(query: query) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.requestSequence == sequence else { return }
                 self.isLoadingResults = false
+                // The marked row belongs to the results that go away now.
+                if self.isViewLoaded { self.tableView.deselectAll(nil) }
                 switch result {
                 case .success(let searchRes):
                     self.searchResult = searchRes
@@ -477,7 +518,9 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             statusContainer.isHidden = false
             tableScroll.isHidden = true
             statusLabel.textColor = RedesignTheme.secondaryOnGlass
-            statusLabel.stringValue = "Keine direkten Treffer für „\(currentQuery)“."
+            statusLabel.stringValue = canSearch(currentQuery)
+                ? "Keine direkten Treffer für „\(currentQuery)“."
+                : "Gib mindestens drei Zeichen ein, um Dokumente, Tags, Korrespondenten und Ansichten zu finden."
         } else {
             statusContainer.isHidden = true
             tableScroll.isHidden = false

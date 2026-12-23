@@ -10,3 +10,4 @@ DerivedData/
 demo-screenshots/
 *.zip
 *.app
+__pycache__/

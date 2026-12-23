@@ -349,7 +349,7 @@ final class BulkActionBarView: PresentableView {
     }
 
     @objc private func mergeClicked() {
-        let docs = selectedDocumentsOrdered()
+        let docs = selectedDocuments(state.selectedDocumentIDsInListOrder)
         guard docs.count >= 2 else { return }
 
         let source = ChoiceButton(style: .pill, placeholder: "Keine übernehmen", accessibilityLabel: "Metadaten übernehmen von")
@@ -358,7 +358,8 @@ final class BulkActionBarView: PresentableView {
         ask(
             ConfirmDialog.Question(
                 title: "\(docs.count) Dokumente zusammenführen",
-                message: "Die ausgewählten Dokumente werden zu einem neuen PDF zusammengefügt.",
+                message: "Die Dokumente werden in der Reihenfolge der Liste zu einem neuen PDF zusammengefügt:\n\n"
+                    + DocumentSelection.numbered(docs.map { $0.title }),
                 confirmTitle: "Zusammenführen"
             ),
             contents: ConfirmContents(rows: [DialogView.labeled("Metadaten übernehmen von", source), deletesOriginals])
@@ -369,7 +370,7 @@ final class BulkActionBarView: PresentableView {
                 deleteOriginals: deletesOriginals.isOn
             )
             self.setBusy(true)
-            self.state.performBulkMerge(request: request) { [weak self] result in
+            self.state.performBulkMerge(order: docs.map { $0.id }, request: request) { [weak self] result in
                 guard let self = self else { return }
                 self.setBusy(false)
                 switch result {
@@ -437,12 +438,13 @@ final class BulkActionBarView: PresentableView {
         )) { [weak self] in
             guard let self = self else { return }
             self.setBusy(true)
-            self.state.performBulkDelete { [weak self] result in
+            let done = "\(plural) in den Papierkorb verschoben."
+            self.state.performBulkDelete(done: done) { [weak self] result in
                 guard let self = self else { return }
                 self.setBusy(false)
                 switch result {
                 case .success:
-                    self.state.showToast("\(plural) in den Papierkorb verschoben.")
+                    self.tellAccepted("\(plural) \(count == 1 ? "wird" : "werden") in den Papierkorb verschoben …", done: done)
                 case .failure(let error):
                     self.state.showToast(error.userMessage, isError: true)
                 }
@@ -459,12 +461,12 @@ final class BulkActionBarView: PresentableView {
     ) {
         guard !state.selectedDocumentIDs.isEmpty else { return }
         setBusy(true)
-        state.performBulkEdit(method: method, parameters: parameters) { [weak self] result in
+        state.performBulkEdit(method: method, parameters: parameters, done: successMessage) { [weak self] result in
             guard let self = self else { return }
             self.setBusy(false)
             switch result {
             case .success:
-                self.state.showToast(successMessage)
+                self.tellAccepted("Die Änderung wird übernommen …", done: successMessage)
             case .failure(let error):
                 self.state.showToast(error.userMessage, isError: true)
             }
@@ -529,12 +531,13 @@ final class BulkActionBarView: PresentableView {
             let versionLabel = rawLabel.isEmpty ? nil : String(rawLabel.prefix(64))
 
             self.setBusy(true)
-            self.state.performBulkMergeAsVersions(rootDocumentId: rootId, versionLabel: versionLabel) { [weak self] result in
+            let done = "Dokumente als Versionen zusammengeführt."
+            self.state.performBulkMergeAsVersions(rootDocumentId: rootId, versionLabel: versionLabel, done: done) { [weak self] result in
                 guard let self = self else { return }
                 self.setBusy(false)
                 switch result {
                 case .success:
-                    self.state.showToast("Dokumente als Versionen zusammengeführt.")
+                    self.tellAccepted("Dokumente werden als Versionen zusammengeführt …", done: done)
                 case .failure(let error):
                     self.state.showToast(error.userMessage, isError: true)
                 }
@@ -544,24 +547,41 @@ final class BulkActionBarView: PresentableView {
 
     // MARK: - Helpers
 
+    /// The server has only accepted the action so far; `AppState` tells when it is done.
+    private func tellAccepted(_ running: String, done: String) {
+        state.showToast(state.isDemoMode ? done : running)
+    }
+
     private func setBusy(_ busy: Bool) {
         isBusy = busy
         refresh()
     }
 
+    /// Oldest first, which is the order of versions.
     private func selectedDocumentsOrdered() -> [(id: Int, title: String)] {
+        selectedDocuments(state.selectedDocumentIDs.sorted())
+    }
+
+    private func selectedDocuments(_ ids: [Int]) -> [(id: Int, title: String)] {
         var docByID: [Int: PaperlessDocument] = [:]
         for doc in state.documents {
             docByID[doc.id] = doc
         }
-        return Array(state.selectedDocumentIDs).sorted().map { id in
+        return ids.map { id in
             (id: id, title: docByID[id]?.displayTitle ?? "Dokument #\(id)")
         }
     }
 
     private func ask(_ question: ConfirmDialog.Question, contents: ConfirmContents? = nil, onConfirm: @escaping () -> Void) {
-        ConfirmDialog.ask(question, contents: contents, in: hostWindowProvider() ?? window) {
-            if $0 == .confirm { onConfirm() }
+        let selection = state.selectedDocumentIDs
+        ConfirmDialog.ask(question, contents: contents, in: hostWindowProvider() ?? window) { [state] answer in
+            guard answer == .confirm else { return }
+            // The list may have been loaded again: what is no longer in it is no longer selected either.
+            guard state.selectedDocumentIDs == selection else {
+                state.showToast("Die Auswahl hat sich inzwischen geändert. Bitte sieh sie dir noch einmal an.", isError: true)
+                return
+            }
+            onConfirm()
         }
     }
 

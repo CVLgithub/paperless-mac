@@ -268,9 +268,12 @@ final class StudiumProblemCardView: NSView {
     /// Nothing leaves the card or lies on top of something else.
     var isTidy: Bool {
         layoutSubtreeIfNeeded()
-        let messages = messageViews.map { $0.label }
-        let parts: [NSView] = [titleView, metaLabel] + messages + [noteLabel].compactMap { $0 }
-            + content.suggestions + actions
+        // One by one: as a single sum of arrays this kept the compiler busy for a minute.
+        var parts: [NSView] = [titleView, metaLabel]
+        for message in messageViews { parts.append(message.label) }
+        if let note = noteLabel { parts.append(note) }
+        for suggestion in content.suggestions { parts.append(suggestion) }
+        for action in actions { parts.append(action) }
         let frames = parts.map { $0.alignmentRect(forFrame: $0.frame) }
         let isInside = frames.allSatisfy { $0.minX >= 0 && $0.maxX <= bounds.width && $0.maxY <= bounds.height }
         let areApart = frames.indices.allSatisfy { index in

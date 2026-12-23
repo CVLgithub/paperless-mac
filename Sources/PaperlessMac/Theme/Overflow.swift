@@ -11,8 +11,9 @@ extension NSView {
         var parent = superview
         // No control lies deeper in its bar or row than this.
         for _ in 0..<6 {
-            guard let view = parent, view !== window?.contentView, let layer = view.layer,
-                  !(view is NSClipView), !(view is NSScrollView), layer.cornerRadius == 0, !view.bounds.contains(convert(area, to: view)) else { return }
+            guard let view = parent, view !== window?.contentView, !(view is NSClipView), !(view is NSScrollView),
+                  let layer = view.layer, layer.cornerRadius == 0, !view.bounds.contains(convert(area, to: view))
+            else { return }
             if layer.masksToBounds { layer.masksToBounds = false }
             parent = view.superview
         }

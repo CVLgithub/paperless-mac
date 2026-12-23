@@ -252,6 +252,10 @@ final class TopBarView: NSView, NSPopoverDelegate {
             button.isEnabled = !next.isSaving
             button.alphaValue = next.isSaving ? 0.5 : 1
         }
+        for button in [saveButton, saveAndNextButton] where next.isReadOnly {
+            button.isEnabled = false
+            button.alphaValue = 0.5
+        }
         saveButton.setTitle(next.isSaving ? "Speichert …" : "Speichern")
     }
 
@@ -317,7 +321,12 @@ final class TopBarView: NSView, NSPopoverDelegate {
             self?.handleSearchTextChanged(text)
         }
         searchField.onSubmit = { [weak self] text in
+            if self?.searchPopover?.isShown == true, self?.searchPopoverVC?.openSelection() == true { return }
             self?.searchInDocuments(text)
+        }
+        searchField.onMove = { [weak self] step in
+            guard self?.searchPopover?.isShown == true else { return }
+            self?.searchPopoverVC?.moveSelection(by: step)
         }
         searchField.onClear = { [weak self] in
             self?.handleSearchCleared()
