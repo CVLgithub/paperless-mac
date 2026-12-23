@@ -63,7 +63,7 @@ final class FilterRulesTests: XCTestCase {
         XCTAssertEqual(query, #"["AND",[[3,"exists",true],[8,"exists",true]]]"#)
     }
 
-    func testSavedViewListParamsIncludeOrderingAndFilters() {
+    func testSavedViewIsAskedForWithItsOrderingAndFilters() {
         let view = SavedView(
             id: 42,
             name: "Steuer",
@@ -77,10 +77,10 @@ final class FilterRulesTests: XCTestCase {
             ]
         )
 
-        let params = FilterRules.savedViewListParams(for: view)
-        XCTAssertEqual(params["ordering"], "-added")
-        XCTAssertEqual(params["tags__id__all"], "2")
-        XCTAssertEqual(params["created__year"], "2026")
+        XCTAssertEqual(
+            DocumentQuery(page: .savedView(view)).request, .parameters(["tags__id__all": "2", "created__year": "2026"])
+        )
+        XCTAssertEqual(FilterRules.orderingParam(sortField: view.sortField, sortReverse: view.sortReverse), "-added")
 
         XCTAssertEqual(FilterRules.orderingParam(sortField: nil, sortReverse: false), "created")
         XCTAssertEqual(FilterRules.orderingParam(sortField: "title", sortReverse: false), "title")

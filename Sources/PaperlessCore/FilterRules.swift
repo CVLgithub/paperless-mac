@@ -398,10 +398,4 @@ public enum FilterRules {
         let field = (sortField?.isEmpty == false) ? sortField! : "created"
         return sortReverse ? "-\(field)" : field
     }
-
-    public static func savedViewListParams(for view: SavedView) -> [String: String] {
-        var params = queryParams(from: view.filterRules)
-        params["ordering"] = orderingParam(sortField: view.sortField, sortReverse: view.sortReverse)
-        return params
-    }
 }

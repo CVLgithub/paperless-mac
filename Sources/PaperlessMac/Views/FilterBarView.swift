@@ -342,8 +342,10 @@ final class FilterBarView: NSView {
 
     private func refreshDocumentTypePills() {
         let items = state.documentTypes
-        docTypeScroll.setIsHidden(items.isEmpty)
-        guard !items.isEmpty else { return }
+        var isTypePage = false
+        if case .documentType = state.destination { isTypePage = true }
+        docTypeScroll.setIsHidden(items.isEmpty || isTypePage)
+        guard !docTypeScroll.isHidden else { return }
         let filter = state.documentTypeFilter
         let all = FilterPill(
             id: nil, title: "Alle Typen", showsDot: false,
@@ -359,8 +361,10 @@ final class FilterBarView: NSView {
 
     private func refreshCorrespondentPills() {
         let items = state.correspondents
-        correspondentRow.setIsHidden(items.isEmpty)
-        guard !items.isEmpty else { return }
+        var isCorrespondentPage = false
+        if case .correspondent = state.destination { isCorrespondentPage = true }
+        correspondentRow.setIsHidden(items.isEmpty || isCorrespondentPage)
+        guard !correspondentRow.isHidden else { return }
         let filter = state.correspondentFilter
         let all = FilterPill(
             id: nil, title: "Alle Korrespondenten", showsDot: false,

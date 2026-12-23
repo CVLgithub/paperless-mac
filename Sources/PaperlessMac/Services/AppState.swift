@@ -6,32 +6,6 @@ enum DisplayMode: String {
     case list
 }
 
-enum SortField: String, CaseIterable {
-    case created
-    case title
-    case documentType = "document_type__name"
-    case added
-
-    /// The three quick-sort buttons shown in the filter bar (`Datum · Name · Typ`, F2).
-    static let barCases: [SortField] = [.created, .title, .documentType]
-
-    var title: String {
-        switch self {
-        case .created: return "Datum"
-        case .title: return "Name"
-        case .documentType: return "Typ"
-        case .added: return "Hinzugefügt"
-        }
-    }
-
-    var defaultDescending: Bool {
-        switch self {
-        case .created, .added: return true
-        case .title, .documentType: return false
-        }
-    }
-}
-
 enum ManageSection: String, CaseIterable, Hashable {
     case tags
     case correspondents
@@ -1081,6 +1055,7 @@ final class AppState {
     func setSearchText(_ text: String, immediate: Bool = false) {
         searchDebounceItem?.cancel()
         searchText = text
+        leaveSimilarDocumentsIfSearching()
         if immediate {
             recordNavigationHistory()
             reloadDocuments()
@@ -1138,8 +1113,16 @@ final class AppState {
             searchDebounceItem?.cancel()
             searchText = text
         }
+        leaveSimilarDocumentsIfSearching()
         recordNavigationHistory()
         reloadDocuments()
+    }
+
+    /// The server cannot search for a text in similar documents. The text typed last counts.
+    private func leaveSimilarDocumentsIfSearching() {
+        guard !isDemoMode, moreLikeDocumentID != nil,
+              let rule = advancedFilter.searchKind.rule(for: searchText), rule.ruleType != FilterRuleID.mimeType else { return }
+        moreLikeDocumentID = nil
     }
 
     private func mayLeaveDocument() -> Bool {
@@ -1173,6 +1156,7 @@ final class AppState {
 
     /// Snapshot of currently active filter rules (for "Ansicht speichern").
     func currentFilterRules() -> [FilterRule] {
+        if !isDemoMode, let rules = documentQuery?.filterRules { return rules }
         var rules: [FilterRule] = []
         switch destination {
         case .inbox:
@@ -1557,12 +1541,29 @@ final class AppState {
             return
         }
 
+        guard let request = documentQuery?.request else {
+            finishLoadingWithoutRequest()
+            return
+        }
+        let query: [String: String]
+        switch request {
+        case .parameters(let parameters):
+            query = parameters
+        case .nothing:
+            showDocuments([], count: 0)
+            finishLoadingWithoutRequest()
+            return
+        case .unavailable(let reason):
+            showDocuments([], count: 0)
+            finishLoadingWithoutRequest(error: reason)
+            return
+        }
+
         // A quiet refresh still blocks loading more pages of the outdated list.
         isRefreshingList = true
         isLoading = !isQuiet
         notifyChange()
 
-        let query = buildDocumentQuery()
         let ordering = FilterRules.orderingParam(sortField: sortField.rawValue, sortReverse: sortReverse)
         let basePageSize = destination == .dashboard ? dashboardPageSize : pageSize
         let countGeneration = savedViewCounts.generation
@@ -1667,12 +1668,11 @@ final class AppState {
 
     func loadNextPageIfNeeded() {
         guard !isDemoMode, !isLoading, !isRefreshingList, !isLoadingMore, hasMorePages, session != nil,
-              loadMoreRetry.allowsAttempt() else { return }
+              loadMoreRetry.allowsAttempt(), case .parameters(let query)? = documentQuery?.request else { return }
         isLoadingMore = true
         notifyChange(.listStatus)
         let generation = listGeneration
         let nextPage = currentPage + 1
-        let query = buildDocumentQuery()
         let ordering = FilterRules.orderingParam(sortField: sortField.rawValue, sortReverse: sortReverse)
 
         activeListTask = apiClient.fetchDocuments(
@@ -1720,16 +1720,15 @@ final class AppState {
             }
             return
         }
-        guard session != nil else {
+        guard session != nil, case .parameters(let params) = DocumentQuery(page: .savedView(savedView)).request else {
             DispatchQueue.main.async { completion([]) }
             return
         }
-        let params = FilterRules.savedViewListParams(for: savedView)
         let countGeneration = savedViewCounts.generation
         _ = apiClient.fetchDocuments(
             page: 1,
             pageSize: limit,
-            ordering: params["ordering"] ?? "-created",
+            ordering: FilterRules.orderingParam(sortField: savedView.sortField, sortReverse: savedView.sortReverse),
             extraQuery: params,
             completion: deliver(to: { [weak self] result in
                 if case .success(let res) = result {
@@ -2789,6 +2788,10 @@ final class AppState {
         guard assign(\.savedViews, views) else { return }
         rebuildLookupTables()
         scheduleSnapshotSave()
+        if case .savedView(let id) = destination, savedViewByID[id] == nil {
+            leaveDeletedDestination(destination)
+            showToast("Die geöffnete Ansicht gibt es nicht mehr.")
+        }
         notifyChange()
     }
 
@@ -3827,67 +3830,37 @@ final class AppState {
         isSelectionMode = false
     }
 
-    private func buildDocumentQuery() -> [String: String] {
-        var params: [String: String] = [:]
-
+    /// `nil` on pages without a document list.
+    private var documentQuery: DocumentQuery? {
+        let page: DocumentQuery.Page
         switch destination {
-        case .allDocuments, .dashboard:
-            break
-        case .inbox:
-            params["is_in_inbox"] = FilterRules.queryValue(true)
-        case .savedView(let id):
-            if let view = savedViewByID[id] {
-                params = FilterRules.queryParams(from: view.filterRules)
-            }
-        case .tag(let id):
-            params["tags__id__all"] = String(id)
-        case .correspondent(let id):
-            params["correspondent__id__in"] = String(id)
-        case .documentType(let id):
-            params["document_type__id__in"] = String(id)
-        default:
-            break
+        case .allDocuments, .dashboard: page = .all
+        case .inbox: page = .inbox
+        case .savedView(let id): page = .savedView(savedViewByID[id])
+        case .tag(let id): page = .tag(id)
+        case .correspondent(let id): page = .correspondent(id)
+        case .documentType(let id): page = .documentType(id)
+        default: return nil
         }
+        return DocumentQuery(
+            page: page,
+            tagIDs: selectedTagIDs,
+            correspondents: correspondentFilter,
+            documentTypes: documentTypeFilter,
+            advanced: advancedFilter,
+            searchText: searchText,
+            similarTo: moreLikeDocumentID
+        )
+    }
 
-        // Merge advanced filters
-        for (k, v) in advancedFilter.queryParams() {
-            if k == "tags__id__all", let existing = params[k], !existing.isEmpty {
-                var merged = Set(existing.split(separator: ",").compactMap { Int($0) })
-                merged.formUnion(v.split(separator: ",").compactMap { Int($0) })
-                params[k] = merged.sorted().map(String.init).joined(separator: ",")
-            } else {
-                params[k] = v
-            }
-        }
-
-        if !selectedTagIDs.isEmpty {
-            var merged = Set((params["tags__id__all"] ?? "").split(separator: ",").compactMap { Int($0) })
-            merged.formUnion(selectedTagIDs)
-            params["tags__id__all"] = merged.sorted().map(String.init).joined(separator: ",")
-        }
-
-        if !correspondentFilter.selected.isEmpty {
-            params["correspondent__id__in"] = correspondentFilter.selected.sorted().map(String.init).joined(separator: ",")
-        }
-        if !correspondentFilter.excluded.isEmpty {
-            params["correspondent__id__none"] = correspondentFilter.excluded.sorted().map(String.init).joined(separator: ",")
-        }
-        if !documentTypeFilter.selected.isEmpty {
-            params["document_type__id__in"] = documentTypeFilter.selected.sorted().map(String.init).joined(separator: ",")
-        }
-        if !documentTypeFilter.excluded.isEmpty {
-            params["document_type__id__none"] = documentTypeFilter.excluded.sorted().map(String.init).joined(separator: ",")
-        }
-
-        if let rule = advancedFilter.searchKind.rule(for: searchText) {
-            params.merge(FilterRules.queryParams(from: [rule])) { $1 }
-        }
-
-        if let moreLike = moreLikeDocumentID {
-            params["more_like_id"] = String(moreLike)
-        }
-
-        return params
+    /// Ends loading without having asked the server.
+    private func finishLoadingWithoutRequest(error: String? = nil) {
+        isRefreshingList = false
+        isLoading = false
+        hasMorePages = false
+        errorMessage = error
+        pruneSelection()
+        notifyChange()
     }
 
     private func resetFiltersInternal() {
