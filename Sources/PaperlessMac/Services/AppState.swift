@@ -2382,13 +2382,19 @@ final class AppState {
 
     // MARK: - Bulk Actions
 
+    /// Whoever asked waits for an answer, also if there is nothing left to do.
+    private static let selectionChanged = PaperlessAPIError.http(status: 409, message: "Die Auswahl hat sich geändert.")
+
     func performBulkEdit(
         method: DocumentBulkEditMethod,
         parameters: [String: AnyCodableValue],
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkEdit(documentIds: ids, method: method, parameters: parameters)
@@ -2411,7 +2417,10 @@ final class AppState {
 
     func performBulkDelete(completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkDelete(documentIds: ids)
@@ -2433,7 +2442,10 @@ final class AppState {
 
     func performBulkRotate(degrees: Int, completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkRotate(documentIds: ids, degrees: degrees)
@@ -2454,7 +2466,10 @@ final class AppState {
 
     func performBulkReprocess(completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard !ids.isEmpty else { return }
+        guard !ids.isEmpty else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkReprocess(documentIds: ids)
@@ -2474,7 +2489,10 @@ final class AppState {
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard ids.count >= 2 else { return }
+        guard ids.count >= 2 else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.bulkMerge(documentIds: ids, request: request)
@@ -2499,7 +2517,10 @@ final class AppState {
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
         let ids = Array(selectedDocumentIDs).sorted()
-        guard ids.count >= 2 else { return }
+        guard ids.count >= 2 else {
+            completion(.failure(Self.selectionChanged))
+            return
+        }
         if isDemoMode {
             DispatchQueue.main.async {
                 let res = self.demoStore.mergeAsVersions(ids: ids, rootDocumentId: rootDocumentId, versionLabel: versionLabel)
