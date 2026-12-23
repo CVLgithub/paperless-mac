@@ -933,6 +933,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.displayMode == .grid
     }
 
+    /// ⌘← and ⌘→ the way the keyboard sends them: arrow keys carry two more flags.
+    private func checkHistoryKeys() -> Bool {
+        guard let window = window else { return false }
+        func press(_ keyCode: UInt16, _ characters: String) {
+            guard let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command, .function, .numericPad],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+            ) else { return }
+            _ = window.performKeyEquivalent(with: event)
+        }
+        let start = state.destination
+        let other: SidebarDestination = start == .tasks ? .trash : .tasks
+        state.selectDestination(other)
+        window.makeFirstResponder(nil)
+        press(123, "\u{F702}")
+        let isBack = state.destination == start
+        press(124, "\u{F703}")
+        return isBack && state.destination == other
+    }
+
     /// Removes and brings back invented documents, so that rows, cards and whole groups come and go.
     private func checkPartialUpdates(in modes: [DisplayMode], completion: @escaping (Bool) -> Void) {
         guard let mode = modes.first else {
@@ -2440,7 +2461,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                 let isRight = ok && fits && isCurrent && isHomeRight && areRight
                                                                                     && step2Right && step3Right && step5Right && step4Right
                                                                                 self.checkStep7(outputDirectory: outputDirectory, snap: snap) { step7Right in
-                                                                                    completion(isRight && step7Right)
+                                                                                    let areKeysRight = self.checkHistoryKeys()
+                                                                                    print("Keys for back and forward: \(areKeysRight ? "ok" : "WRONG")")
+                                                                                    completion(isRight && step7Right && areKeysRight)
                                                                                 }
                                                                             }
                                                                         }
