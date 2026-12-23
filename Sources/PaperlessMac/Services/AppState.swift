@@ -339,6 +339,9 @@ final class AppState {
     /// Page 1 is on its way, visibly or not.
     private var isRefreshingList = false
     private(set) var errorMessage: String?
+    // Why the last attempt to load these lists failed. What was there before stays.
+    private(set) var tasksError: String?
+    private(set) var trashError: String?
 
     // Detail View
     private(set) var openDocument: PaperlessDocument? {
@@ -816,6 +819,8 @@ final class AppState {
         isLoadingTrash = false
         isLoadingVersionInbox = false
         versionInboxError = nil
+        tasksError = nil
+        trashError = nil
         listMemory = [:]
         forgetStudiumBadges()
         previewDocumentIDs = []
@@ -1726,7 +1731,7 @@ final class AppState {
     }
 
     /// Fetches a small list of documents for a specific SavedView (used by Dashboard widgets).
-    func fetchPreviewDocuments(for savedView: SavedView, limit: Int = 6, completion: @escaping ([PaperlessDocument]) -> Void) {
+    func fetchPreviewDocuments(for savedView: SavedView, limit: Int = 6, completion: @escaping (Result<[PaperlessDocument], PaperlessAPIError>) -> Void) {
         if isDemoMode {
             let docs = demoStore.filterDocuments(
                 savedView: savedView,
@@ -1735,12 +1740,12 @@ final class AppState {
             )
             DispatchQueue.main.async {
                 self.loadStudiumBadges(forPreviews: Array(docs.prefix(limit)))
-                completion(Array(docs.prefix(limit)))
+                completion(.success(Array(docs.prefix(limit))))
             }
             return
         }
         guard session != nil else {
-            DispatchQueue.main.async { completion([]) }
+            DispatchQueue.main.async { completion(.failure(.missingSession)) }
             return
         }
         let params = FilterRules.savedViewListParams(for: savedView)
@@ -1756,10 +1761,8 @@ final class AppState {
                     if self?.savedViewCounts.record(res.count, for: savedView, generation: countGeneration) == true {
                         self?.notifyChange(.counters)
                     }
-                    completion(res.results)
-                } else {
-                    completion([])
                 }
+                completion(result.map { $0.results })
             })
         )
     }
@@ -3096,9 +3099,11 @@ final class AppState {
             ordering: "-date_created",
             completion: receiveAlways { state, result in
                 guard let state = state, case .success(let list) = result else {
+                    if case .failure(let error) = result { state?.tasksError = error.userMessage }
                     done()
                     return
                 }
+                state.tasksError = nil
                 let known = Set(loaded.map { $0.id })
                 let all = loaded + list.results.filter { !known.contains($0.id) }
                 state.tasksTotalCount = max(list.count, all.count)
@@ -3201,7 +3206,11 @@ final class AppState {
             }
             state.isLoadingTrash = false
             var hasMore = false
-            if case .success(let res) = result {
+            switch result {
+            case .failure(let error):
+                state.trashError = error.userMessage
+            case .success(let res):
+                state.trashError = nil
                 let all = DocumentSelection.appending(res.results, to: loaded)
                 hasMore = res.next != nil && !res.results.isEmpty
                 state.trashedTotalCount = res.count

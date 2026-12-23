@@ -206,6 +206,8 @@ final class DashboardSectionView: NSView {
     enum Content: Equatable {
         case loading
         case message(String)
+        /// Offers to try again.
+        case failure(String)
         case documents([PaperlessDocument])
     }
 
@@ -219,6 +221,7 @@ final class DashboardSectionView: NSView {
     private let state: AppState
     private let actions: Actions
     private let onShowAll: () -> Void
+    private let onRetry: () -> Void
 
     private let iconGround = NSView()
     private let iconView = NSImageView()
@@ -228,6 +231,7 @@ final class DashboardSectionView: NSView {
     private let countLabel = NSTextField(labelWithString: "")
     private let showAllButton: PillIconButton
     private let messageLabel = NSTextField(labelWithString: "")
+    private let retryButton = PillTextButton(title: "Erneut versuchen", style: .neutral, height: 24)
     /// Empty sheets while the documents are on their way, so nothing below jumps afterwards.
     private var placeholders: [NSView] = []
 
@@ -244,12 +248,13 @@ final class DashboardSectionView: NSView {
 
     init(
         state: AppState, icon: VectorIcons.Name, isAccented: Bool, linkTitle: String,
-        actions: Actions, onShowAll: @escaping () -> Void
+        actions: Actions, onShowAll: @escaping () -> Void, onRetry: @escaping () -> Void
     ) {
         self.state = state
         self.isAccented = isAccented
         self.actions = actions
         self.onShowAll = onShowAll
+        self.onRetry = onRetry
         showAllButton = PillIconButton(icon: .chevronRight, title: linkTitle, height: 24, iconSize: 10, isIconTrailing: true)
         super.init(frame: .zero)
         wantsLayer = true
@@ -275,7 +280,12 @@ final class DashboardSectionView: NSView {
         messageLabel.font = RedesignTheme.fontMeta
         messageLabel.textColor = RedesignTheme.textSecondary
         messageLabel.isHidden = true
+        messageLabel.lineBreakMode = .byTruncatingTail
         addSubview(messageLabel)
+        retryButton.isHidden = true
+        retryButton.target = self
+        retryButton.action = #selector(retryClicked)
+        addSubview(retryButton)
         updateColors()
     }
 
@@ -300,14 +310,20 @@ final class DashboardSectionView: NSView {
         chip.setIsHidden(count == nil)
         if new != content { needsLayout = true }
         content = new
-        if case .message(let text) = new { messageLabel.setText(text) }
+        switch new {
+        case .message(let text), .failure(let text): messageLabel.setText(text)
+        case .loading, .documents: break
+        }
         messageLabel.setIsHidden(!isMessage)
+        if case .failure = new { retryButton.setIsHidden(false) } else { retryButton.setIsHidden(true) }
         updateCards()
     }
 
     private var isMessage: Bool {
-        if case .message = content { return true }
-        return false
+        switch content {
+        case .message, .failure: return true
+        case .loading, .documents: return false
+        }
     }
 
     func height(width: CGFloat) -> CGFloat {
@@ -393,7 +409,13 @@ final class DashboardSectionView: NSView {
 
         let top = Self.headingHeight + Self.headingGap
         let messageSize = messageLabel.intrinsicContentSize
-        messageLabel.place(NSRect(x: 0, y: top, width: min(messageSize.width, bounds.width), height: messageSize.height))
+        let retrySize = retryButton.intrinsicContentSize
+        let retryWidth = retryButton.isHidden ? 0 : retrySize.width + 12
+        let messageWidth = min(messageSize.width, max(0, bounds.width - retryWidth))
+        messageLabel.place(NSRect(x: 0, y: top, width: messageWidth, height: messageSize.height))
+        retryButton.frame = roundedToPixels(NSRect(
+            x: messageWidth + 12, y: top + (messageSize.height - retrySize.height) / 2, width: retrySize.width, height: retrySize.height
+        ))
 
         let grid = CardGridLayout(available: bounds.width)
         func frame(ofCardAt index: Int) -> NSRect {
@@ -421,6 +443,7 @@ final class DashboardSectionView: NSView {
     }
 
     @objc private func showAllClicked() { onShowAll() }
+    @objc private func retryClicked() { onRetry() }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

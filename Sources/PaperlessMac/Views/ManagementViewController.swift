@@ -48,11 +48,28 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
     private var isLoadingShareLinks: Bool = false
     private var shareLinksLoadedForKey: String?
     private var shareLinksError: String?
+    private var shareLinksGeneration = 0
 
     init(state: AppState, onOpenDocumentID: @escaping (Int) -> Void) {
         self.state = state
         self.onOpenDocumentID = onOpenDocumentID
         super.init(nibName: nil, bundle: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(sessionDidChange), name: .paperlessSessionDidChange, object: state
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    /// Links of the former account are nobody else's business.
+    @objc private func sessionDidChange() {
+        shareLinksGeneration += 1
+        shareLinks = []
+        shareLinksLoadedForKey = nil
+        shareLinksError = nil
+        isLoadingShareLinks = false
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -334,6 +351,10 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
             subtitleLabel.setText("Freigabelinks werden geladen …")
             return
         }
+        if section == .shareLinks, shareLinksError != nil, !shareLinks.isEmpty {
+            subtitleLabel.setText("Nicht aktuell, das Laden ist fehlgeschlagen")
+            return
+        }
         let count = rows.count
         subtitleLabel.setText(count == 1 ? "1 Eintrag" : "\(count) Einträge")
     }
@@ -349,7 +370,7 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
 
         emptySpinner.stopAnimation(nil)
 
-        if section == .shareLinks, let err = shareLinksError, rows.isEmpty {
+        if section == .shareLinks, let err = shareLinksError, shareLinks.isEmpty {
             emptyLabel.textColor = RedesignTheme.danger
             emptyLabel.setText(err)
             emptyStateView.setIsHidden(false)
@@ -389,8 +410,10 @@ final class ManagementViewController: NSViewController, NSTableViewDataSource, N
         }
 
         let cacheKey = shareLinksCacheKey
+        shareLinksGeneration += 1
+        let generation = shareLinksGeneration
         state.fetchAllShareLinks { [weak self] result in
-            guard let self = self else { return }
+            guard let self = self, self.shareLinksGeneration == generation else { return }
             self.isLoadingShareLinks = false
             self.shareLinksLoadedForKey = cacheKey
             switch result {
