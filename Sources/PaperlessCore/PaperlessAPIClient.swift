@@ -728,7 +728,9 @@ public final class PaperlessAPIClient {
         }
 
         let task = urlSession.dataTask(with: request) { [weak self] data, response, error in
-            self?.handleHTTPCompletion(
+            // Everybody gets an answer, also those who outlive the client.
+            guard let self = self else { return completion(.failure(.cancelled)) }
+            self.handleHTTPCompletion(
                 data: data,
                 response: response,
                 error: error,

@@ -564,7 +564,6 @@ private final class DocumentListRowCellView: NSTableCellView {
         let closed: Bool
     }
 
-    private static let thumbnailSize: CGFloat = 96
     private static let white = NSColor.white.cgColor
     private static let typeFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
     private static let titleHeight: CGFloat = measureLineHeight(font: RedesignTheme.fontRowTitle)
@@ -638,9 +637,7 @@ private final class DocumentListRowCellView: NSTableCellView {
     private var tracking: NSTrackingArea?
     private var onToggleCheck: (() -> Void)?
     private var onPreview: (() -> Void)?
-    private lazy var thumbnail = DocumentThumbnailLoader(
-        maxPixelSize: DocumentListRowCellView.thumbnailSize
-    ) { [weak self] image in
+    private lazy var thumbnail = DocumentThumbnailLoader(size: ThumbnailSize.row) { [weak self] image in
         self?.thumbView.image = image
         self?.applyThumbnailColor()
     }
@@ -949,7 +946,7 @@ private final class DocumentListRowCellView: NSTableCellView {
     ) {
         self.onToggleCheck = onToggleCheck
         self.onPreview = onPreview
-        let card = DocumentCardModel(document: document, state: state, tagLimit: 8, thumbnailSize: Self.thumbnailSize)
+        let card = DocumentCardModel(document: document, state: state, tagLimit: 8)
         let model = RowModel(card: card, position: position)
         let old = shown
         if model != old {
@@ -965,12 +962,7 @@ private final class DocumentListRowCellView: NSTableCellView {
             applyCardColors()
             updateCardShapeAndBorder()
         }
-        thumbnail.load(
-            document,
-            key: card.thumbnailKey,
-            isSameDocument: old?.card.documentID == card.documentID,
-            state: state
-        )
+        thumbnail.load(document, scale: pixelsPerPoint, state: state)
     }
 
     private func show(_ model: RowModel, insteadOf old: RowModel?) {

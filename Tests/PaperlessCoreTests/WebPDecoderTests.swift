@@ -23,6 +23,7 @@ final class WebPDecoderTests: XCTestCase {
         XCTAssertLessThan(left[1], 60)
         XCTAssertEqual(left[3], 255)
         XCTAssertGreaterThan(pixel(bitmap, x: 200, y: 180)[1], 240)
+        XCTAssertTrue(bitmap.isOpaque)
     }
 
     func testNeverEnlargesAndPremultipliesAlpha() throws {
@@ -30,6 +31,7 @@ final class WebPDecoderTests: XCTestCase {
         XCTAssertEqual(bitmap.width, 40)
         XCTAssertEqual(bitmap.height, 20)
         XCTAssertEqual(pixel(bitmap, x: 10, y: 10), [0, 0, 128, 128])
+        XCTAssertFalse(bitmap.isOpaque)
     }
 
     func testRejectsTruncatedAndForeignData() {

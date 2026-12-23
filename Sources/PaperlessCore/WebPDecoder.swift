@@ -6,6 +6,11 @@ public struct DecodedBitmap: Equatable {
     public let width: Int
     public let height: Int
     public let rgba: Data
+
+    /// Nothing shines through, so the picture can do without its fourth channel.
+    public var isOpaque: Bool {
+        rgba.withUnsafeBytes { bytes in stride(from: 3, to: bytes.count, by: 4).allSatisfy { bytes[$0] == 255 } }
+    }
 }
 
 /// Paperless serves thumbnails as WebP, which macOS itself only decodes from version 11 on.

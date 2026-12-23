@@ -2,7 +2,7 @@ import AppKit
 import PaperlessCore
 import QuartzCore
 
-/// Everything a card or row shows of a document. Two equal models look the same.
+/// Everything a card or row shows of a document besides its picture. Two equal models look the same.
 struct DocumentCardModel: Equatable {
     struct TagDot: Equatable {
         let name: String
@@ -20,9 +20,8 @@ struct DocumentCardModel: Equatable {
     let versionBadge: DocumentVersionBadge?
     let isSelectionMode: Bool
     let isChecked: Bool
-    let thumbnailKey: String
 
-    init(document: PaperlessDocument, state: AppState, tagLimit: Int, thumbnailSize: CGFloat) {
+    init(document: PaperlessDocument, state: AppState, tagLimit: Int) {
         documentID = document.id
         title = document.displayTitle
         correspondent = state.correspondentName(for: document.correspondent) ?? ""
@@ -37,7 +36,6 @@ struct DocumentCardModel: Equatable {
         versionBadge = state.versionBadge(for: document)
         isSelectionMode = state.isSelectionMode
         isChecked = state.selectedDocumentIDs.contains(document.id)
-        thumbnailKey = ThumbnailCache.shared.key(for: document, maxPixelSize: thumbnailSize)
     }
 }
 
@@ -46,27 +44,39 @@ final class DocumentThumbnailLoader {
     private var token: ThumbnailToken?
     private var key: String?
     private var isLoading = false
-    private let maxPixelSize: CGFloat
+    private let size: (_ scale: CGFloat) -> ThumbnailSize
     private let show: (NSImage?) -> Void
     private var hasImage = false
+    private var document: PaperlessDocument?
+    private weak var state: AppState?
 
-    init(maxPixelSize: CGFloat, show: @escaping (NSImage?) -> Void) {
-        self.maxPixelSize = maxPixelSize
+    /// - Parameter size: Pictures have more pixels on a Retina screen.
+    init(size: @escaping (_ scale: CGFloat) -> ThumbnailSize, show: @escaping (NSImage?) -> Void) {
+        self.size = size
         self.show = show
     }
 
     /// Does nothing if the picture is already shown or on its way.
-    func load(_ document: PaperlessDocument, key newKey: String, isSameDocument: Bool, state: AppState) {
+    func load(_ document: PaperlessDocument, scale: CGFloat, state: AppState) {
+        let size = self.size(scale), newKey = ThumbnailCache.shared.key(for: document, size: size)
         if key == newKey, hasImage || isLoading { return }
         token?.cancel()
         key = newKey
-        if hasImage, !isSameDocument { setImage(nil) }
+        if hasImage, document.id != self.document?.id { setImage(nil) }
+        self.document = document
+        self.state = state
         isLoading = true
-        token = state.loadThumbnail(for: document, maxPixelSize: maxPixelSize) { [weak self] image in
+        token = state.loadThumbnail(for: document, size: size) { [weak self] image in
             guard let self = self, self.key == newKey else { return }
             self.isLoading = false
             self.setImage(image)
         }
+    }
+
+    /// The view has come to another screen. The picture stays until the one for this screen is there.
+    func scaleDidChange(to scale: CGFloat) {
+        guard key != nil, let document = document, let state = state else { return }
+        load(document, scale: scale, state: state)
     }
 
     /// Stops loading for a view that is no longer visible; the picture stays for the next use.
