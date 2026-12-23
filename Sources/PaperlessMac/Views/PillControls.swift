@@ -686,7 +686,6 @@ final class PillSearchField: NSView, NSTextFieldDelegate, GlassControl {
     private let shortcutChip = NSView()
     private let shortcutLabel = NSTextField(labelWithString: "")
     private let clearButton = NSButton()
-    private let ring = FocusRing()
 
     private var quietColor = RedesignTheme.textTertiary
     private var isFocused = false
@@ -870,16 +869,11 @@ final class PillSearchField: NSView, NSTextFieldDelegate, GlassControl {
             layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
         }
         capsule?.placeEdge()
-        if isFocused { showRing() }
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         capsule?.placeEdge()
-    }
-
-    private func showRing() {
-        ring.show(on: layer, around: bounds, cornerRadius: pillHeight / 2, appearance: effectiveAppearance)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -902,17 +896,15 @@ final class PillSearchField: NSView, NSTextFieldDelegate, GlassControl {
             layer?.shadowOpacity = 0
             capsule.apply(isHovered: isFocused)
             // Lies above the light edge.
-            layer?.borderWidth = isFocused ? 1 : 0
-            if isFocused { showRing() } else { ring.hide() }
+            layer?.borderWidth = isFocused ? ValueBackdropView.focusWidth : 0
             return
         }
         layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
+        layer?.borderWidth = isFocused ? ValueBackdropView.focusWidth : 1
         if isFocused {
             if shadow != nil { shadow = nil }
             layer?.shadowOpacity = 0
-            showRing()
         } else {
-            ring.hide()
             if shadow == nil {
                 shadow = NSShadow()
                 lastLayoutSize = .zero
@@ -978,6 +970,30 @@ class FocusReportingTextField: NSTextField {
         let ok = super.becomeFirstResponder()
         if ok { onFocusChange?(true) }
         return ok
+    }
+}
+
+/// Longer text in a box that shows with its frame that somebody types there, like a field.
+final class FocusReportingTextView: NSTextView {
+    var onFocusChange: (() -> Void)?
+    private(set) var hasFocus = false
+
+    override func becomeFirstResponder() -> Bool {
+        let isFirst = super.becomeFirstResponder()
+        if isFirst { setFocus(true) }
+        return isFirst
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let hasResigned = super.resignFirstResponder()
+        if hasResigned { setFocus(false) }
+        return hasResigned
+    }
+
+    private func setFocus(_ new: Bool) {
+        guard new != hasFocus else { return }
+        hasFocus = new
+        onFocusChange?()
     }
 }
 

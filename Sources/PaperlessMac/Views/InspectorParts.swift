@@ -233,6 +233,7 @@ final class DraggableFileChipView: NSView, NSDraggingSource {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+    override var alignmentRectInsets: NSEdgeInsets { ValueStyle.groundInsets }
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 24) }
 
@@ -264,10 +265,13 @@ final class DraggableFileChipView: NSView, NSDraggingSource {
 
     override func layout() {
         super.layout()
-        backdrop.frame = roundedToPixels(bounds.insetBy(dx: -ValueStyle.outset, dy: 0))
-        iconView.frame = roundedToPixels(NSRect(x: 0, y: (bounds.height - 14) / 2, width: 14, height: 14))
+        let left = ValueStyle.outset
+        backdrop.frame = bounds
+        iconView.frame = roundedToPixels(NSRect(x: left, y: (bounds.height - 14) / 2, width: 14, height: 14))
         let height = label.intrinsicContentSize.height
-        label.place(NSRect(x: 20, y: (bounds.height - height) / 2, width: max(0, bounds.width - 20), height: height))
+        label.place(NSRect(
+            x: left + 20, y: (bounds.height - height) / 2, width: max(0, bounds.width - 2 * left - 20), height: height
+        ))
     }
 
     override func mouseDown(with event: NSEvent) {

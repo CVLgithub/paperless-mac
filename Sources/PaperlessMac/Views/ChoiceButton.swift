@@ -112,7 +112,8 @@ final class ChoiceButton: NSButton, ValueControl {
 
     override var intrinsicContentSize: NSSize {
         switch style {
-        case .inline: return NSSize(width: textWidth + 6 + Self.arrowSize, height: ValueStyle.rowHeight)
+        case .inline:
+            return NSSize(width: textWidth + 6 + Self.arrowSize + 2 * ValueStyle.outset, height: ValueStyle.rowHeight)
         case .pill: return NSSize(width: 12 + textWidth + 7 + Self.arrowSize + 11, height: Self.pillHeight)
         }
     }
@@ -130,9 +131,9 @@ final class ChoiceButton: NSButton, ValueControl {
 
     override func layout() {
         super.layout()
-        let left: CGFloat = style == .pill ? 12 : 0
-        let right: CGFloat = style == .pill ? 11 : 0
-        backdrop.frame = style == .pill ? bounds : roundedToPixels(bounds.insetBy(dx: -ValueStyle.outset, dy: 0))
+        let left: CGFloat = style == .pill ? 12 : ValueStyle.outset
+        let right: CGFloat = style == .pill ? 11 : ValueStyle.outset
+        backdrop.frame = bounds
         let size = Self.arrowSize
         arrows.frame = roundedToPixels(NSRect(
             x: bounds.width - right - size, y: (bounds.height - size) / 2, width: size, height: size
@@ -172,7 +173,7 @@ final class ChoiceButton: NSButton, ValueControl {
         if opensMenu {
             makeMenu().popUp(
                 positioning: nil,
-                at: NSPoint(x: style == .inline ? -ValueStyle.outset : 0, y: isFlipped ? bounds.height + 4 : -4),
+                at: NSPoint(x: 0, y: isFlipped ? bounds.height + 4 : -4),
                 in: self
             )
             return

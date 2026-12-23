@@ -129,9 +129,9 @@ final class FilterSearchBar: NSView, NSTextFieldDelegate {
         for (index, button) in choices.enumerated() {
             let width = ceil(button.intrinsicContentSize.width)
             button.frame = roundedToPixels(NSRect(
-                x: x, y: (bounds.height - ValueStyle.rowHeight) / 2, width: width, height: ValueStyle.rowHeight
+                x: x - ValueStyle.outset, y: (bounds.height - ValueStyle.rowHeight) / 2, width: width, height: ValueStyle.rowHeight
             ))
-            x += width + 10
+            x += width - 2 * ValueStyle.outset + 10
             dividers[index].frame = roundedToPixels(NSRect(x: x, y: 1, width: 1, height: bounds.height - 2))
             x += 11
         }

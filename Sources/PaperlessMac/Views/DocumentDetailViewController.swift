@@ -162,7 +162,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private let notesHeading = SectionHeadingView("Notizen")
     private let notesBody = NSStackView()
     private let noteInputScroll = OverlayScrollView()
-    private let noteInputView = NSTextView(frame: NSRect(x: 0, y: 0, width: 280, height: 58))
+    private let noteInputView = FocusReportingTextView(frame: NSRect(x: 0, y: 0, width: 280, height: 58))
     private let addNoteButton = PillTextButton(title: "Notiz hinzufügen", style: .neutral, height: 28)
     private let notesListStack = NSStackView()
 
@@ -178,7 +178,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private let ocrPrevMatchBtn = PillGroupItemButton(icon: .chevronUp, iconSize: 12, size: 24)
     private let ocrNextMatchBtn = PillGroupItemButton(icon: .chevronDown, iconSize: 12, size: 24)
     private let ocrScroll = OverlayScrollView()
-    private let ocrTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 280, height: 300))
+    private let ocrTextView = FocusReportingTextView(frame: NSRect(x: 0, y: 0, width: 280, height: 300))
 
     // Info & history page
     private var infoPage: OverlayScrollView?
@@ -676,7 +676,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         applyColors()
     }
 
-    private func configureTextBox(_ scroll: OverlayScrollView, containing text: NSTextView) {
+    private func configureTextBox(_ scroll: OverlayScrollView, containing text: FocusReportingTextView) {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
@@ -687,7 +687,19 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         scroll.documentView = text
         scroll.wantsLayer = true
         scroll.layer?.cornerRadius = RedesignTheme.radiusSM
-        scroll.layer?.borderWidth = 1
+        text.onFocusChange = { [weak self, weak scroll, weak text] in
+            guard let scroll = scroll, let text = text else { return }
+            self?.showFrame(of: scroll, hasFocus: text.hasFocus)
+        }
+        showFrame(of: scroll, hasFocus: false)
+    }
+
+    /// The same frame as around a field.
+    private func showFrame(of scroll: OverlayScrollView, hasFocus: Bool) {
+        scroll.layer?.borderWidth = hasFocus ? ValueBackdropView.focusWidth : 1
+        scroll.layer?.borderColor = RedesignTheme.resolveCGColor(
+            hasFocus ? RedesignTheme.accent : RedesignTheme.borderMedium, for: view.effectiveAppearance
+        )
     }
 
     private func configureList(_ stack: NSStackView) {
@@ -2162,9 +2174,9 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         func color(_ color: NSColor) -> CGColor { RedesignTheme.resolveCGColor(color, for: appearance) }
         suggestionsContainer.layer?.backgroundColor = color(RedesignTheme.accent.faded(0.08))
         suggestionsContainer.layer?.borderColor = color(RedesignTheme.accent.faded(0.24))
-        noteInputScroll.layer?.borderColor = color(RedesignTheme.borderMedium)
+        showFrame(of: noteInputScroll, hasFocus: noteInputView.hasFocus)
         noteInputView.backgroundColor = RedesignTheme.bgSurface
-        ocrScroll.layer?.borderColor = color(RedesignTheme.borderMedium)
+        showFrame(of: ocrScroll, hasFocus: ocrTextView.hasFocus)
         ocrTextView.backgroundColor = RedesignTheme.bgSurface
     }
 

@@ -6,7 +6,7 @@ import PaperlessCore
 
 /// What a `ValueRowView` can show on its right side.
 protocol ValueControl: NSView {
-    /// Width that shows the whole value, at most `maximum`.
+    /// Width that shows the whole value, at most `maximum`. The frame gets `ValueStyle.outset` more on both sides.
     func preferredWidth(maximum: CGFloat) -> CGFloat
     /// Called when the preferred width may have changed.
     var onWidthChange: (() -> Void)? { get set }
@@ -15,8 +15,10 @@ protocol ValueControl: NSView {
 enum ValueStyle {
     static let rowHeight: CGFloat = 26
     static let rowSpacing: CGFloat = 8
-    /// The grey ground reaches this far beyond the text.
-    static let outset: CGFloat = 6
+    /// The grey ground reaches this far beyond the text. It belongs to the frame of the view: macOS 10.15 cuts
+    /// off whatever a view draws outside of itself. Layout aligns the text, not the ground.
+    static let outset: CGFloat = 8
+    static let groundInsets = NSEdgeInsets(top: 0, left: outset, bottom: 0, right: outset)
     static let labelFont = NSFont.systemFont(ofSize: 12.5)
     static let valueFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
 
@@ -46,20 +48,19 @@ enum ValueStyle {
     private static var lineHeights: [NSFont: CGFloat] = [:]
 }
 
-/// Grey ground while the mouse is over a value, white one with a blue ring while it is edited.
+/// Grey ground while the mouse is over a value, white one with a blue frame while it is edited.
+/// The frame lies inside, so nothing around the field can cut it off.
 final class ValueBackdropView: NSView {
-    private let ring = FocusRing()
-    private let cornerRadius: CGFloat
+    static let focusWidth: CGFloat = 2
     /// Pills are grey all the time.
     private let isAlwaysFilled: Bool
 
     var isHovered = false { didSet { if isHovered != oldValue { applyColors() } } }
     var isFocused = false { didSet { if isFocused != oldValue { applyColors() } } }
-    /// Keyboard focus on a button: only the ring, as there is nothing to type into.
+    /// Keyboard focus on a button: only the frame, as there is nothing to type into.
     var isWhiteWhenFocused = true
 
-    init(cornerRadius: CGFloat = 7, isAlwaysFilled: Bool = false) {
-        self.cornerRadius = cornerRadius
+    init(cornerRadius: CGFloat = 8, isAlwaysFilled: Bool = false) {
         self.isAlwaysFilled = isAlwaysFilled
         super.init(frame: .zero)
         wantsLayer = true
@@ -70,24 +71,6 @@ final class ValueBackdropView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        if newSize != frame.size { needsLayout = true }
-        super.setFrameSize(newSize)
-    }
-
-    override func layout() {
-        super.layout()
-        placeRing()
-    }
-
-    private func placeRing() {
-        if isFocused {
-            ring.show(on: layer, around: bounds, cornerRadius: cornerRadius, appearance: effectiveAppearance)
-        } else {
-            ring.hide()
-        }
-    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -106,9 +89,8 @@ final class ValueBackdropView: NSView {
         } else {
             layer?.backgroundColor = isAlwaysFilled ? color(RedesignTheme.bgPill) : NSColor.clear.cgColor
         }
-        layer?.borderWidth = isFocused || isAlwaysFilled ? 1 : 0
+        layer?.borderWidth = isFocused ? Self.focusWidth : (isAlwaysFilled ? 1 : 0)
         layer?.borderColor = color(isFocused ? RedesignTheme.accent : RedesignTheme.borderSubtle)
-        placeRing()
         CATransaction.commit()
     }
 }
@@ -181,7 +163,7 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
     private var textBeforeEditing = ""
     private(set) var isEditing = false
     fileprivate static let pillPadding: CGFloat = 12
-    fileprivate var edgePadding: CGFloat { style == .pill ? Self.pillPadding : 0 }
+    fileprivate var edgePadding: CGFloat { style == .pill ? Self.pillPadding : ValueStyle.outset }
 
     /// Room on the right for an icon.
     var accessoryWidth: CGFloat { 0 }
@@ -271,7 +253,7 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        backdrop.frame = roundedToPixels(style == .pill ? bounds : bounds.insetBy(dx: -ValueStyle.outset, dy: 0))
+        backdrop.frame = bounds
         let height = ValueStyle.lineHeight(of: field.font ?? ValueStyle.valueFont)
         field.place(NSRect(
             x: edgePadding, y: (bounds.height - height) / 2,
@@ -402,7 +384,7 @@ final class DateValueView: TextValueView, NSPopoverDelegate {
 
     override func layout() {
         super.layout()
-        calendarButton.frame = roundedToPixels(NSRect(x: bounds.width - 16 - (edgePadding > 0 ? edgePadding - 1 : 0), y: (bounds.height - 18) / 2, width: 18, height: 18))
+        calendarButton.frame = roundedToPixels(NSRect(x: bounds.width - 16 - min(edgePadding, 11), y: (bounds.height - 18) / 2, width: 18, height: 18))
     }
 
     @objc private func calendarClicked() {
@@ -521,7 +503,10 @@ final class StaticValueView: NSView, ValueControl {
     override func layout() {
         super.layout()
         let height = ValueStyle.lineHeight(of: ValueStyle.valueFont)
-        label.place(NSRect(x: 0, y: (bounds.height - height) / 2, width: bounds.width, height: height))
+        label.place(NSRect(
+            x: ValueStyle.outset, y: (bounds.height - height) / 2,
+            width: max(0, bounds.width - 2 * ValueStyle.outset), height: height
+        ))
     }
 }
 
@@ -564,7 +549,7 @@ final class CheckValueView: NSView, ValueControl {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         let size = CircularCheckboxButton.circleDiameter
-        checkbox.frame = NSRect(x: newSize.width - size, y: (newSize.height - size) / 2, width: size, height: size)
+        checkbox.frame = NSRect(x: newSize.width - ValueStyle.outset - size, y: (newSize.height - size) / 2, width: size, height: size)
     }
 }
 
@@ -606,19 +591,20 @@ final class ValueRowView: NSView {
 
     override func layout() {
         super.layout()
-        var right = bounds.width
+        let outset = ValueStyle.outset
+        var right = bounds.width - outset
         if let removeButton = removeButton {
             removeButton.frame = roundedToPixels(NSRect(x: right - 16, y: (bounds.height - 18) / 2, width: 18, height: 18))
-            right -= 22
+            right -= 26
         }
         let labelWidth = ValueStyle.width(of: label.stringValue, font: ValueStyle.labelFont)
-        let buttonWidth = button.map { ceil($0.intrinsicContentSize.width) + 12 } ?? 0
-        let gap = 10 + ValueStyle.outset
+        let buttonWidth = button.map { ceil($0.intrinsicContentSize.width) + outset + 6 } ?? 0
+        let gap = 10 + outset
         // A long name gives way first, but not beyond half of the row.
-        let maximum = max(right * 0.5, right - labelWidth - gap) - buttonWidth
+        let maximum = max((right - outset) * 0.5, right - outset - labelWidth - gap) - buttonWidth
         let width = control.preferredWidth(maximum: maximum)
-        control.frame = roundedToPixels(NSRect(x: right - width, y: 0, width: width, height: bounds.height))
-        var labelLimit = right - width - gap
+        control.frame = roundedToPixels(NSRect(x: right - width - outset, y: 0, width: width + 2 * outset, height: bounds.height))
+        var labelLimit = right - outset - width - gap
         if let button = button {
             let size = button.intrinsicContentSize
             button.frame = roundedToPixels(NSRect(
@@ -627,7 +613,7 @@ final class ValueRowView: NSView {
             labelLimit -= buttonWidth
         }
         let height = ValueStyle.lineHeight(of: ValueStyle.labelFont)
-        label.place(NSRect(x: 0, y: (bounds.height - height) / 2, width: min(labelWidth, max(0, labelLimit)), height: height))
+        label.place(NSRect(x: outset, y: (bounds.height - height) / 2, width: min(labelWidth, max(0, labelLimit)), height: height))
     }
 }
 
@@ -636,6 +622,7 @@ final class ValueRowsView: NSView {
     private(set) var rows: [ValueRowView] = []
 
     override var isFlipped: Bool { true }
+    override var alignmentRectInsets: NSEdgeInsets { ValueStyle.groundInsets }
 
     func show(_ newRows: [ValueRowView]) {
         rows.forEach { $0.removeFromSuperview() }
@@ -684,7 +671,7 @@ final class TitleEditorView: NSView, NSTextFieldDelegate {
 
     /// - Parameter width: The height depends on it, so it is fixed from the start.
     init(width: CGFloat) {
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 30))
+        super.init(frame: NSRect(x: 0, y: 0, width: width + 2 * ValueStyle.outset, height: 30))
         wantsLayer = true
         addSubview(backdrop)
         for cell in [field.cell as? NSTextFieldCell, sizingCell].compactMap({ $0 }) {
@@ -721,6 +708,7 @@ final class TitleEditorView: NSView, NSTextFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+    override var alignmentRectInsets: NSEdgeInsets { ValueStyle.groundInsets }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(field)
@@ -732,11 +720,14 @@ final class TitleEditorView: NSView, NSTextFieldDelegate {
         heightMayHaveChanged()
     }
 
+    /// The cell keeps 2 pt on both sides of its text.
+    private var textFrameWidth: CGFloat { max(0, bounds.width - 2 * ValueStyle.outset) + 4 }
+
     private var textHeight: CGFloat {
         let text = field.stringValue.isEmpty ? "Ag" : field.stringValue
         if let known = measured, known.text == text, known.width == bounds.width { return known.height }
         sizingCell.stringValue = text
-        let size = sizingCell.cellSize(forBounds: NSRect(x: 0, y: 0, width: bounds.width + 4, height: 10_000))
+        let size = sizingCell.cellSize(forBounds: NSRect(x: 0, y: 0, width: textFrameWidth, height: 10_000))
         let height = ceil(size.height)
         measured = (text, bounds.width, height)
         return height
@@ -759,9 +750,8 @@ final class TitleEditorView: NSView, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        backdrop.frame = roundedToPixels(bounds.insetBy(dx: -ValueStyle.outset, dy: 0))
-        // The cell keeps 2 pt on both sides of its text.
-        let textFrame = roundedToPixels(NSRect(x: -2, y: 5, width: bounds.width + 4, height: textHeight))
+        backdrop.frame = bounds
+        let textFrame = roundedToPixels(NSRect(x: ValueStyle.outset - 2, y: 5, width: textFrameWidth, height: textHeight))
         if field.frame != textFrame { field.frame = textFrame }
     }
 
