@@ -230,6 +230,10 @@ final class TopBarView: NSView, NSPopoverDelegate {
             button.isEnabled = !next.isSaving
             button.alphaValue = next.isSaving ? 0.5 : 1
         }
+        for button in [saveButton, saveAndNextButton] where next.isReadOnly {
+            button.isEnabled = false
+            button.alphaValue = 0.5
+        }
         saveButton.setTitle(next.isSaving ? "Speichert …" : "Speichern")
     }
 

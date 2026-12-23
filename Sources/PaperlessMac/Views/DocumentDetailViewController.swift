@@ -8,6 +8,8 @@ struct DetailEditingState: Equatable {
     var isSaving = false
     /// There is another document in the list to go on with.
     var hasNext = false
+    /// The user may only look at the document.
+    var isReadOnly = false
 }
 
 /// Buttons in the header that belong to the open document (D9).
@@ -358,7 +360,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     var canSaveCurrentDocument: Bool {
-        currentDocument != nil && hasUnsavedChanges && !isSavingDocument
+        currentDocument?.isReadOnly == false && hasUnsavedChanges && !isSavingDocument
     }
 
     func saveCurrentDocument() {
@@ -1274,7 +1276,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
     private func updateEditingState() {
         let next = DetailEditingState(
-            hasChanges: hasUnsavedChanges, isSaving: isSavingDocument, hasNext: state.canNavigateNextDocument
+            hasChanges: hasUnsavedChanges, isSaving: isSavingDocument, hasNext: state.canNavigateNextDocument,
+            isReadOnly: currentDocument?.isReadOnly == true
         )
         guard next != shownEditingState else { return }
         shownEditingState = next
@@ -1981,6 +1984,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             if openNextAfter && state.canNavigateNextDocument {
                 state.openNextDocument()
             }
+            return
+        }
+
+        guard !doc.isReadOnly else {
+            state.showToast("Du darfst dieses Dokument nur ansehen. Deine Änderungen lassen sich nicht speichern.", isError: true)
             return
         }
 

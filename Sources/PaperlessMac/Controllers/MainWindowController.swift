@@ -575,8 +575,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Typed or drawn in any window but not on the server yet, or an original still to be deleted.
     private var hasOpenWork: Bool {
-        PreviewWindowManager.shared.hasUnsavedChanges || state.pendingOriginalDeletions > 0
+        hasOpenInput || state.pendingOriginalDeletions > 0
+    }
+
+    private var hasOpenInput: Bool {
+        PreviewWindowManager.shared.hasUnsavedChanges
             || (state.openDocument != nil && pageViews[.detail] != nil && detailVC.hasOpenInput)
+    }
+
+    /// Nothing may change by itself now: there is open input, or a dialog waits for an answer.
+    var isBusyWithInput: Bool {
+        hasOpenInput || NSApp.modalWindow != nil || NSApp.windows.contains { $0.attachedSheet != nil }
     }
 
     /// The one question before everything closes: quitting, signing out, the demo, another server or a
@@ -590,8 +599,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 completion(isResolved)
                 return
             }
-            completion(self.confirmKeepingOriginals() && self.confirmDiscardingChanges())
+            let mayLeave = self.confirmAbortingUploads() && self.confirmKeepingOriginals() && self.confirmDiscardingChanges()
+            // Closing the last window ends the app: whoever stays after all wants to see it again.
+            if !mayLeave, self.window?.isVisible == false { self.window?.makeKeyAndOrderFront(nil) }
+            completion(mayLeave)
         }
+    }
+
+    /// Uploads end with the app, and the files then are missing on the server.
+    private func confirmAbortingUploads() -> Bool {
+        guard !state.isDemoMode, let text = RunningUploads.question(count: state.activeUploadCount) else { return true }
+        let question = ConfirmDialog.Question(
+            title: text.title, message: text.message,
+            confirmTitle: "Warten", cancelTitle: nil, sideTitle: "Trotzdem gehen", icon: .warning
+        )
+        return ConfirmDialog.askAndWait(question, in: window) == .side
     }
 
     /// Split documents whose original waits for the server before it goes to the trash.

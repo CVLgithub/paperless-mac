@@ -109,7 +109,18 @@ final class ThumbnailCache {
     func invalidate(documentIDs: [Int]) {
         lock.lock()
         for id in documentIDs { revisions[id, default: 0] += 1 }
+        let server = serverKey
         lock.unlock()
+        // The checksum may stay the same, so the old picture would be back after the next start.
+        let directory = diskDirectory, ids = Set(documentIDs)
+        DispatchQueue.global(qos: .utility).async {
+            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            for file in files {
+                guard let id = CacheKey.documentID(ofThumbnail: file.lastPathComponent, server: server),
+                      ids.contains(id) else { continue }
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     /// Names the picture a view shows; changes whenever a new one has to be loaded.
@@ -276,8 +287,10 @@ final class ThumbnailCache {
             case .success(let data):
                 self.decodeQueue.addOperation {
                     let image = Self.downsampledImage(from: data, maxPixelSize: maxPixelSize)
+                    // Discarded in the meantime: this one may still be from before.
+                    let isSameKey = self.key(for: document, maxPixelSize: maxPixelSize) == key
                     self.lock.lock()
-                    let isCurrent = self.generation == startGeneration
+                    let isCurrent = self.generation == startGeneration && isSameKey
                     self.lock.unlock()
                     if let image = image, isCurrent {
                         // Only keep what can be displayed; a broken answer must not stick on disk.

@@ -23,12 +23,12 @@ final class FilterRulesTests: XCTestCase {
         let nullParams = FilterRules.queryParams(from: [
             FilterRule(ruleType: FilterRuleID.correspondent, value: nil)
         ])
-        XCTAssertEqual(nullParams["correspondent__isnull"], "1")
+        XCTAssertEqual(nullParams["correspondent__isnull"], "true")
 
         let notNullParams = FilterRules.queryParams(from: [
             FilterRule(ruleType: FilterRuleID.correspondent, value: "-1")
         ])
-        XCTAssertEqual(notNullParams["correspondent__isnull"], "0")
+        XCTAssertEqual(notNullParams["correspondent__isnull"], "false")
 
         let specificParams = FilterRules.queryParams(from: [
             FilterRule(ruleType: FilterRuleID.correspondent, value: "12")
@@ -45,8 +45,8 @@ final class FilterRulesTests: XCTestCase {
         ]
 
         let params = FilterRules.queryParams(from: rules)
-        XCTAssertEqual(params["is_in_inbox"], "1")
-        XCTAssertEqual(params["is_tagged"], "0")
+        XCTAssertEqual(params["is_in_inbox"], "true")
+        XCTAssertEqual(params["is_tagged"], "false")
         XCTAssertEqual(params["text"], "Strom")
         XCTAssertEqual(params["title_search"], "Abrechnung")
     }
@@ -63,7 +63,7 @@ final class FilterRulesTests: XCTestCase {
         XCTAssertEqual(query, #"["AND",[[3,"exists",true],[8,"exists",true]]]"#)
     }
 
-    func testSavedViewListParamsIncludeOrderingAndFilters() {
+    func testSavedViewIsAskedForWithItsOrderingAndFilters() {
         let view = SavedView(
             id: 42,
             name: "Steuer",
@@ -77,10 +77,10 @@ final class FilterRulesTests: XCTestCase {
             ]
         )
 
-        let params = FilterRules.savedViewListParams(for: view)
-        XCTAssertEqual(params["ordering"], "-added")
-        XCTAssertEqual(params["tags__id__all"], "2")
-        XCTAssertEqual(params["created__year"], "2026")
+        XCTAssertEqual(
+            DocumentQuery(page: .savedView(view)).request, .parameters(["tags__id__all": "2", "created__year": "2026"])
+        )
+        XCTAssertEqual(FilterRules.orderingParam(sortField: view.sortField, sortReverse: view.sortReverse), "-added")
 
         XCTAssertEqual(FilterRules.orderingParam(sortField: nil, sortReverse: false), "created")
         XCTAssertEqual(FilterRules.orderingParam(sortField: "title", sortReverse: false), "title")
@@ -109,6 +109,28 @@ final class FilterRulesTests: XCTestCase {
             ruleType: FilterRuleID.customFieldsQuery,
             value: #"["AND",[[1,"exists",true],[4,"exists",true]]]"#
         )))
+    }
+
+    /// Every filter that is on or off, there and back again.
+    func testYesAndNoSurviveTheWayThroughTheQueryString() {
+        let onOrOff = FilterRules.allRuleTypes.filter { $0.datatype == "boolean" }
+        XCTAssertEqual(onOrOff.count, 6)
+        for type in onOrOff {
+            for word in ["true", "false"] {
+                let rule = FilterRule(ruleType: type.id, value: word)
+                let params = FilterRules.queryParams(from: [rule])
+                XCTAssertEqual(params, [type.filtervar: word])
+                XCTAssertEqual(FilterRules.filterRules(fromQueryParams: params), [rule])
+            }
+        }
+        for type in FilterRules.allRuleTypes where type.isNullFiltervar != nil {
+            for value in [nil, String(FilterRuleID.negativeNullFilterValue)] {
+                let rule = FilterRule(ruleType: type.id, value: value)
+                let params = FilterRules.queryParams(from: [rule])
+                XCTAssertEqual(params, [type.isNullFiltervar!: value == nil ? "true" : "false"])
+                XCTAssertEqual(FilterRules.filterRules(fromQueryParams: params), [rule])
+            }
+        }
     }
 
     func testAdvancedFilterStateBuildsRulesAndQueryParams() {
@@ -156,7 +178,7 @@ final class FilterRulesTests: XCTestCase {
         XCTAssertEqual(params["archive_serial_number"], "412")
         XCTAssertEqual(params["archive_serial_number__gt"], "400")
         XCTAssertEqual(params["archive_serial_number__lt"], "500")
-        XCTAssertEqual(params["archive_serial_number__isnull"], "0")
+        XCTAssertEqual(params["archive_serial_number__isnull"], "false")
         XCTAssertEqual(params["custom_field_query"], #"["AND",[[1,"exists",true],[2,"exists",true]]]"#)
     }
 }

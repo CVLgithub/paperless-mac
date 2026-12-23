@@ -23,8 +23,8 @@ public struct MultipartFormDataBuilder {
     }
 
     /// Appends Paperless-ngx `POST /api/documents/post_document/` fields.
-    /// Matches `appendPostDocumentFields` in `mobile/src/api/paperless.ts`
-    /// (`tags` and `custom_fields` are repeated once per ID).
+    /// `tags` is repeated once per ID. `custom_fields` is a single JSON value on the server, which
+    /// would only see the last one of several.
     public mutating func appendPostDocumentFields(_ fields: PostDocumentFields) {
         if let title = fields.title, !title.isEmpty {
             appendField(name: "title", value: title)
@@ -47,8 +47,8 @@ public struct MultipartFormDataBuilder {
         for tag in fields.tags ?? [] {
             appendField(name: "tags", value: String(tag))
         }
-        for customField in fields.customFields ?? [] {
-            appendField(name: "custom_fields", value: String(customField))
+        if let customFields = fields.customFields, !customFields.isEmpty {
+            appendField(name: "custom_fields", value: "[\(customFields.map(String.init).joined(separator: ","))]")
         }
     }
 

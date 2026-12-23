@@ -322,7 +322,7 @@ public enum FilterRules {
             }
             let isNullRuleType = (ruleType.isNullFiltervar == name)
             let raw = queryParams[name] ?? ""
-            let nullRuleValue: String? = (raw == "1") ? nil : String(FilterRuleID.negativeNullFilterValue)
+            let nullRuleValue: String? = isTrue(raw) ? nil : String(FilterRuleID.negativeNullFilterValue)
             let values: [String] = ruleType.multi
                 ? raw.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
                 : [raw]
@@ -346,6 +346,14 @@ public enum FilterRules {
         return transformLegacyFilterRules(result)
     }
 
+    /// Yes and no in a query string. The words are the only spelling every filter of the server knows:
+    /// `is_in_inbox` ignores "1" and "0" and then lists all documents.
+    public static func queryValue(_ isOn: Bool) -> String { isOn ? "true" : "false" }
+
+    private static func isTrue(_ value: String?) -> Bool {
+        value == "1" || value?.lowercased() == "true"
+    }
+
     /// Translates `FilterRule` array into query parameters for `GET /api/documents/`.
     public static func queryParams(from filterRules: [FilterRule]) -> [String: String] {
         let normalized = transformLegacyFilterRules(filterRules)
@@ -365,10 +373,10 @@ public enum FilterRules {
             }
 
             if let isNullVar = descriptor.isNullFiltervar, rule.value == nil {
-                params[isNullVar] = "1"
+                params[isNullVar] = queryValue(true)
             } else if let isNullVar = descriptor.isNullFiltervar,
                       rule.value == String(FilterRuleID.negativeNullFilterValue) {
-                params[isNullVar] = "0"
+                params[isNullVar] = queryValue(false)
             } else if descriptor.multi {
                 let value = rule.value ?? ""
                 if let existing = params[descriptor.filtervar], !existing.isEmpty {
@@ -377,8 +385,7 @@ public enum FilterRules {
                     params[descriptor.filtervar] = value
                 }
             } else if descriptor.datatype == "boolean" {
-                let truthy = (rule.value == "true" || rule.value == "1")
-                params[descriptor.filtervar] = truthy ? "1" : "0"
+                params[descriptor.filtervar] = queryValue(isTrue(rule.value))
             } else {
                 params[descriptor.filtervar] = rule.value ?? ""
             }
@@ -390,11 +397,5 @@ public enum FilterRules {
     public static func orderingParam(sortField: String?, sortReverse: Bool) -> String {
         let field = (sortField?.isEmpty == false) ? sortField! : "created"
         return sortReverse ? "-\(field)" : field
-    }
-
-    public static func savedViewListParams(for view: SavedView) -> [String: String] {
-        var params = queryParams(from: view.filterRules)
-        params["ordering"] = orderingParam(sortField: view.sortField, sortReverse: view.sortReverse)
-        return params
     }
 }

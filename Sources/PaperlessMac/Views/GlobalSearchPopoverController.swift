@@ -149,8 +149,14 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
         }
 
         let seq = requestSequence
-        isLoadingResults = true
+        isLoadingResults = canSearch(trimmed)
         errorMessage = nil
+        if !isLoadingResults {
+            // Results of a longer text would no longer match.
+            searchResult = GlobalSearchResult()
+            rows = []
+            if isViewLoaded { tableView.reloadData() }
+        }
         if isViewLoaded {
             updateUIState()
         }
@@ -164,6 +170,11 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
     }
 
     // MARK: - Search Execution
+
+    /// Suggestions come from two characters on, the server searches from three on.
+    private func canSearch(_ query: String) -> Bool {
+        state.isDemoMode || PaperlessAPIClient.canSearchEverything(for: query)
+    }
 
     private func executeSearch(query: String, sequence: Int) {
         let suggestions = state.searchAutocomplete(term: query, limit: 8) { [weak self] result in
@@ -194,6 +205,10 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             }
         }
 
+        guard canSearch(query) else {
+            runningRequests = [suggestions].compactMap { $0 }
+            return
+        }
         let results = state.globalSearch(query: query) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.requestSequence == sequence else { return }
@@ -503,7 +518,9 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             statusContainer.isHidden = false
             tableScroll.isHidden = true
             statusLabel.textColor = RedesignTheme.textSecondary
-            statusLabel.stringValue = "Keine direkten Treffer für „\(currentQuery)“."
+            statusLabel.stringValue = canSearch(currentQuery)
+                ? "Keine direkten Treffer für „\(currentQuery)“."
+                : "Gib mindestens drei Zeichen ein, um Dokumente, Tags, Korrespondenten und Ansichten zu finden."
         } else {
             statusContainer.isHidden = true
             tableScroll.isHidden = false

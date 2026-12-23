@@ -184,7 +184,8 @@ final class WriteEndpointsTests: XCTestCase {
             XCTAssertTrue(bodyString.contains("name=\"archive_serial_number\"\r\n\r\n500\r\n"))
             XCTAssertTrue(bodyString.contains("name=\"tags\"\r\n\r\n1\r\n"))
             XCTAssertTrue(bodyString.contains("name=\"tags\"\r\n\r\n7\r\n"))
-            XCTAssertTrue(bodyString.contains("name=\"custom_fields\"\r\n\r\n10\r\n"))
+            XCTAssertTrue(bodyString.contains("name=\"custom_fields\"\r\n\r\n[10,11]\r\n"))
+            XCTAssertEqual(bodyString.components(separatedBy: "name=\"custom_fields\"").count, 2)
 
             return jsonResponse(for: request, body: #""c8a1f2e0-1234-5678-90ab-abcdef123456""#)
         }
@@ -197,7 +198,7 @@ final class WriteEndpointsTests: XCTestCase {
             storagePath: 3,
             tags: [1, 7],
             archiveSerialNumber: 500,
-            customFields: [10]
+            customFields: [10, 11]
         )
 
         let exp = expectation(description: "Upload document")
@@ -600,6 +601,8 @@ final class WriteEndpointsTests: XCTestCase {
         // Task status_counts
         CountingMockURLProtocol.handler = { [self] request in
             XCTAssertEqual(request.url?.rawPath, "/api/tasks/status_counts/")
+            // What was marked as read must not keep the red number alive.
+            XCTAssertEqual(request.url?.query, "acknowledged=false")
             return jsonResponse(for: request, body: #"{"all":10,"needs_attention":1,"in_progress":2,"completed":7}"#)
         }
         let countsExp = expectation(description: "task status_counts")
@@ -613,6 +616,14 @@ final class WriteEndpointsTests: XCTestCase {
             countsExp.fulfill()
         }
         wait(for: [countsExp], timeout: 2.0)
+
+        CountingMockURLProtocol.handler = { [self] request in
+            XCTAssertNil(request.url?.query)
+            return jsonResponse(for: request, body: #"{"all":10,"needs_attention":1,"in_progress":2,"completed":7}"#)
+        }
+        let allCountsExp = expectation(description: "task status_counts with the read ones")
+        client.fetchTaskStatusCounts(includingAcknowledged: true) { _ in allCountsExp.fulfill() }
+        wait(for: [allCountsExp], timeout: 2.0)
 
         // Acknowledge tasks
         CountingMockURLProtocol.handler = { [self] request in

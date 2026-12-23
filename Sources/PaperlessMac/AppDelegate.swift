@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var mainWindowController: MainWindowController?
     private var benchmarkRunner: BenchmarkRunner?
     private var workflowBenchmark: WorkflowBenchmark?
+    private var returnRefresher: ReturnRefresher?
     private var glassMenuItem: NSMenuItem?
     private var gridMenuItem: NSMenuItem?
     private var listMenuItem: NSMenuItem?
@@ -68,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             state.activateDemoMode()
             controller.presentLoginSheet(showsCancel: true)
         }
+        returnRefresher = ReturnRefresher(
+            hasUnsavedInput: { [weak controller] in controller?.isBusyWithInput ?? true },
+            refresh: { [state] completion in state.refreshAfterReturn(completion: completion) }
+        )
         syncMenuStates()
     }
 
