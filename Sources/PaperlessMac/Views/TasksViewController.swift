@@ -229,7 +229,9 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
         guard isViewLoaded else { return }
 
         let counts = state.taskCounts
-        let allCount = max(counts.all, state.allTasks.count)
+        // The counts leave out what was marked as read; the list below shows it all the same.
+        let allCount = max(counts.all, state.tasksTotalCount)
+        let completedCount = max(counts.completed, state.allTasks.filter { $0.status == .success }.count)
         let hasUnacknowledged = state.allTasks.contains { !$0.acknowledged } || counts.needsAttention > 0
 
         if state.isLoadingTasks && state.allTasks.isEmpty {
@@ -253,7 +255,7 @@ final class TasksViewController: NSViewController, NSTableViewDataSource, NSTabl
         if acknowledgeAllButton.isEnabled != canAcknowledge { acknowledgeAllButton.isEnabled = canAcknowledge }
 
         let numbers: [FilterTab: Int] = [
-            .all: allCount, .active: counts.inProgress, .attention: counts.needsAttention, .completed: counts.completed
+            .all: allCount, .active: counts.inProgress, .attention: counts.needsAttention, .completed: completedCount
         ]
         filterControl.update(
             segments: FilterTab.allCases.map { tab in

@@ -802,6 +802,20 @@ public struct DocumentMetadataEntry: Codable, Equatable {
         self.key = key
         self.value = value
     }
+
+    /// The server passes on what it finds in the file. For some kinds that is a number or a list
+    /// instead of a text, and one such entry must not cost all the others.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) -> String {
+            let found = (try? container.decodeIfPresent(AnyCodableValue.self, forKey: key)) ?? .null
+            return found.isNull ? "" : found.displayString
+        }
+        namespace = text(.namespace)
+        prefix = text(.prefix)
+        key = text(.key)
+        value = text(.value)
+    }
 }
 
 public struct DocumentBarcode: Codable, Equatable {
@@ -831,7 +845,7 @@ public struct DocumentMetadata: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case originalChecksum = "original_checksum"
-        case archivedChecksum = "archived_checksum"
+        case archivedChecksum = "archive_checksum"
         case originalMimeType = "original_mime_type"
         case originalFilename = "original_filename"
         case originalSize = "original_size"

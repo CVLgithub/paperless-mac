@@ -3821,7 +3821,7 @@ final class AppState {
         case .allDocuments, .dashboard:
             break
         case .inbox:
-            params["is_in_inbox"] = "1"
+            params["is_in_inbox"] = FilterRules.queryValue(true)
         case .savedView(let id):
             if let view = savedViewByID[id] {
                 params = FilterRules.queryParams(from: view.filterRules)

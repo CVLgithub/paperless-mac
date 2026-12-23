@@ -2,9 +2,8 @@ import Foundation
 import XCTest
 @testable import PaperlessCore
 
-/// Findings of the audit of the data layer. These tests describe what the server
-/// (`paperless-ngx/src`) expects; those marked "KNOWN BUG" fail until the finding is fixed.
-final class AuditServerContractTests: XCTestCase {
+/// What the server (`paperless-ngx/src`) expects and sends.
+final class ServerContractTests: XCTestCase {
     private var urlSession: URLSession!
     private var client: PaperlessAPIClient!
 
@@ -20,17 +19,17 @@ final class AuditServerContractTests: XCTestCase {
         )
     }
 
-    /// KNOWN BUG D1: `InboxFilter` in `documents/filters.py` compares with "true" and "false". For
+    /// `InboxFilter` in `documents/filters.py` compares with "true" and "false". For
     /// every other value, "1" included, it returns all documents.
-    func testKnownBugD1InboxFilterIsSentAsTheWordTrue() {
+    func testInboxFilterIsSentAsTheWordTrue() {
         let on = FilterRules.queryParams(from: [FilterRule(ruleType: FilterRuleID.isInInbox, value: "true")])
         XCTAssertEqual(on["is_in_inbox"], "true")
         let off = FilterRules.queryParams(from: [FilterRule(ruleType: FilterRuleID.isInInbox, value: "false")])
         XCTAssertEqual(off["is_in_inbox"], "false")
     }
 
-    /// KNOWN BUG D6: Django reads "+" in a query string as a space.
-    func testKnownBugD6PlusSignInASearchReachesTheServer() {
+    /// Django reads "+" in a query string as a space.
+    func testPlusSignInASearchReachesTheServer() {
         var query: String?
         CountingMockURLProtocol.handler = { request in
             query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.percentEncodedQuery
@@ -47,22 +46,33 @@ final class AuditServerContractTests: XCTestCase {
         XCTAssertEqual(text?.replacingOccurrences(of: "+", with: " ").removingPercentEncoding, "C++ 1+1")
     }
 
-    /// KNOWN BUG D17: the server names the field `archive_checksum`.
-    func testKnownBugD17ArchiveChecksumOfTheMetadataIsRead() throws {
+    /// The server names the field `archive_checksum`.
+    func testArchiveChecksumOfTheMetadataIsRead() throws {
         let json = #"{"original_checksum":"aaa","archive_checksum":"bbb","has_archive_version":true}"#
         let metadata = try JSONDecoder().decode(DocumentMetadata.self, from: Data(json.utf8))
         XCTAssertEqual(metadata.archivedChecksum, "bbb")
     }
 
-    /// KNOWN BUG D17: for Office files the server passes on what Tika returns, without turning it
+    /// For Office files the server passes on what Tika returns, without turning it
     /// into text. One entry that is not text must not cost all the others.
-    func testKnownBugD17OneOddMetadataEntryDoesNotLoseTheRest() throws {
+    func testOddMetadataEntriesDoNotLoseTheRest() throws {
         let json = #"""
         {"original_checksum":"aaa","original_metadata":[
           {"namespace":"","prefix":"","key":"Author","value":"Anna Beispiel"},
-          {"namespace":"","prefix":"","key":"Keywords","value":["eins","zwei"]}
+          {"namespace":"","prefix":"","key":"Keywords","value":["eins","zwei"]},
+          {"namespace":"","prefix":"","key":"Pages","value":3},
+          {"namespace":null,"prefix":"","key":"Empty","value":null},
+          {"key":"Bare"}
         ]}
         """#
-        XCTAssertNoThrow(try JSONDecoder().decode(DocumentMetadata.self, from: Data(json.utf8)))
+        let metadata = try JSONDecoder().decode(DocumentMetadata.self, from: Data(json.utf8))
+        XCTAssertEqual(metadata.originalMetadata?.map { $0.value }, ["Anna Beispiel", "eins, zwei", "3", "", ""])
+    }
+
+    /// The server answers a shorter text with an error.
+    func testSearchInEverythingNeedsThreeCharacters() {
+        XCTAssertFalse(PaperlessAPIClient.canSearchEverything(for: "ab"))
+        XCTAssertTrue(PaperlessAPIClient.canSearchEverything(for: "abc"))
+        XCTAssertTrue(PaperlessAPIClient.canSearchEverything(for: "C++"))
     }
 }

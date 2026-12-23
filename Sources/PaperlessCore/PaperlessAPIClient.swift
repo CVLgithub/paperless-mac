@@ -524,6 +524,9 @@ public final class PaperlessAPIClient {
         allItems.append(contentsOf: queryItems)
         if !allItems.isEmpty {
             components.queryItems = allItems
+            // `URLComponents` leaves "+" as it is, but the server reads it as a space.
+            components.percentEncodedQuery = components.percentEncodedQuery?
+                .replacingOccurrences(of: "+", with: "%2B")
         }
 
         guard let url = components.url else {
@@ -1817,11 +1820,18 @@ public final class PaperlessAPIClient {
         )
     }
 
+    /// Counts what nobody has marked as read yet, as the web interface does. Marking as read includes
+    /// tasks that are still running, so who waits for them needs all of them.
     @discardableResult
     public func fetchTaskStatusCounts(
+        includingAcknowledged: Bool = false,
         completion: @escaping (Result<PaperlessTaskStatusCounts, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
-        return getJSON(path: "/api/tasks/status_counts/", completion: completion)
+        return getJSON(
+            path: "/api/tasks/status_counts/",
+            query: includingAcknowledged ? [:] : ["acknowledged": FilterRules.queryValue(false)],
+            completion: completion
+        )
     }
 
     @discardableResult
@@ -1891,6 +1901,11 @@ public final class PaperlessAPIClient {
     }
 
     // MARK: - Search
+
+    /// The server turns down a shorter text for the search in everything.
+    public static func canSearchEverything(for query: String) -> Bool {
+        query.unicodeScalars.count >= 3
+    }
 
     @discardableResult
     public func searchAutocomplete(
