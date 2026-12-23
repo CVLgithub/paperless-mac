@@ -26,6 +26,18 @@ final class StudiumTests: XCTestCase {
 
     // MARK: - Calendar title and offered events
 
+    func testRuleTimeFromWhatPeopleType() {
+        for (typed, time) in [
+            ("8", "08:00"), ("08:15", "08:15"), (" 8:15 ", "08:15"), ("8.15 Uhr", "08:15"), ("8 uhr", "08:00"),
+            ("0:00", "00:00"), ("23:59", "23:59")
+        ] {
+            XCTAssertEqual(StudiumLogic.ruleTime(from: typed), time, typed)
+        }
+        for typed in ["", "Uhr", "24:00", "8:60", "8:5", "8:15:00", "acht", "-8", "8:", ":15", "815", "٨:١٥"] {
+            XCTAssertNil(StudiumLogic.ruleTime(from: typed), typed)
+        }
+    }
+
     func testCalendarTitleHasShorterFormsForNarrowWindows() throws {
         func heading(_ day: String) throws -> StudiumCalendarHeading {
             let date = try XCTUnwrap(StudiumLogic.parseDateKey(day))

@@ -3,7 +3,8 @@ import PaperlessCore
 
 final class LoginWindowController: NSWindowController {
     private let state: AppState
-    private let onAuthenticated: (PaperlessSession) -> Void
+    /// Gets the new login and the token that was kept for this server before.
+    private let onAuthenticated: (PaperlessSession, String?) -> Void
     private let onOpenDemo: () -> Void
 
     private let serverField = NSTextField()
@@ -11,7 +12,7 @@ final class LoginWindowController: NSWindowController {
     private let passwordField = NSSecureTextField()
     private let totpCheckbox = NSButton(checkboxWithTitle: "Zwei-Faktor-Code (TOTP) eingeben", target: nil, action: nil)
     private let totpField = NSTextField()
-    private let errorBanner = NSView()
+    private let errorBanner = LoginErrorBannerView()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
     private let loginButton = PillTextButton(title: "Anmelden", primary: true)
@@ -24,7 +25,7 @@ final class LoginWindowController: NSWindowController {
     init(
         state: AppState,
         showsCancel: Bool,
-        onAuthenticated: @escaping (PaperlessSession) -> Void,
+        onAuthenticated: @escaping (PaperlessSession, String?) -> Void,
         onOpenDemo: @escaping () -> Void
     ) {
         self.state = state
@@ -83,7 +84,9 @@ final class LoginWindowController: NSWindowController {
         root.addArrangedSubview(makeLabeledField(title: "Server-Adresse", field: serverField, width: 392))
 
         // Username
-        usernameField.stringValue = state.preferences.username ?? ""
+        // The name kept in the preferences may be the one shown in the app, which is no login.
+        let loginName = state.isDemoMode ? nil : state.uiSettings?.user.username
+        usernameField.stringValue = loginName ?? state.preferences.username ?? ""
         usernameField.placeholderString = "Benutzername"
         root.addArrangedSubview(makeLabeledField(title: "Benutzername", field: usernameField, width: 392))
 
@@ -110,8 +113,7 @@ final class LoginWindowController: NSWindowController {
         errorBanner.wantsLayer = true
         errorBanner.layer?.cornerRadius = 10
         errorBanner.layer?.borderWidth = 1
-        errorBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: contentView.effectiveAppearance)
-        errorBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: contentView.effectiveAppearance)
+        errorBanner.applyColors()
         errorBanner.isHidden = true
         errorBanner.translatesAutoresizingMaskIntoConstraints = false
         root.addArrangedSubview(errorBanner)
@@ -150,6 +152,7 @@ final class LoginWindowController: NSWindowController {
         if showsCancel {
             cancelButton.target = self
             cancelButton.action = #selector(cancelClicked)
+            cancelButton.keyEquivalent = "\u{1b}"
             buttonRow.addArrangedSubview(cancelButton)
         }
 
@@ -224,6 +227,7 @@ final class LoginWindowController: NSWindowController {
 
                 switch result {
                 case .success(let token):
+                    let formerToken = self.state.tokenStore.loadToken(forServer: serverURL)
                     do {
                         try self.state.tokenStore.saveToken(token, forServer: serverURL)
                     } catch {
@@ -234,13 +238,18 @@ final class LoginWindowController: NSWindowController {
                     self.totpField.stringValue = ""
                     let session = PaperlessSession(serverURL: serverURL, token: token, username: username)
                     self.closeSheetOrWindow()
-                    self.onAuthenticated(session)
+                    let finish = self.onAuthenticated
+                    // Questions may follow that wait for the answer. In a block of the main queue nothing
+                    // else in that queue would get its turn until then.
+                    RunLoop.main.perform { finish(session, formerToken) }
 
                 case .failure(let loginError):
                     if loginError.kind == .mfaRequired || loginError.kind == .mfaInvalid {
                         self.totpCheckbox.state = .on
                         self.totpField.isHidden = false
                         self.window?.makeFirstResponder(self.totpField)
+                    } else {
+                        self.window?.makeFirstResponder(self.passwordField)
                     }
                     self.showError(loginError.message)
                 }
@@ -275,5 +284,17 @@ final class LoginWindowController: NSWindowController {
         } else {
             window?.close()
         }
+    }
+}
+
+private final class LoginErrorBannerView: NSView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    func applyColors() {
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: effectiveAppearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: effectiveAppearance)
     }
 }

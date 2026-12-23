@@ -1421,6 +1421,20 @@ public enum StudiumLogic {
         return "\(label) \(pad2(startNumber)), \(label) \(pad2(startNumber + 1)), …"
     }
 
+    /// The time of a rule as the server wants it (`HH:MM`), from what people type: "8", "8:15", "8.15 Uhr".
+    /// Returns `nil` if it is no time.
+    public static func ruleTime(from text: String) -> String? {
+        var typed = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.hasSuffix("uhr") { typed = String(typed.dropLast(3)).trimmingCharacters(in: .whitespaces) }
+        let parts = typed.split(omittingEmptySubsequences: false) { $0 == ":" || $0 == "." }.map(String.init)
+        guard (1...2).contains(parts.count),
+              parts.allSatisfy({ (1...2).contains($0.count) && $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+              parts.count == 1 || parts[1].count == 2,
+              let hour = Int(parts[0]), (0...23).contains(hour),
+              let minute = parts.count == 2 ? Int(parts[1]) : 0, (0...59).contains(minute) else { return nil }
+        return String(format: "%02d:%02d", hour, minute)
+    }
+
     public static func describeRuleSlot(weekday: Int?, startTime: String?) -> String {
         var parts: [String] = []
         if let weekday = weekday, weekday >= 0 && weekday < weekdaysLong.count {

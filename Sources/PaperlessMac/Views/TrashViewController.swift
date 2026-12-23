@@ -24,6 +24,7 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
     private let tableView = FullWidthTableView()
 
     private let emptyContainer = NSView()
+    private let emptyRetryButton = PillTextButton(title: "Erneut versuchen", primary: false)
     private let emptyIconBox = NSView()
     private let emptyIconView = NSImageView()
     private let emptyTitleLabel = NSTextField(labelWithString: "Der Papierkorb ist leer.")
@@ -242,6 +243,13 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         emptySubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyContainer.addSubview(emptySubtitleLabel)
 
+        // Below the container, so the texts stay where they are.
+        emptyRetryButton.target = self
+        emptyRetryButton.action = #selector(refreshClicked)
+        emptyRetryButton.isHidden = true
+        emptyRetryButton.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(emptyRetryButton)
+
         NSLayoutConstraint.activate([
             emptyContainer.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
             emptyContainer.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor, constant: -24),
@@ -259,7 +267,10 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
 
             emptySubtitleLabel.topAnchor.constraint(equalTo: emptyTitleLabel.bottomAnchor, constant: 6),
             emptySubtitleLabel.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
-            emptySubtitleLabel.bottomAnchor.constraint(equalTo: emptyContainer.bottomAnchor)
+            emptySubtitleLabel.bottomAnchor.constraint(equalTo: emptyContainer.bottomAnchor),
+
+            emptyRetryButton.topAnchor.constraint(equalTo: emptyContainer.bottomAnchor, constant: 14),
+            emptyRetryButton.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor)
         ])
     }
 
@@ -282,6 +293,8 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         let total = max(state.trashedTotalCount, trashedDocs.count)
         if state.isLoadingTrash && trashedDocs.isEmpty {
             subtitleLabel.setText("Papierkorb wird geladen …")
+        } else if state.trashError != nil {
+            subtitleLabel.setText(trashedDocs.isEmpty ? "Nicht geladen" : "Nicht aktuell, das Laden ist fehlgeschlagen")
         } else if total == 0 {
             subtitleLabel.setText("Keine gelöschten Dokumente")
         } else {
@@ -318,10 +331,14 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
 
         let showEmpty = trashedDocs.isEmpty
         emptyContainer.setIsHidden(!showEmpty)
+        emptyRetryButton.setIsHidden(!showEmpty || state.isLoadingTrash || state.trashError == nil)
         if showEmpty {
             if state.isLoadingTrash {
                 emptyTitleLabel.setText("Papierkorb wird geladen …")
                 emptySubtitleLabel.setText("Bitte einen Moment Geduld.")
+            } else if let error = state.trashError {
+                emptyTitleLabel.setText("Der Papierkorb konnte nicht geladen werden")
+                emptySubtitleLabel.setText(error)
             } else {
                 emptyTitleLabel.setText("Der Papierkorb ist leer.")
                 emptySubtitleLabel.setText("Gelöschte Dokumente erscheinen hier, bis sie wiederhergestellt oder endgültig entfernt werden.")

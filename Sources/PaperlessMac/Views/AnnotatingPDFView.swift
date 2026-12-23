@@ -27,7 +27,12 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
     }
 
     var activeColor: PDFAnnotationColor = .yellow {
-        didSet { textField?.textColor = PDFAnnotationBuilder.nsColor(for: activeColor) }
+        didSet {
+            guard let field = textField else { return }
+            field.textColor = PDFAnnotationBuilder.nsColor(for: activeColor)
+            pickedColor = activeColor
+            onTextInput?()
+        }
     }
 
     /// Off while a save is running.
@@ -45,11 +50,12 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
 
     private(set) var selectedAnnotationID: UUID?
 
-    /// Text that is still in the field and not yet on the page.
+    /// Text or a color that is still in the field and not yet on the page.
     var hasPendingText: Bool {
         guard let field = textField else { return false }
         let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !text.isEmpty && text != editedText
+        guard let record = editedRecord else { return !text.isEmpty }
+        return text != editedText || (pickedColor ?? record.color) != record.color
     }
 
     private var isEditing: Bool { editorDocument != nil }
@@ -72,8 +78,11 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
     private var editedRecord: PDFAnnotationRecord?
     private var editedText: String? {
         guard let record = editedRecord, case .freeText(let text, _) = record.kind else { return nil }
-        return text
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    /// Chosen while the field was open.
+    private var pickedColor: PDFAnnotationColor?
+    private weak var followedClipView: NSClipView?
 
     private static let inkWidth = 2.5
     private static let frameWidth = 2.0
@@ -113,6 +122,7 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
             selectionLayer.frame = bounds
         }
         updateSelectionFrame()
+        placeTextField()
     }
 
     private func withoutAnimation(_ change: () -> Void) {
@@ -127,6 +137,7 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
     func selectAnnotation(_ id: UUID?) {
         let isNew = id != selectedAnnotationID
         selectedAnnotationID = id
+        if id != nil { followScrolling() }
         updateSelectionFrame()
         if isNew { onSelectionChanged?() }
     }
@@ -376,14 +387,7 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         textAnchor = point
         editedRecord = record
 
-        let origin = convert(point, from: page)
-        let size = NSSize(width: 230, height: 28)
-        let field = NSTextField(frame: NSRect(
-            x: max(8, min(origin.x, bounds.width - size.width - 8)),
-            y: max(8, min(isFlipped ? origin.y : origin.y - size.height, bounds.height - size.height - 8)),
-            width: size.width,
-            height: size.height
-        ))
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 28))
         field.placeholderString = "Text eingeben, dann Return"
         field.font = NSFont.systemFont(ofSize: CGFloat(Self.textSize), weight: .medium)
         field.textColor = PDFAnnotationBuilder.nsColor(for: record?.color ?? activeColor)
@@ -397,8 +401,41 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         field.delegate = self
         addSubview(field)
         textField = field
+        placeTextField()
+        followScrolling()
         window?.makeFirstResponder(field)
         onTextInput?()
+    }
+
+    /// The field stays at its place on the page, but always in sight.
+    private func placeTextField() {
+        guard let field = textField, let pageID = textPageID,
+              let page = editorDocument?.page(withID: pageID) else { return }
+        let origin = convert(textAnchor, from: page)
+        let size = field.frame.size
+        field.setFrameOrigin(NSPoint(
+            x: max(8, min(origin.x, bounds.width - size.width - 8)),
+            y: max(8, min(isFlipped ? origin.y : origin.y - size.height, bounds.height - size.height - 8))
+        ))
+    }
+
+    /// PDFKit brings a new scroll view with some documents, so this is looked up when it is needed.
+    private func followScrolling() {
+        guard let clipView = documentView?.enclosingScrollView?.contentView, clipView !== followedClipView else { return }
+        let center = NotificationCenter.default
+        if let former = followedClipView {
+            center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: former)
+        } else {
+            center.addObserver(self, selector: #selector(pagesDidMove), name: .PDFViewScaleChanged, object: self)
+        }
+        followedClipView = clipView
+        clipView.postsBoundsChangedNotifications = true
+        center.addObserver(self, selector: #selector(pagesDidMove), name: NSView.boundsDidChangeNotification, object: clipView)
+    }
+
+    @objc private func pagesDidMove() {
+        updateSelectionFrame()
+        placeTextField()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -423,15 +460,21 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasChanged = hasPendingText
         let record = editedRecord
+        let hasSameText = text == editedText
+        let color = pickedColor
         let anchor = textAnchor
         closeTextField()
         guard hasChanged else { return }
 
         let size = Self.boxSize(for: text)
         if let record = record {
-            onUpdateAnnotation?(record.withText(text, bounds: PDFRect(
+            guard !text.isEmpty else {
+                onDeleteAnnotation?(record.id)
+                return
+            }
+            onUpdateAnnotation?(record.withText(text, bounds: hasSameText ? nil : PDFRect(
                 x: record.bounds.x, y: record.bounds.maxY - size.height, width: size.width, height: size.height
-            )))
+            ), color: color))
         } else {
             onAddAnnotations?([PDFAnnotationRecord(
                 pageID: pageID,
@@ -457,6 +500,7 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         textField = nil
         textPageID = nil
         editedRecord = nil
+        pickedColor = nil
         field.delegate = nil
         let hadFocus = field.currentEditor() != nil
         field.removeFromSuperview()

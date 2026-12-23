@@ -81,7 +81,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private lazy var settingsVC = SettingsViewController(
         state: state,
         onConnectRequest: { [weak self] in self?.presentLoginSheet(showsCancel: true) },
-        onLogoutRequest: { [weak self] in self?.handleLogout() }
+        onLogoutRequest: { [weak self] in self?.handleLogout() },
+        onDemoRequest: { [weak self] in self?.openDemo() }
     )
 
     private enum Page {
@@ -116,6 +117,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var activeLoginController: LoginWindowController?
 
     private var isShowingUnauthorizedAlert = false
+    /// The user wants to sign in again later, to go on with unsaved changes first.
+    private var postponedLogin: PaperlessSession?
     /// Studium page + data version currently on screen; avoids refetching on unrelated state changes.
     private var shownStudiumKey: String?
 
@@ -471,6 +474,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func setupGlobalDragIn() {
         rootView.registerForDraggedTypes([.fileURL])
+        rootView.mayDropFiles = { [weak self] in
+            guard let self = self else { return false }
+            return (self.state.isDemoMode || self.state.session != nil) && self.window?.attachedSheet == nil
+        }
         rootView.onDragEnteredFiles = { [weak self] urls in
             self?.fileDropOverlay.showDropHighlight(fileCount: urls.count)
         }
@@ -519,6 +526,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let msg = state.toastMessage, !msg.isEmpty {
             toastBanner.show(message: msg, isError: state.toastIsError)
             toastPresenter.setVisible(true)
+            let speaker: NSResponder = NSApp.keyWindow ?? toastBanner
+            NSAccessibility.post(element: speaker, notification: .announcementRequested, userInfo: [
+                .announcement: msg, .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ])
         } else {
             toastPresenter.setVisible(false)
         }
@@ -562,6 +573,40 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
 
+    /// Typed or drawn in any window but not on the server yet, or an original still to be deleted.
+    private var hasOpenWork: Bool {
+        PreviewWindowManager.shared.hasUnsavedChanges || state.pendingOriginalDeletions > 0
+            || (state.openDocument != nil && pageViews[.detail] != nil && detailVC.hasOpenInput)
+    }
+
+    /// The one question before everything closes: quitting, signing out, the demo, another server or a
+    /// new login. `completion` gets `true` if nothing is left to lose; it runs later if something has to
+    /// be saved first.
+    func confirmLeaving(completion: @escaping (Bool) -> Void) {
+        // The PDF windows come first: saving there takes a moment, and only the form of the main
+        // window forgets its changes as soon as they are discarded.
+        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
+            guard isResolved, let self = self else {
+                completion(isResolved)
+                return
+            }
+            completion(self.confirmKeepingOriginals() && self.confirmDiscardingChanges())
+        }
+    }
+
+    /// Split documents whose original waits for the server before it goes to the trash.
+    private func confirmKeepingOriginals() -> Bool {
+        let count = state.pendingOriginalDeletions
+        guard count > 0 else { return true }
+        let question = ConfirmDialog.Question(
+            title: count == 1 ? "Das Original wird noch nicht gelöscht" : "\(count) Originale werden noch nicht gelöscht",
+            message: "Der Server verarbeitet die geteilten Dokumente noch. Erst danach kommt das Original in den Papierkorb. "
+                + "Wenn du jetzt gehst, bleibt es erhalten und du musst es selbst löschen.",
+            confirmTitle: "Warten", cancelTitle: nil, sideTitle: "Trotzdem gehen", icon: .warning
+        )
+        return ConfirmDialog.askAndWait(question, in: window) == .side
+    }
+
     var canSaveCurrentDocument: Bool {
         state.openDocument != nil && pageViews[.detail] != nil && detailVC.canSaveCurrentDocument
     }
@@ -596,22 +641,47 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func sessionUnauthorized() {
         // Several parallel requests usually fail at once; ask only a single time.
-        guard !isShowingUnauthorizedAlert, state.session != nil else { return }
+        guard !isShowingUnauthorizedAlert, activeLoginController == nil, let expired = state.session else { return }
         guard let win = window else { return }
+        // Signing out would throw them away. They stay until there is a new login or the user gives them up.
+        let keepsWork = hasOpenWork
+        if keepsWork, postponedLogin == expired { return }
         isShowingUnauthorizedAlert = true
-        let question = ConfirmDialog.Question(
+        var question = ConfirmDialog.Question(
             title: "Anmeldung abgelaufen",
             message: "Das gespeicherte Token wurde vom Server abgelehnt. Bitte melde dich erneut an.",
             confirmTitle: "Neu anmelden", cancelTitle: "Demo-Ansicht", icon: .lock
         )
+        if keepsWork {
+            question.message = "Das gespeicherte Token wurde vom Server abgelehnt. Was du noch nicht gespeichert hast, bleibt "
+                + "erhalten, wenn du dich mit demselben Konto wieder anmeldest. Bearbeitete PDFs kannst du auch als Datei "
+                + "sichern, wenn du ihr Fenster schließt."
+            question.cancelTitle = "Später"
+        }
         ConfirmDialog.ask(question, in: win) { [weak self] answer in
             guard let self = self else { return }
             self.isShowingUnauthorizedAlert = false
-            self.state.logout()
-            if answer == .confirm {
-                self.presentLoginSheet(showsCancel: false)
+            guard self.state.session == expired else { return }
+            if keepsWork, answer != .confirm {
+                self.postponedLogin = expired
+                self.state.showToast("Zum Speichern musst du dich neu anmelden (⌘L).", isError: true)
+            } else if self.hasOpenWork, answer == .confirm {
+                self.presentLoginSheet(showsCancel: true)
             } else {
-                self.state.activateDemoMode()
+                // Without changes this goes through at once. They may have come up during the question.
+                self.confirmLeaving { [weak self] isResolved in
+                    guard let self = self else { return }
+                    guard isResolved else {
+                        self.postponedLogin = expired
+                        return
+                    }
+                    self.state.logout()
+                    if answer == .confirm {
+                        self.presentLoginSheet(showsCancel: false)
+                    } else {
+                        self.state.activateDemoMode()
+                    }
+                }
             }
         }
     }
@@ -727,6 +797,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func focusSearchField() {
         if state.openDocument != nil {
             state.closeDocumentDetail()
+            // It stays open if the user wants to go on with unsaved changes.
+            guard state.openDocument == nil else { return }
         }
         topBar.focusSearch()
     }
@@ -754,13 +826,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let loginWC = LoginWindowController(
             state: state,
             showsCancel: showsCancel,
-            onAuthenticated: { [weak self] session in
+            onAuthenticated: { [weak self] session, formerToken in
                 self?.activeLoginController = nil
-                self?.state.activateLiveSession(session)
+                self?.activate(session, formerToken: formerToken)
             },
             onOpenDemo: { [weak self] in
                 self?.activeLoginController = nil
-                self?.state.activateDemoMode()
+                self?.openDemo()
             }
         )
         activeLoginController = loginWC
@@ -771,17 +843,48 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// Shows the account that has just signed in. The same one as before finds its unsaved changes again;
+    /// for another one they have to be given up first, they must never be saved there.
+    private func activate(_ session: PaperlessSession, formerToken: String?) {
+        if hasOpenWork, state.renewSession(session) {
+            state.showToast("Wieder angemeldet. Alles Angefangene ist noch da.")
+            return
+        }
+        confirmLeaving { [weak self] isResolved in
+            guard let self = self else { return }
+            if isResolved {
+                self.state.activateLiveSession(session)
+                return
+            }
+            // The former account stays, also for the next start of the app.
+            if let token = formerToken {
+                try? self.state.tokenStore.saveToken(token, forServer: session.serverURL)
+            } else {
+                self.state.tokenStore.deleteToken(forServer: session.serverURL)
+            }
+            self.state.showToast("Das Konto wurde nicht gewechselt.")
+        }
+    }
+
+    func openDemo() {
+        confirmLeaving { [weak self] isResolved in
+            if isResolved { self?.state.activateDemoMode() }
+        }
+    }
+
     func handleLogout() {
-        // All PDF windows close with the session.
-        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
+        confirmLeaving { [weak self] isResolved in
             guard isResolved, let self = self else { return }
             self.state.logout()
             self.presentLoginSheet(showsCancel: false)
         }
     }
 
-    func exportDocument(_ document: PaperlessDocument) {
-        guard let win = window else { return }
+    /// - Parameter host: The window that asks for the place; without one this window.
+    func exportDocument(
+        _ document: PaperlessDocument, from host: NSWindow? = nil, message: String = "Dokument exportiert."
+    ) {
+        guard let win = host ?? window else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = FilenameBuilder.suggestedFilename(for: document)
         panel.canCreateDirectories = true
@@ -790,18 +893,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             DragFileManager.shared.export(document, state: self.state, to: destURL) { result in
                 switch result {
                 case .success:
-                    self.state.showToast("Dokument exportiert.")
+                    self.state.showToast(message)
                 case .failure(.copy(let error)):
-                    self.presentErrorAlert(title: "Export fehlgeschlagen", message: error.localizedDescription)
+                    self.presentErrorAlert(title: "Export fehlgeschlagen", message: error.localizedDescription, in: win)
                 case .failure(.download(let error)):
-                    self.presentErrorAlert(title: "Download fehlgeschlagen", message: error.userMessage)
+                    self.presentErrorAlert(title: "Download fehlgeschlagen", message: error.userMessage, in: win)
                 }
             }
         }
     }
 
-    private func presentErrorAlert(title: String, message: String) {
-        guard let win = window else { return }
+    private func presentErrorAlert(title: String, message: String, in host: NSWindow? = nil) {
+        guard let win = host?.isVisible == true ? host : window else { return }
         ConfirmDialog.tell(title, message: message, icon: .warning, in: win)
     }
 
@@ -829,6 +932,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.sendEvent(down)
         print("Point \(point), content layout \(window.contentLayoutRect)")
         return state.displayMode == .grid
+    }
+
+    /// ⌘← and ⌘→ the way the keyboard sends them: arrow keys carry two more flags.
+    private func checkHistoryKeys() -> Bool {
+        guard let window = window else { return false }
+        func press(_ keyCode: UInt16, _ characters: String) {
+            guard let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command, .function, .numericPad],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode
+            ) else { return }
+            _ = window.performKeyEquivalent(with: event)
+        }
+        let start = state.destination
+        let other: SidebarDestination = start == .tasks ? .trash : .tasks
+        state.selectDestination(other)
+        window.makeFirstResponder(nil)
+        press(123, "\u{F702}")
+        let isBack = state.destination == start
+        press(124, "\u{F703}")
+        return isBack && state.destination == other
     }
 
     /// Removes and brings back invented documents, so that rows, cards and whole groups come and go.
@@ -2338,7 +2462,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                 let isRight = ok && fits && isCurrent && isHomeRight && areRight
                                                                                     && step2Right && step3Right && step5Right && step4Right
                                                                                 self.checkStep7(outputDirectory: outputDirectory, snap: snap) { step7Right in
-                                                                                    completion(isRight && step7Right)
+                                                                                    let areKeysRight = self.checkHistoryKeys()
+                                                                                    print("Keys for back and forward: \(areKeysRight ? "ok" : "WRONG")")
+                                                                                    completion(isRight && step7Right && areKeysRight)
                                                                                 }
                                                                             }
                                                                         }
@@ -2365,6 +2491,10 @@ private final class CanvasRootView: NSView {
     var onDragEnteredFiles: (([URL]) -> Void)?
     var onDragExitedFiles: (() -> Void)?
     var onDroppedFiles: (([URL]) -> Void)?
+    /// Asked when files arrive over the window and once more when they are dropped.
+    var mayDropFiles: (() -> Bool)?
+    /// Read once per drag: the mouse moves a lot, and a network drive takes its time.
+    private var draggedFiles: [URL] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -2384,28 +2514,31 @@ private final class CanvasRootView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let urls = FileDropOverlayView.extractDroppableFileURLs(from: sender)
-        guard !urls.isEmpty else { return [] }
-        onDragEnteredFiles?(urls)
+        let isAllowed = mayDropFiles?() ?? true
+        draggedFiles = isAllowed ? FileDropOverlayView.extractDroppableFileURLs(from: sender) : []
+        guard !draggedFiles.isEmpty else { return [] }
+        onDragEnteredFiles?(draggedFiles)
         return .copy
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let urls = FileDropOverlayView.extractDroppableFileURLs(from: sender)
-        return urls.isEmpty ? [] : .copy
+        draggedFiles.isEmpty ? [] : .copy
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
+        draggedFiles = []
         onDragExitedFiles?()
     }
 
     override func draggingEnded(_ sender: NSDraggingInfo) {
+        draggedFiles = []
         onDragExitedFiles?()
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let urls = FileDropOverlayView.extractDroppableFileURLs(from: sender)
-        guard !urls.isEmpty else {
+        let urls = draggedFiles
+        draggedFiles = []
+        guard !urls.isEmpty, mayDropFiles?() ?? true else {
             onDragExitedFiles?()
             return false
         }
@@ -2414,7 +2547,7 @@ private final class CanvasRootView: NSView {
     }
 }
 
-private final class ToastBannerView: NSView {
+final class ToastBannerView: NSView {
     var onDismiss: (() -> Void)?
     private let label = NSTextField(labelWithString: "")
     private let closeBtn = NSButton()
@@ -2436,6 +2569,8 @@ private final class ToastBannerView: NSView {
         closeBtn.image = VectorIcons.icon(.close, size: 11, template: true)
         closeBtn.target = self
         closeBtn.action = #selector(dismissClicked)
+        closeBtn.toolTip = "Meldung schließen"
+        closeBtn.setAccessibilityLabel("Meldung schließen")
         closeBtn.translatesAutoresizingMaskIntoConstraints = false
         addSubview(closeBtn)
 
@@ -2506,7 +2641,8 @@ private final class EscHandlingWindow: NSWindow {
     var ignoresScreenBounds = false
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Arrow keys always carry `.function` and `.numericPad` as well.
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if attachedSheet == nil, mods == .command, !(firstResponder is NSTextView) {
             if event.keyCode == 123 { // Left arrow
                 onNavigateBack?()

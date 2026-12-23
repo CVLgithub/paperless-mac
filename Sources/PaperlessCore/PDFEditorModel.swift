@@ -162,13 +162,15 @@ public struct PDFAnnotationRecord: Hashable, Identifiable {
         self.kind = kind
     }
 
-    public func withText(_ newText: String, bounds newBounds: PDFRect? = nil) -> PDFAnnotationRecord {
+    public func withText(
+        _ newText: String, bounds newBounds: PDFRect? = nil, color newColor: PDFAnnotationColor? = nil
+    ) -> PDFAnnotationRecord {
         guard case .freeText(_, let fontSize) = kind else { return self }
         return PDFAnnotationRecord(
             id: id,
             pageID: pageID,
             bounds: newBounds ?? bounds,
-            color: color,
+            color: newColor ?? color,
             kind: .freeText(text: newText, fontSize: fontSize)
         )
     }
