@@ -3810,6 +3810,14 @@ final class AppState {
         studiumClient.previewCreateLectureFreePeriod(payload, completion: deliver(to: completion))
     }
 
+    func previewUpdateStudiumLectureFreePeriod(id: Int, _ payload: StudiumLectureFreePeriodPayload, completion: @escaping (Result<StudiumPreview?, PaperlessAPIError>) -> Void) {
+        if isDemoMode {
+            DispatchQueue.main.async { completion(.success(self.studiumDemoStore.previewUpdateLectureFreePeriod(id: id, payload))) }
+            return
+        }
+        studiumClient.previewUpdateLectureFreePeriod(id: id, payload, completion: deliver(to: completion))
+    }
+
     func previewDeleteStudiumLectureFreePeriod(id: Int, completion: @escaping (Result<StudiumPreview?, PaperlessAPIError>) -> Void) {
         if isDemoMode {
             DispatchQueue.main.async { completion(.success(self.studiumDemoStore.previewDeleteLectureFreePeriod(id: id))) }
