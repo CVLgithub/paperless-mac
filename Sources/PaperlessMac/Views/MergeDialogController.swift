@@ -101,6 +101,9 @@ final class MergeDialogController: DialogController {
         viewer.heightAnchor.constraint(equalToConstant: height).isActive = true
         dialog.add(columns)
         showNames()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(fileDidChange(_:)), name: .paperlessDocumentFileDidChange, object: nil
+        )
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -188,11 +191,28 @@ final class MergeDialogController: DialogController {
 
     // MARK: - Pages
 
+    /// One of the documents has a new version or was turned: its pages here are the former ones.
+    @objc private func fileDidChange(_ notification: Notification) {
+        guard let id = notification.userInfo?["documentId"] as? Int, files[id] != nil else { return }
+        // Everybody else has to know about the change first: the old file is taken out of the cache.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isShown, !self.isUploading, let file = self.files.removeValue(forKey: id) else { return }
+            DragFileManager.shared.releaseFile(file)
+            self.problems[id] = nil
+            self.prepare()
+        }
+    }
+
     /// Loads the files that are missing, one after the other, and then puts the pages together.
     private func prepare() {
         pendingBuild?.cancel()
         worker.cancel()
         defer { updateControls() }
+        // The cache may have been emptied in the settings.
+        for (id, file) in files where !DragFileManager.shared.use(file) {
+            files[id] = nil
+            DragFileManager.shared.releaseFile(file)
+        }
         if let missing = merge.documents.firstIndex(where: { files[$0.id] == nil }) {
             showMessage("Dokument \(missing + 1) von \(merge.documents.count) wird geladen …")
             load(merge.documents[missing])

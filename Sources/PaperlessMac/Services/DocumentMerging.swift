@@ -67,20 +67,21 @@ extension AppState {
                 return finish("Zusammenführen zu \(name) nicht bestätigt: \(error.userMessage)\(kept)", isError: true)
             }
             guard !originals.isEmpty else { return finish("Zu \(name) zusammengeführt.") }
-            self.handOverArchiveNumber(of: merge, taskID: taskID) { error in
-                if let error = error {
-                    return finish(
-                        "\(name) ist da. Die Originale bleiben erhalten, weil sich die Archivnummer nicht übertragen ließ: "
-                            + error.userMessage,
-                        isError: true
-                    )
-                }
+            func deleteOriginals() {
                 self.deleteOriginals(originals[...]) { error in
                     guard let error = error else {
                         return finish("Zu \(name) zusammengeführt, Originale in den Papierkorb verschoben.")
                     }
                     finish("\(name) ist da, aber nicht alle Originale sind im Papierkorb: \(error.userMessage)", isError: true)
                 }
+            }
+            guard let (number, originalID) = merge.archiveNumber else { return deleteOriginals() }
+            self.handOverArchiveNumber(number, from: originalID, toResultOf: taskID) { problem in
+                guard let problem = problem else { return deleteOriginals() }
+                finish(
+                    "\(name) ist da. Die Originale bleiben erhalten, weil sich die Archivnummer nicht übertragen ließ: \(problem)",
+                    isError: true
+                )
             }
         }
     }
@@ -96,20 +97,29 @@ extension AppState {
 
     /// The server allows a number only once, even in the trash. So the original gives it up first, and
     /// gets it back if the new document cannot have it.
-    private func handOverArchiveNumber(
-        of merge: DocumentMerge, taskID: String, completion: @escaping (PaperlessAPIError?) -> Void
+    /// - Parameter completion: Gets what went wrong, for the user.
+    func handOverArchiveNumber(
+        _ number: Int, from originalID: Int, toResultOf taskID: String, completion: @escaping (String?) -> Void
     ) {
-        guard let (number, originalID) = merge.archiveNumber else { return completion(nil) }
+        /// Also after an answer that never came: the server may have done it all the same.
+        func giveBack(after error: PaperlessAPIError) {
+            setArchiveNumber(number, of: originalID) { failure in
+                completion(failure == nil
+                    ? error.userMessage
+                    : "\(error.userMessage) Bitte prüfe, ob Dokument #\(originalID) seine Archivnummer \(number) noch hat.")
+            }
+        }
         findNewDocument(of: taskID) { result in
             switch result {
             case .failure(let error):
-                completion(error)
+                completion(error.userMessage)
             case .success(let newID):
                 self.setArchiveNumber(nil, of: originalID) { error in
-                    if let error = error { return completion(error) }
+                    if let error = error {
+                        return error.isTemporary ? giveBack(after: error) : completion(error.userMessage)
+                    }
                     self.setArchiveNumber(number, of: newID) { error in
-                        guard let error = error else { return completion(nil) }
-                        self.setArchiveNumber(number, of: originalID) { _ in completion(error) }
+                        if let error = error { giveBack(after: error) } else { completion(nil) }
                     }
                 }
             }

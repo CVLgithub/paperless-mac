@@ -2119,11 +2119,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             return state.documents[idx + 1]
         }()
 
-        state.patchDocument(
-            id: doc.id,
-            patch: patch,
-            versionId: effectiveVersionParamForAPI()
-        ) { [weak self] result in
+        // The form shows the latest version whatever the viewer shows, so its text belongs to that one.
+        state.patchDocument(id: doc.id, patch: patch) { [weak self] result in
             guard let self = self else { return }
             self.isSavingDocument = false
             switch result {

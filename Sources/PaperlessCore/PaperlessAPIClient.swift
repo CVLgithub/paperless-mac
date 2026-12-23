@@ -1405,6 +1405,11 @@ public final class PaperlessAPIClient {
         )
     }
 
+    /// Ends the uploads that are on their way; each of them answers with `cancelled`.
+    public func cancelUploads() {
+        session.getTasksWithCompletionHandler { _, uploads, _ in uploads.forEach { $0.cancel() } }
+    }
+
     /// Uploads straight from disk: the file is never held in memory as a whole.
     public func uploadDocument(
         fileURL: URL,

@@ -1950,22 +1950,37 @@ final class PreviewWindowController: NSWindowController,
         }
         interruptedUpload = nil
         setSaving(true, Self.isMakingPDF)
-        worker.makeData(for: snapshot) { [weak self] files in
-            guard let self = self, !self.isCleared else { return }
-            guard let files = files else {
-                self.finishSaving(error: "Das PDF konnte nicht erzeugt werden.")
-                return
+        func upload(detailsOf document: PaperlessDocument?) {
+            worker.makeData(for: snapshot) { [weak self] files in
+                guard let self = self, !self.isCleared else { return }
+                guard let files = files else {
+                    self.finishSaving(error: "Das PDF konnte nicht erzeugt werden.")
+                    return
+                }
+                self.uploadPart(
+                    finished.count, of: files, detailsOf: document, snapshot: snapshot, options: options, taskIds: finished
+                )
             }
-            self.uploadPart(finished.count, of: files, snapshot: snapshot, options: options, taskIds: finished)
+        }
+        guard options.copyMetadata else { return upload(detailsOf: nil) }
+        // This window may have been open for long, and a list entry says nothing about own fields.
+        state.fetchFullDocument(id: paperlessDocument.id) { [weak self] result in
+            guard let self = self, !self.isCleared else { return }
+            switch result {
+            case .success(let document): upload(detailsOf: document)
+            case .failure(let error):
+                self.finishSaving(error: "Die Metadaten ließen sich nicht laden: \(error.userMessage)\n\nDas Original ist unverändert.")
+            }
         }
     }
 
     /// One part after the other, so that the documents keep their order and a failure is clear.
     private func uploadPart(
-        _ index: Int, of files: [Data], snapshot: PDFEditorSnapshot, options: PDFEditorNewDocumentOptions, taskIds: [String]
+        _ index: Int, of files: [Data], detailsOf document: PaperlessDocument?, snapshot: PDFEditorSnapshot,
+        options: PDFEditorNewDocumentOptions, taskIds: [String]
     ) {
         guard index < files.count else {
-            finishNewDocuments(options: options, taskIds: taskIds)
+            finishNewDocuments(options: options, archiveNumber: document?.archiveSerialNumber, taskIds: taskIds)
             return
         }
         let isSplit = files.count > 1
@@ -1973,17 +1988,7 @@ final class PreviewWindowController: NSWindowController,
 
         let title = isSplit ? "\(options.baseTitle) – Teil \(index + 1)" : options.baseTitle
         let name = FilenameBuilder.sanitize(title)
-        let document = paperlessDocument
-        let fields = options.copyMetadata
-            ? PostDocumentFields(
-                title: title,
-                created: document.effectiveCreatedDateString.map { String($0.prefix(10)) },
-                correspondent: document.correspondent,
-                documentType: document.documentType,
-                storagePath: document.storagePath,
-                tags: document.tags
-            )
-            : PostDocumentFields(title: title)
+        let fields = document.map { PostDocumentFields(title: title, detailsOf: $0) } ?? PostDocumentFields(title: title)
 
         state.uploadFileData(
             data: files[index],
@@ -1995,7 +2000,9 @@ final class PreviewWindowController: NSWindowController,
             guard let self = self, !self.isCleared else { return }
             switch result {
             case .success(let taskId):
-                self.uploadPart(index + 1, of: files, snapshot: snapshot, options: options, taskIds: taskIds + [taskId])
+                self.uploadPart(
+                    index + 1, of: files, detailsOf: document, snapshot: snapshot, options: options, taskIds: taskIds + [taskId]
+                )
             case .failure(let error):
                 if index > 0 { self.interruptedUpload = (snapshot, options, taskIds) }
                 let done = index > 0
@@ -2006,20 +2013,23 @@ final class PreviewWindowController: NSWindowController,
         }
     }
 
-    private func finishNewDocuments(options: PDFEditorNewDocumentOptions, taskIds: [String]) {
+    private func finishNewDocuments(options: PDFEditorNewDocumentOptions, archiveNumber: Int?, taskIds: [String]) {
         let count = taskIds.count
         let done = count > 1 ? "Dokument in \(count) neue Dokumente geteilt" : "Als neues Dokument gesichert"
-        guard options.deleteOriginal else {
-            // This window shows the original, and that one has not changed.
+        // The new documents were made from the former version, so the newer one exists nowhere else.
+        guard options.deleteOriginal, !hasNewerFile else {
+            // This window goes on with the original.
             startEditing(atPage: currentPageIndex)
             finishSaving(PDFEditorToolbarView.Status(text: count > 1 ? "\(count) neue Dokumente" : "Gesichert", detail: done))
-            state.showToast("\(done).")
+            state.showToast(options.deleteOriginal
+                ? "\(done). Das Original bleibt erhalten, weil es davon inzwischen eine neuere Version gibt." : "\(done).")
+            if hasNewerFile, !isCleared, !isSaving, !hasUnsavedChanges { showNewerFile() }
             return
         }
         // The server may take minutes, so this goes on without the window. Until then the original stays.
         let state = self.state
         state.showToast("\(done). Das Original kommt nach der Verarbeitung in den Papierkorb.")
-        state.deleteOriginal(id: paperlessDocument.id, after: taskIds) { [weak state] result in
+        state.deleteOriginal(id: paperlessDocument.id, archiveNumber: archiveNumber, after: taskIds) { [weak state] result in
             switch result {
             case .success:
                 state?.showToast("\(done), Original in den Papierkorb verschoben.")
@@ -2286,11 +2296,13 @@ final class PreviewWindowController: NSWindowController,
                 self.editToggleButton.toolTip = "Dokument konnte nicht geladen werden"
             case .success(let fileURL):
                 self.holdFile(fileURL)
-                self.openedSource = .file(fileURL)
                 Self.loaderQueue.async { [weak self] in
+                    // Stays readable when the cache is emptied while the window is open.
+                    let mapped = try? Data(contentsOf: fileURL, options: .mappedIfSafe)
                     let loaded = PreviewContent(contentsOf: fileURL)
                     DispatchQueue.main.async {
                         guard let self = self, !self.isCleared, self.loadGeneration == generation else { return }
+                        self.openedSource = mapped.map { .data($0) } ?? .file(fileURL)
                         self.display(loaded)
                     }
                 }

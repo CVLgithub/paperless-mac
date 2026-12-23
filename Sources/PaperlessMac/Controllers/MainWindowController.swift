@@ -599,7 +599,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Uploads end with the app, and the files then are missing on the server.
     private func confirmAbortingUploads() -> Bool {
-        guard !state.isDemoMode, let text = RunningUploads.question(count: state.activeUploadCount) else { return true }
+        guard !state.isDemoMode, let text = RunningUploads.question(count: state.unfinishedUploadCount) else { return true }
         let question = ConfirmDialog.Question(
             title: text.title, message: text.message,
             confirmTitle: "Warten", cancelTitle: nil, sideTitle: "Trotzdem gehen", icon: .warning

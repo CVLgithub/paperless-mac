@@ -65,15 +65,7 @@ public struct DocumentMerge: Equatable {
     /// Without the archive number: as long as the originals exist, it belongs to one of them.
     public var fields: PostDocumentFields {
         guard let details = detailsDocument else { return PostDocumentFields(title: title) }
-        return PostDocumentFields(
-            title: title,
-            created: details.effectiveCreatedDateString.map { String($0.prefix(10)) },
-            correspondent: details.correspondent,
-            documentType: details.documentType,
-            storagePath: details.storagePath,
-            tags: details.tags,
-            customFieldValues: details.customFields
-        )
+        return PostDocumentFields(title: title, detailsOf: details)
     }
 
     /// Which archive number the new document takes over once the originals go, and from which one. The
@@ -83,5 +75,21 @@ public struct DocumentMerge: Equatable {
               let holder = ([detailsDocument].compactMap { $0 } + documents).first(where: { $0.archiveSerialNumber != nil }),
               let number = holder.archiveSerialNumber else { return nil }
         return (number, holder.id)
+    }
+}
+
+extension PostDocumentFields {
+    /// Everything that is known about a document goes on in a new one, except for the archive number,
+    /// which only one document can have. It takes the full document: lists leave out own fields.
+    public init(title: String, detailsOf document: PaperlessDocument) {
+        self.init(
+            title: title,
+            created: document.effectiveCreatedDateString.map { String($0.prefix(10)) },
+            correspondent: document.correspondent,
+            documentType: document.documentType,
+            storagePath: document.storagePath,
+            tags: document.tags,
+            customFieldValues: document.customFields
+        )
     }
 }

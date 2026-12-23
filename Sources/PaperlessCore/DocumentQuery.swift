@@ -16,7 +16,7 @@ public struct DocumentQuery: Equatable {
         case documentType(Int)
     }
 
-    public enum Request: Equatable {
+    public enum Request: Hashable {
         case parameters([String: String])
         /// The filters exclude each other, so there is nothing to ask for.
         case nothing

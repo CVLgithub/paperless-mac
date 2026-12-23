@@ -25,6 +25,8 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
 
     /// Opening, prefetching and dragging the same document share one download, by target file.
     private let downloads = RequestBundler<URL, Result<URL, PaperlessAPIError>>()
+    /// How often the files of a document were declared out of date. Written on the main thread only.
+    private let invalidations = Atomic<[Int: Int]>([:])
     /// Those who want to know when a download begins to arrive.
     private let beginnings = RequestBundler<URL, Void>()
     private let files: FolderCache
@@ -160,6 +162,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     }
 
     func invalidateCache(for documentIDs: Set<Int>) {
+        for id in documentIDs { invalidations.value[id, default: 0] += 1 }
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: cacheRoot, includingPropertiesForKeys: nil) else { return }
         for url in entries {
@@ -239,6 +242,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         guard case .server(let client, let documentID, let original, let versionID) = source else { return }
         // Without a network the file that is there has to do, and nobody should wait long for that.
         let hasFile = FolderCache.contains(target)
+        let round = invalidations.value[documentID]
         if let known = known { files.hold(known.file) }
         _ = client.downloadDocument(
             documentId: documentID,
@@ -254,6 +258,12 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
                 // Logged out in the meantime: nothing of that account may stay behind.
                 try? FileManager.default.removeItem(at: target.deletingLastPathComponent())
                 self.finishLoading(target, with: .failure(.cancelled))
+                return
+            }
+            if case .success = result, self.invalidations.value[documentID] != round {
+                // There is a new file since. This one may still be the old one.
+                try? FileManager.default.removeItem(at: target)
+                self.fetch(source, to: target, known: nil, namespace: namespace)
                 return
             }
             switch result {

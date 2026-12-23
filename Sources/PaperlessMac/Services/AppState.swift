@@ -315,7 +315,14 @@ final class AppState {
     /// Changes with every new list (page, filter, sorting), not when the same list is refreshed.
     private(set) var listIdentity = 0
     private(set) var totalCount: Int = 0
-    private var loadedDocuments = LoadedDocuments<SidebarDestination>()
+    private var loadedDocuments = LoadedDocuments<ListScope>()
+    /// Which list it is. With another filter a page shows another one.
+    private struct ListScope: Hashable {
+        let destination: SidebarDestination
+        let request: DocumentQuery.Request?
+    }
+
+    private var listScope: ListScope { ListScope(destination: destination, request: documentQuery?.request) }
     private(set) var currentPage: Int = 1
     private(set) var hasMorePages: Bool = false
     private(set) var isLoading: Bool = false
@@ -593,6 +600,11 @@ final class AppState {
         }.count
     }
 
+    /// New versions sent from the main window. The PDF windows look after theirs.
+    private var runningVersionUploads = 0
+    /// What would be missing on the server if the app ended now.
+    var unfinishedUploadCount: Int { activeUploadCount + runningVersionUploads }
+
     var pageTitle: String {
         switch destination {
         case .dashboard:
@@ -795,6 +807,8 @@ final class AppState {
     /// Drops everything loaded for the previous session so no data leaks into the next one.
     private func clearLoadedData() {
         sessionEpoch.advance()
+        // Whoever leaves was told that they end.
+        apiClient?.cancelUploads()
         initialLoad = nil
         listWaiters = []
         isRefreshingList = false
@@ -895,7 +909,7 @@ final class AppState {
     }
 
     private func showDocuments(_ list: [PaperlessDocument], count: Int) {
-        loadedDocuments.show(list, count: count, in: destination)
+        loadedDocuments.show(list, count: count, in: listScope)
         showLoadedDocuments()
     }
 
@@ -1566,7 +1580,12 @@ final class AppState {
         apiClient.fetchTaskStatusCounts(completion: reporting(answered, receive { state, result in
             guard case .success(let counts) = result else { return }
             if state.assign(\.taskCounts, counts) { state.notifyChange(.tasks) }
-            if counts.inProgress > 0 { state.trackServerTasks(expectsResult: false) }
+            if counts.inProgress > 0 {
+                state.trackServerTasks(expectsResult: false)
+            } else if !state.taskPolling.isRunning {
+                // Finished while the server could not be reached.
+                state.announceChangedFiles()
+            }
         }))
     }
 
@@ -2259,6 +2278,9 @@ final class AppState {
         apiClient.fetchDocumentVersions(id: id, completion: deliver(to: completion))
     }
 
+    /// The server turns down longer ones.
+    private static let longestVersionLabel = 64
+
     /// - Parameters:
     ///   - onProcessed: Called once the server has made the current file out of it, or has turned it down.
     ///     Returns whether a failure was shown, or else a message appears.
@@ -2291,14 +2313,19 @@ final class AppState {
             }
             return
         }
+        let isFromHere = origin == nil
+        if isFromHere { runningVersionUploads += 1 }
         apiClient.uploadDocumentVersion(
             documentId: documentId,
             fileData: data,
             fileName: fileName,
             mimeType: mimeType,
-            versionLabel: versionLabel,
+            versionLabel: versionLabel.map { String($0.prefix(Self.longestVersionLabel)) },
             onProgress: onProgress,
-            completion: deliver(to: completion) { state, taskId in
+            completion: deliver(to: { [weak self] result in
+                if isFromHere { self?.runningVersionUploads -= 1 }
+                completion(result)
+            }, onSuccess: { state, taskId in
                 state.trackServerTasks()
                 // The old file stays the current one until the server has processed the new one.
                 state.waitForServerTasks([taskId]) { [weak state] result in
@@ -2309,7 +2336,7 @@ final class AppState {
                         state.showToast("Neue Version wurde nicht übernommen: \(error.userMessage)", isError: true)
                     }
                 }
-            }
+            })
         )
     }
 
@@ -2685,7 +2712,7 @@ final class AppState {
     /// Sends a bulk action. Nobody waits for the server: what the action takes off the list is gone at
     /// once and comes back if the server refuses it or fails.
     /// - Parameters:
-    ///   - onlyHere: The documents still exist and only leave the list that is open now.
+    ///   - onlyHere: The documents still exist and only leave the list that is open now, with its filters.
     ///   - done: Shown when the server is through.
     ///   - completion: Called when the server has accepted the action, not when it is done.
     private func startBulk(
@@ -2698,7 +2725,7 @@ final class AppState {
         send: (@escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) -> Void
     ) {
         let selection = selectedDocumentIDs
-        let hidden = hiding.isEmpty ? nil : loadedDocuments.hide(Set(hiding), onlyIn: onlyHere ? destination : nil)
+        let hidden = hiding.isEmpty ? nil : loadedDocuments.hide(Set(hiding), onlyIn: onlyHere ? listScope : nil)
         switch action {
         case .delete, .mergeAsVersions: endSelection()
         case .edit, .rotate, .reprocess: break
@@ -3246,15 +3273,26 @@ final class AppState {
     }
 
     /// Moves the original to the trash, but only after the server has made documents out of all uploads.
-    func deleteOriginal(id: Int, after taskIds: [String], completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
+    /// - Parameter archiveNumber: The number of the original, which goes on with the first of them.
+    func deleteOriginal(
+        id: Int, archiveNumber: Int? = nil, after taskIds: [String],
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) {
         pendingOriginalDeletions += 1
         let epoch = sessionEpoch.current
         waitForServerTasks(taskIds) { [weak self] result in
             guard let self = self else { return }
-            if self.sessionEpoch.isCurrent(epoch) { self.pendingOriginalDeletions -= 1 }
-            switch result {
-            case .success: self.deleteDocument(id: id, completion: completion)
-            case .failure(let error): completion(.failure(error))
+            func finish(_ result: Result<Void, PaperlessAPIError>) {
+                if self.sessionEpoch.isCurrent(epoch) { self.pendingOriginalDeletions -= 1 }
+                completion(result)
+            }
+            if case .failure(let error) = result { return finish(.failure(error)) }
+            guard let number = archiveNumber, let first = taskIds.first else {
+                return self.deleteDocument(id: id, completion: finish)
+            }
+            self.handOverArchiveNumber(number, from: id, toResultOf: first) { problem in
+                guard let problem = problem else { return self.deleteDocument(id: id, completion: finish) }
+                finish(.failure(.network("Die Archivnummer ließ sich nicht übertragen. \(problem)")))
             }
         }
     }
@@ -3273,8 +3311,18 @@ final class AppState {
         let item = DispatchWorkItem { [weak self] in
             guard let self = self, self.sessionEpoch.isCurrent(epoch), self.session != nil else { return }
             self.apiClient.fetchTaskStatusCounts(includingAcknowledged: true, completion: self.receive { state, result in
-                guard case .success(let counts) = result else {
-                    if let pause = state.taskPolling.failed() { state.pollTasks(after: pause) }
+                let counts: PaperlessTaskStatusCounts
+                switch result {
+                case .success(let answer):
+                    counts = answer
+                case .failure(let error):
+                    if let pause = state.taskPolling.failed() { return state.pollTasks(after: pause) }
+                    // Nobody will tell when the server is through, so this has to be enough time. Without a
+                    // connection the open files stay; `loadTaskCounts` catches up.
+                    if !error.isTemporary {
+                        state.showFinishedTasks()
+                        state.announceChangedFiles()
+                    }
                     return
                 }
                 let step = state.taskPolling.answered(counts, loaded: state.documents.count, now: Date())
@@ -3308,6 +3356,7 @@ final class AppState {
         let changed = changingFileIDs
         changingFileIDs = []
         guard !changed.isEmpty else { return }
+        ThumbnailCache.shared.invalidate(documentIDs: Array(changed))
         DragFileManager.shared.invalidateCache(for: changed)
         for id in changed { announceNewFile(of: id) }
     }

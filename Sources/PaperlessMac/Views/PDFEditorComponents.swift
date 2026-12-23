@@ -193,7 +193,7 @@ struct PDFEditorNewDocumentOptions: Equatable {
 
 final class PDFEditorSaveSheetController: NSWindowController {
     private let titleField = NSTextField()
-    private let copyMetadataCheckbox = RoundCheckbox(title: "Metadaten übernehmen (Korrespondent, Typ, Tags, Speicherpfad)")
+    private let copyMetadataCheckbox = RoundCheckbox(title: "Metadaten übernehmen (Korrespondent, Typ, Tags, eigene Felder …)")
     private let deleteOriginalCheckbox = RoundCheckbox(title: "Original löschen")
     private let warningLabel = NSTextField(wrappingLabelWithString: "Das Original kommt erst in den Papierkorb, wenn der Server alle neuen Dokumente verarbeitet hat.")
     private let cancelButton = PillTextButton(title: "Abbrechen", style: .neutral, height: 32)

@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
 
         removeOldResponseCache()
+        removeLeftUploads()
 
         let controller = MainWindowController(state: state)
         mainWindowController = controller
@@ -74,6 +75,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             refresh: { [state] completion in state.refreshAfterReturn(completion: completion) }
         )
         syncMenuStates()
+    }
+
+    /// What was written for an upload that ended together with the app. It contains documents.
+    private func removeLeftUploads() {
+        let manager = FileManager.default, folder = manager.temporaryDirectory
+        let left = ((try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { file in
+            ["paperless-upload-", "paperless-merge-"].contains { file.lastPathComponent.hasPrefix($0) }
+        }
+        guard !left.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async { left.forEach { try? manager.removeItem(at: $0) } }
     }
 
     /// Earlier versions let the system keep server answers on disk, documents included.
