@@ -989,12 +989,15 @@ public final class PaperlessAPIClient {
 
     // MARK: - Documents
 
+    /// - Parameter fields: Everything else is `nil` in the answer. Without them the server sends all of a
+    ///   document, but only the beginning of its text.
     @discardableResult
     public func fetchDocuments(
         page: Int = 1,
         pageSize: Int = 40,
         ordering: String = "-created",
         extraQuery: [String: String] = [:],
+        fields: DocumentFields? = nil,
         completion: @escaping (Result<Results<PaperlessDocument>, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
         var query = extraQuery
@@ -1004,6 +1007,7 @@ public final class PaperlessAPIClient {
         if query["ordering"] == nil {
             query["ordering"] = ordering
         }
+        if let fields = fields { query["fields"] = fields.parameter }
         return getJSON(path: "/api/documents/", query: query, completion: completion)
     }
 

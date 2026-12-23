@@ -1635,6 +1635,7 @@ final class AppState {
             pageSize: requestedCount,
             ordering: ordering,
             extraQuery: query,
+            fields: .list,
             completion: receive { state, result in
                 guard state.listGeneration == generation else { return }
                 state.isRefreshingList = false
@@ -1742,6 +1743,7 @@ final class AppState {
             pageSize: pageSize,
             ordering: ordering,
             extraQuery: query,
+            fields: .list,
             completion: receive { state, result in
                 guard state.listGeneration == generation else { return }
                 state.isLoadingMore = false
@@ -1801,6 +1803,7 @@ final class AppState {
             pageSize: limit,
             ordering: FilterRules.orderingParam(sortField: savedView.sortField, sortReverse: savedView.sortReverse),
             extraQuery: params,
+            fields: .list,
             completion: deliver(to: { [weak self] result in
                 if case .success(let res) = result {
                     self?.loadStudiumBadges(forPreviews: res.results)
@@ -2313,7 +2316,7 @@ final class AppState {
             page: 1,
             pageSize: 60,
             ordering: "-modified",
-            extraQuery: [:],
+            fields: .versionInbox,
             completion: receive { state, result in
                 state.isLoadingVersionInbox = false
                 switch result {
@@ -3866,7 +3869,7 @@ final class AppState {
         // Everything beyond that is still assigned with "Termin wählen …".
         let ids = items.prefix(100).map { String($0.document.id) }
         apiClient.fetchDocuments(
-            page: 1, pageSize: ids.count, extraQuery: ["id__in": ids.joined(separator: ",")],
+            page: 1, pageSize: ids.count, extraQuery: ["id__in": ids.joined(separator: ",")], fields: .eventCandidates,
             completion: deliver(to: { (result: Result<Results<PaperlessDocument>, PaperlessAPIError>) in
                 completion((try? result.get())?.results.map { document in
                     StudiumCandidateDocument(

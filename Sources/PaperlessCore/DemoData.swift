@@ -1179,7 +1179,7 @@ public final class DemoStore {
     }
 
     public func document(id: Int) -> PaperlessDocument? {
-        synced { _documents.first(where: { $0.id == id }) }
+        synced { _documents.first(where: { $0.id == id }).map(complete) }
     }
 
     public func filterDocuments(
@@ -1273,7 +1273,7 @@ public final class DemoStore {
     @discardableResult
     public func patchDocument(id: Int, patch: DocumentPatch) -> PaperlessDocument? {
         synced {
-            patchDocumentLocked(id: id, patch: patch)
+            patchDocumentLocked(id: id, patch: patch).map(complete)
         }
     }
 
@@ -2727,11 +2727,18 @@ public final class DemoStore {
         }
     }
 
+    /// The answer to a question for one document. Like the server it names everything: what is `nil` in the
+    /// demo data is empty and not unknown.
+    private func complete(_ doc: PaperlessDocument) -> PaperlessDocument {
+        replacing(doc, content: doc.content ?? "", notes: doc.notes ?? [], customFields: .some(doc.customFields ?? []))
+    }
+
     private func replacing(
         _ doc: PaperlessDocument,
         correspondent: Int?? = nil,
         documentType: Int?? = nil,
         storagePath: Int?? = nil,
+        content: String? = nil,
         tags: [Int]? = nil,
         pageCount: Int? = nil,
         notes: [DocumentNote]? = nil,
@@ -2746,7 +2753,7 @@ public final class DemoStore {
             documentType: documentType ?? doc.documentType,
             storagePath: storagePath ?? doc.storagePath,
             title: doc.title,
-            content: doc.content,
+            content: content ?? doc.content,
             tags: tags ?? doc.tags,
             checksum: doc.checksum,
             created: doc.created,

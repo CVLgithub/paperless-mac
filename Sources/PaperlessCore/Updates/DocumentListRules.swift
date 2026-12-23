@@ -1,6 +1,7 @@
 import Foundation
 
-/// What filters and sorting look at and what can be changed in the app.
+/// What filters and sorting look at and what can be changed in the app. A list entry leaves some of it
+/// out, see `DocumentFields.list`; that is `nil` here and equal to nothing.
 public struct DocumentTraits: Equatable {
     public var title: String
     public var created: String
@@ -9,9 +10,9 @@ public struct DocumentTraits: Equatable {
     public var storagePath: Int?
     public var archiveSerialNumber: Int?
     public var tags: Set<Int>
-    public var customFields: [Int: AnyCodableValue]
+    public var customFields: [Int: AnyCodableValue]?
     public var owner: Int?
-    public var noteCount: Int
+    public var noteCount: Int?
 
     public init(_ document: PaperlessDocument) {
         title = document.displayTitle
@@ -21,10 +22,19 @@ public struct DocumentTraits: Equatable {
         storagePath = document.storagePath
         archiveSerialNumber = document.archiveSerialNumber
         tags = Set(document.tags ?? [])
-        customFields = Dictionary((document.customFields ?? []).map { ($0.field, $0.value) }, uniquingKeysWith: { $1 })
+        customFields = document.customFields.map { fields in
+            Dictionary(fields.map { ($0.field, $0.value) }, uniquingKeysWith: { $1 })
+        }
         owner = document.owner
-        noteCount = document.notes?.count ?? 0
+        noteCount = document.notes?.count
     }
+
+    private var isComplete: Bool { customFields != nil && noteCount != nil }
+
+    /// Whether both are known to be the same.
+    func equals(_ other: DocumentTraits) -> Bool { isComplete && self == other }
+
+    func hasCustomFields(of other: DocumentTraits) -> Bool { customFields != nil && customFields == other.customFields }
 
     /// What a bulk action makes of it, as far as that is known beforehand.
     public func applying(_ method: DocumentBulkEditMethod, _ parameters: [String: AnyCodableValue]) -> DocumentTraits {
@@ -91,9 +101,9 @@ public struct DocumentListRules {
         case .other("correspondent__name"): return old.correspondent != new.correspondent
         case .other("storage_path__name"): return old.storagePath != new.storagePath
         case .other("archive_serial_number"): return old.archiveSerialNumber != new.archiveSerialNumber
-        case .other("num_notes"): return old.noteCount != new.noteCount
+        case .other("num_notes"): return old.noteCount == nil || old.noteCount != new.noteCount
         case .other("owner"): return old.owner != new.owner
-        case .other(let field) where field.hasPrefix("custom_field_"): return old.customFields != new.customFields
+        case .other(let field) where field.hasPrefix("custom_field_"): return !old.hasCustomFields(of: new)
         // Among them the date of the last change, which is a new one now.
         case .other: return true
         }
@@ -128,9 +138,9 @@ public struct DocumentListRules {
         case FilterRuleID.simpleTextParameter: return textChanged ? .uncertain : unlessChanged(\.title)
         case "content__icontains": return textChanged ? .uncertain : .stays
         // Can name every field.
-        case "query": return old == new && !textChanged ? .stays : .uncertain
+        case "query": return old.equals(new) && !textChanged ? .stays : .uncertain
         case "custom_field_query", "custom_fields__icontains", "has_custom_fields", "custom_fields__id__none":
-            return unlessChanged(\.customFields)
+            return old.hasCustomFields(of: new) ? .stays : .uncertain
         // Nothing that is saved here.
         case "mime_type", "has_duplicates", "more_like_id": return .stays
         case _ where name.hasPrefix("added__"): return .stays
