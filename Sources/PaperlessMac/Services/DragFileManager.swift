@@ -25,6 +25,8 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
 
     /// Opening, prefetching and dragging the same document share one download, by target file.
     private let downloads = RequestBundler<URL, Result<URL, PaperlessAPIError>>()
+    /// Those who want to know when a download begins to arrive.
+    private let beginnings = RequestBundler<URL, Void>()
     private let files: FolderCache
     private static let maxCacheBytes: Int64 = 150 * 1024 * 1024
     /// Longest wait for a file dragged to the Finder or into a mail.
@@ -191,11 +193,14 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         return files.use(url) ? url : nil
     }
 
+    /// - Parameter onAnswer: The file begins to arrive. Not called for a file that is there already, and
+    ///   not for one whose download has begun before.
     func ensureLocalFile(
         for document: PaperlessDocument,
         state: AppState,
         original: Bool = false,
         versionId: Int? = nil,
+        onAnswer: (() -> Void)? = nil,
         completion: @escaping (Result<URL, PaperlessAPIError>) -> Void
     ) {
         if let existing = localFileURLIfCached(for: document, original: original, versionId: versionId),
@@ -204,10 +209,9 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             return
         }
 
-        load(
-            source(for: document, state: state, original: original, versionId: versionId),
-            to: cacheURL(for: document, original: original, versionId: versionId)
-        ) { result in
+        let target = cacheURL(for: document, original: original, versionId: versionId)
+        if let onAnswer = onAnswer { beginnings.join(target) { DispatchQueue.main.async(execute: onAnswer) } }
+        load(source(for: document, state: state, original: original, versionId: versionId), to: target) { result in
             DispatchQueue.main.async { completion(result) }
         }
     }
@@ -242,7 +246,8 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             versionId: versionID,
             knownTag: known?.tag,
             timeout: hasFile ? 10 : 120,
-            destinationURL: target
+            destinationURL: target,
+            onAnswer: { self.beginnings.finish(target, with: ()) }
         ) { result in
             defer { if let known = known { self.files.release(known.file) } }
             guard self.currentNamespace == namespace else {
@@ -287,6 +292,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         // Everybody who waited gets some time to open or copy the file.
         _ = files.use(target)
         files.release(target)
+        beginnings.finish(target, with: ())
         downloads.finish(target, with: result)
         files.enforceLimit()
     }

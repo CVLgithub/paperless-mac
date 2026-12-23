@@ -68,15 +68,86 @@ public struct LoginError: Error, Equatable {
     }
 }
 
-// MARK: - Internal Upload Progress Delegate
+// MARK: - Internal Session Delegate
 
 private final class UploadTaskIDBox {
     var taskIdentifier: Int = -1
 }
 
-private final class UploadProgressSessionDelegate: NSObject, URLSessionTaskDelegate {
+/// One download, told step by step what happens to it.
+final class RunningDownload {
+    typealias Outcome = Result<PaperlessAPIClient.Download, PaperlessAPIError>
+
+    /// Turns the answer into the outcome. The file is gone as soon as this returns.
+    private let take: (_ file: URL?, _ answer: URLResponse?) -> Outcome
+    private let completion: (Outcome) -> Void
+    private var onAnswer: (() -> Void)?
+    private var outcome: Outcome?
+
+    init(
+        take: @escaping (_ file: URL?, _ answer: URLResponse?) -> Outcome,
+        onAnswer: (() -> Void)?, completion: @escaping (Outcome) -> Void
+    ) {
+        self.take = take
+        self.onAnswer = onAnswer
+        self.completion = completion
+    }
+
+    /// The first bytes are here.
+    func answerBegins() {
+        onAnswer?()
+        onAnswer = nil
+    }
+
+    func finish(file: URL, answer: URLResponse?) {
+        outcome = take(file, answer)
+    }
+
+    /// An answer without a body comes without a file as well.
+    func complete(answer: URLResponse?, error: PaperlessAPIError?) {
+        answerBegins()
+        completion(error.map { .failure($0) } ?? outcome ?? take(nil, answer))
+    }
+}
+
+/// Hears of the progress of uploads and downloads. Everything else has a completion handler of its own.
+private final class TransferSessionDelegate: NSObject, URLSessionDownloadDelegate {
     private let lock = NSLock()
     private var handlers: [Int: (UploadProgress) -> Void] = [:]
+    private var downloads: [Int: RunningDownload] = [:]
+
+    func register(_ download: RunningDownload, for task: URLSessionTask) {
+        lock.lock()
+        downloads[task.taskIdentifier] = download
+        lock.unlock()
+    }
+
+    private func download(of task: URLSessionTask, isOver: Bool = false) -> RunningDownload? {
+        lock.lock()
+        defer { lock.unlock() }
+        return isOver ? downloads.removeValue(forKey: task.taskIdentifier) : downloads[task.taskIdentifier]
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        download(of: downloadTask)?.answerBegins()
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        download(of: downloadTask)?.finish(file: location, answer: downloadTask.response)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        download(of: task, isOver: true)?.complete(
+            answer: task.response,
+            error: error.map { PaperlessAPIClient.mapAPIError($0, host: task.originalRequest?.url?.host ?? "Server") }
+        )
+    }
 
     func register(taskIdentifier: Int, handler: @escaping (UploadProgress) -> Void) {
         lock.lock()
@@ -287,7 +358,7 @@ public final class PaperlessAPIClient {
     private let session: URLSession
     /// Previews use connections of their own, so they never hold up the lists.
     private let previewSession: URLSession
-    private let uploadDelegate: UploadProgressSessionDelegate?
+    private let transferDelegate: TransferSessionDelegate?
     private let ownsSession: Bool
     private let sessionProvider: () -> PaperlessSession?
     private let onUnauthorized: (() -> Void)?
@@ -310,11 +381,11 @@ public final class PaperlessAPIClient {
         if let customSession = urlSession {
             self.session = customSession
             self.previewSession = customSession
-            self.uploadDelegate = nil
+            self.transferDelegate = nil
             self.ownsSession = false
         } else {
-            let delegate = UploadProgressSessionDelegate()
-            self.uploadDelegate = delegate
+            let delegate = TransferSessionDelegate()
+            self.transferDelegate = delegate
             self.session = PaperlessAPIClient.makeDefaultURLSession(delegate: delegate)
             self.previewSession = PaperlessAPIClient.makeDefaultURLSession(maximumConnections: 4)
             self.ownsSession = true
@@ -545,6 +616,9 @@ public final class PaperlessAPIClient {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method.rawValue
         request.setValue(accept, forHTTPHeaderField: "Accept")
+        // PDFs and pictures are compressed already. Doing it again only costs the server time, and the
+        // file would wait for it.
+        if accept == Self.binaryAcceptHeader { request.setValue("identity", forHTTPHeaderField: "Accept-Encoding") }
         if !currentSession.token.isEmpty {
             request.setValue("Token \(currentSession.token)", forHTTPHeaderField: "Authorization")
         }
@@ -807,7 +881,7 @@ public final class PaperlessAPIClient {
         completion: @escaping (Result<String, PaperlessAPIError>) -> Void
     ) -> URLSessionDataTask? {
         let bodyData = builder.finalize()
-        let useUploadTask = (uploadDelegate != nil)
+        let useUploadTask = (transferDelegate != nil)
 
         let request: URLRequest
         do {
@@ -830,11 +904,11 @@ public final class PaperlessAPIClient {
 
         let totalBytes = Int64(bodyData.count)
 
-        if let uploadDelegate = uploadDelegate {
+        if let transferDelegate = transferDelegate {
             let idBox = UploadTaskIDBox()
             let task = session.uploadTask(with: request, from: bodyData) { [weak self] data, response, error in
                 if idBox.taskIdentifier >= 0 {
-                    self?.uploadDelegate?.unregister(taskIdentifier: idBox.taskIdentifier)
+                    self?.transferDelegate?.unregister(taskIdentifier: idBox.taskIdentifier)
                 }
                 self?.handleHTTPCompletion(data: data, response: response, error: error, request: request) { result in
                     switch result {
@@ -848,7 +922,7 @@ public final class PaperlessAPIClient {
             }
             idBox.taskIdentifier = task.taskIdentifier
             if let onProgress = onProgress {
-                uploadDelegate.register(taskIdentifier: task.taskIdentifier, handler: onProgress)
+                transferDelegate.register(taskIdentifier: task.taskIdentifier, handler: onProgress)
             }
             task.resume()
             return task
@@ -1211,6 +1285,7 @@ public final class PaperlessAPIClient {
     /// - Parameters:
     ///   - knownTag: The tag of a file that is there already.
     ///   - timeout: How long the server may be silent.
+    ///   - onAnswer: Called once, as soon as the file begins to arrive and before `completion`, on any thread.
     @discardableResult
     public func downloadDocument(
         documentId: Int,
@@ -1219,6 +1294,7 @@ public final class PaperlessAPIClient {
         knownTag: String? = nil,
         timeout: TimeInterval = 120,
         destinationURL: URL,
+        onAnswer: (() -> Void)? = nil,
         completion: @escaping (Result<Download, PaperlessAPIError>) -> Void
     ) -> URLSessionDownloadTask? {
         var query: [String: String] = [:]
@@ -1247,20 +1323,25 @@ public final class PaperlessAPIClient {
             return nil
         }
 
-        let host = request.url?.host ?? "Server"
-        let task = session.downloadTask(with: request) { [weak self] tempURL, response, error in
-            if let error = error {
-                completion(.failure(Self.mapAPIError(error, host: host)))
-                return
+        let download = RunningDownload(take: { [weak self] file, answer in
+            guard let http = answer as? HTTPURLResponse else {
+                return .failure(.network("Datei konnte nicht heruntergeladen werden."))
             }
-
-            guard let http = response as? HTTPURLResponse else {
-                completion(.failure(.network("Datei konnte nicht heruntergeladen werden.")))
-                return
-            }
-
             if http.statusCode == 401 { self?.reportUnauthorized(request) }
-            completion(Self.takeDownload(tempURL, answer: http, knownTag: knownTag, to: destinationURL))
+            return Self.takeDownload(file, answer: http, knownTag: knownTag, to: destinationURL)
+        }, onAnswer: onAnswer, completion: completion)
+
+        let task: URLSessionDownloadTask
+        if let delegate = transferDelegate {
+            // Only the delegate hears when the answer begins, and only without a completion handler.
+            task = session.downloadTask(with: request)
+            delegate.register(download, for: task)
+        } else {
+            let host = request.url?.host ?? "Server"
+            task = session.downloadTask(with: request) { file, answer, error in
+                if let file = file, error == nil { download.finish(file: file, answer: answer) }
+                download.complete(answer: answer, error: error.map { Self.mapAPIError($0, host: host) })
+            }
         }
         task.resume()
         return task
@@ -1364,14 +1445,14 @@ public final class PaperlessAPIClient {
             let idBox = UploadTaskIDBox()
             let task = self.session.uploadTask(with: request, fromFile: bodyURL) { [weak self] data, response, error in
                 removeBody()
-                self?.uploadDelegate?.unregister(taskIdentifier: idBox.taskIdentifier)
+                self?.transferDelegate?.unregister(taskIdentifier: idBox.taskIdentifier)
                 self?.handleHTTPCompletion(data: data, response: response, error: error, request: request) { result in
                     completion(result.map { Self.taskIdFromUploadResponse($0) ?? "" })
                 }
             }
             idBox.taskIdentifier = task.taskIdentifier
             if let onProgress = onProgress {
-                self.uploadDelegate?.register(taskIdentifier: task.taskIdentifier, handler: onProgress)
+                self.transferDelegate?.register(taskIdentifier: task.taskIdentifier, handler: onProgress)
             }
             task.resume()
         }

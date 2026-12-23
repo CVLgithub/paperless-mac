@@ -115,6 +115,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private var isVisibilityCheckScheduled = false
     /// History and share links are fetched when their page is opened.
     private var isInfoLoaded = false
+    /// The file comes first, see `loadFileAndDetails`.
+    private var loading: LoadSteps?
     /// Counts the files shown, so a late one never replaces a newer one.
     private var viewerGeneration = 0
 
@@ -327,6 +329,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
         guard let doc = state.openDocument else {
             currentDocument = nil
+            loading = nil
             isContentComplete = false
             originalDraft = nil
             draft = nil
@@ -353,6 +356,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             originalDraft = fresh
             draft = fresh
             showStudiumSection(for: doc)
+            reloadStudiumSection()
             if versionsChanged, let versions = doc.versions, !versions.isEmpty {
                 documentVersions = DocumentVersionsView.sortNewestFirst(versions)
                 selectVersion(documentVersions[0].id)
@@ -374,9 +378,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
               let current = currentDocument,
               current.id == changedID else { return }
         DragFileManager.shared.invalidateCache(for: current.id)
-        fetchRemoteDocumentDetails(for: current)
-        loadViewerFile(for: current)
-        reloadInfo()
+        isInfoLoaded = false
+        loadFileAndDetails(for: current)
     }
 
     func printCurrentDocument() {
@@ -965,9 +968,23 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         updateCounts()
         scrollToTop()
 
-        loadViewerFile(for: document)
-        fetchRemoteDocumentDetails(for: document)
-        if activePage == .info { loadInfoIfNeeded() }
+        loadFileAndDetails(for: document)
+    }
+
+    /// Whoever opens a document wants to see it: its file has the server and the connection to itself
+    /// until it begins to arrive, but the rest does not wait for long. In the demo nothing has to wait.
+    private func loadFileAndDetails(for document: PaperlessDocument) {
+        let file: LoadSteps.Load = { [weak self] in self?.loadViewerFile(for: document, answered: $0) }
+        let details: LoadSteps.Load = { [weak self] answered in
+            guard let self = self, self.currentDocument?.id == document.id else { return }
+            self.fetchRemoteDocumentDetails(for: document)
+            self.reloadStudiumSection()
+            if self.activePage == .info { self.loadInfoIfNeeded() }
+            answered()
+        }
+        let steps = LoadSteps(state.isDemoMode ? [[file, details]] : [[file], [details]], patience: 1)
+        loading = steps
+        steps.start()
     }
 
     private func effectiveVersionParamForAPI() -> Int? {
@@ -984,7 +1001,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         }
     }
 
-    private func loadViewerFile(for document: PaperlessDocument) {
+    private func loadViewerFile(for document: PaperlessDocument, answered: @escaping () -> Void = {}) {
         loadedLocalFileURL = nil
         shownPageCount = nil
         viewer.showMessage("Dokument wird geladen …")
@@ -996,8 +1013,10 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             for: document,
             state: state,
             original: showOriginal,
-            versionId: effectiveVersionParamForAPI()
+            versionId: effectiveVersionParamForAPI(),
+            onAnswer: answered
         ) { [weak self] result in
+            answered()
             guard let self = self, self.viewerGeneration == generation else { return }
             switch result {
             case .success(let fileURL):
@@ -1592,6 +1611,10 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     // MARK: - Study Event
+
+    private func reloadStudiumSection() {
+        (studiumView as? StudiumDocumentEventView)?.reload()
+    }
 
     private func showStudiumSection(for document: PaperlessDocument) {
         if let shown = studiumView as? StudiumDocumentEventView {
