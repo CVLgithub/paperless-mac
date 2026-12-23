@@ -295,11 +295,13 @@ final class StudiumAssignSheetController: DialogController, NSTableViewDataSourc
         } else {
             tableView.deselectAll(nil)
         }
+        updateSaveButtonState()
     }
 
     // MARK: - Selection & Live Preview
 
     private func selectUnassigned() {
+        if case .unassigned = selection { return }
         selection = .unassigned
         tableView.deselectAll(nil)
         unassignedOptionCard.isSelectedState = true
@@ -309,6 +311,9 @@ final class StudiumAssignSheetController: DialogController, NSTableViewDataSourc
     }
 
     private func selectEvent(_ event: StudiumEvent, scrollIntoView: Bool = false) {
+        // The search moves the row of the chosen event; that must not touch the title option.
+        var isSameEvent = false
+        if case .event(let current) = selection { isSameEvent = current.id == event.id }
         selection = .event(event)
         unassignedOptionCard.isSelectedState = false
         if let idx = filteredEvents.firstIndex(where: { $0.id == event.id }) {
@@ -319,15 +324,18 @@ final class StudiumAssignSheetController: DialogController, NSTableViewDataSourc
         }
         refreshRowSelectionVisuals()
         updateSaveButtonState()
-        requestPreview(forEventId: event.id)
+        if !isSameEvent { requestPreview(forEventId: event.id) }
     }
 
     private func updateSaveButtonState() {
         switch selection {
         case .none:
             dialog.confirmButton.isEnabled = false
-        case .unassigned, .event:
+        case .unassigned:
             dialog.confirmButton.isEnabled = !isSaving
+        case .event(let event):
+            // Never save something the search has just hidden.
+            dialog.confirmButton.isEnabled = !isSaving && filteredEvents.contains { $0.id == event.id }
         }
     }
 
