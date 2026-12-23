@@ -57,6 +57,8 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
     var onDeleteAnnotation: ((UUID) -> Void)?
     var onSelectionChanged: (() -> Void)?
     var onSelectAllPages: (() -> Void)?
+    /// Escape, without anything left to deselect.
+    var onEndTool: (() -> Void)?
     /// A text field was opened, typed into or closed.
     var onTextInput: (() -> Void)?
 
@@ -417,8 +419,8 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
             if acceptsEdits, let id = selectedAnnotationID { onDeleteAnnotation?(id) }
             return
         }
-        if isEditing, event.keyCode == 53, selectedAnnotationID != nil { // Escape
-            selectAnnotation(nil)
+        if isEditing, event.keyCode == 53, selectedAnnotationID != nil || activeTool != .select { // Escape
+            if selectedAnnotationID != nil { selectAnnotation(nil) } else { onEndTool?() }
             return
         }
         super.keyDown(with: event)

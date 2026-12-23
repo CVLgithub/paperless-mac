@@ -180,6 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         editMenu.addItem(withTitle: "Alles auswählen", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Suchen…", action: #selector(focusSearch), keyEquivalent: "f")
+        editMenu.addItem(.separator())
+        addPDFItems(to: editMenu)
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
@@ -270,6 +272,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    /// The tools of the PDF editor, with the keys of Preview.
+    private func addPDFItems(to menu: NSMenu) {
+        func add(_ title: String, _ action: Selector, _ key: String, to menu: NSMenu) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = [.command, .control]
+            menu.addItem(item)
+            return item
+        }
+        _ = add("PDF bearbeiten", #selector(togglePDFEditing), "e", to: menu)
+        let tools = NSMenu(title: "PDF-Werkzeuge")
+        for (index, tool) in PDFEditorTool.allCases.enumerated() {
+            add(tool.germanTitle, #selector(choosePDFTool(_:)), tool.key, to: tools).tag = index
+        }
+        tools.addItem(.separator())
+        _ = add("Text größer", #selector(makePDFTextLarger), "+", to: tools)
+        _ = add("Text kleiner", #selector(makePDFTextSmaller), "-", to: tools)
+        let toolsItem = NSMenuItem(title: tools.title, action: nil, keyEquivalent: "")
+        toolsItem.submenu = tools
+        menu.addItem(toolsItem)
+    }
+
     /// Greys out what would do nothing right now.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let hasOpenDocument = state.openDocument != nil
@@ -287,6 +310,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(printCurrentDocument):
             if let preview = activePreviewController { return preview.canPrint }
             return hasOpenDocument && !isBlocked
+        case #selector(togglePDFEditing):
+            menuItem.title = activePreviewController?.isInEditMode == true ? "Bearbeiten des PDFs beenden" : "PDF bearbeiten"
+            return activePreviewController?.canToggleEditing == true
+        case #selector(choosePDFTool(_:)):
+            menuItem.state = activePreviewController?.activeTool == PDFEditorTool.allCases[menuItem.tag] ? .on : .off
+            return activePreviewController?.canUseTools == true
+        case #selector(makePDFTextLarger), #selector(makePDFTextSmaller):
+            return activePreviewController?.canChangeTextSize == true
         case #selector(toggleInspector):
             return hasOpenDocument
         case #selector(logout):
@@ -356,6 +387,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         mainWindowController?.focusSearchField()
     }
+    @objc private func togglePDFEditing() { activePreviewController?.toggleEditing() }
+    @objc private func choosePDFTool(_ sender: NSMenuItem) {
+        activePreviewController?.chooseTool(PDFEditorTool.allCases[sender.tag])
+    }
+    @objc private func makePDFTextLarger() { activePreviewController?.changeTextSize(larger: true) }
+    @objc private func makePDFTextSmaller() { activePreviewController?.changeTextSize(larger: false) }
     @objc private func setGridMode() { state.displayMode = .grid }
     @objc private func setListMode() { state.displayMode = .list }
     @objc private func toggleSidebar() { state.isSidebarCollapsed.toggle() }

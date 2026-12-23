@@ -1825,11 +1825,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 editor.setDemoEditorTool(.underline, color: .blue)
                 editor.dragForDemo(along: [NSPoint(x: 50, y: 556), NSPoint(x: 150, y: 556), NSPoint(x: 300, y: 556)], onPage: 0)
                 check("tools by mouse", editor.editorAnnotationCount == 4, "\(editor.editorAnnotationCount)")
-                editor.addAnnotationForDemo(PDFAnnotationRecord(
-                    pageID: 0, bounds: PDFRect(x: 50, y: 370, width: 190, height: 26), color: .blue,
-                    kind: .freeText(text: "Geprüft, Betrag stimmt", fontSize: 13)
-                ))
-                editor.setDemoEditorTool(.highlight, color: .yellow)
+                let note = NSPoint(x: 50, y: 400)
+                editor.writeTextForDemo("Geprüft, Betrag stimmt", size: 20, at: note, onPage: 0)
+                check("text by mouse", editor.editorAnnotationCount == 5 && editor.demoTextSize == 20,
+                      "\(editor.editorAnnotationCount), \(editor.demoClickTarget(at: note, onPage: 0))")
+                editor.changeTextSize(larger: true)
+                check("larger text", editor.demoTextSize == 24)
+                editor.undoForDemo()
+                check("undo larger text", editor.demoTextSize == 20)
 
                 editor.selectPagesForDemo([1])
                 editor.performDemoPageAction(.rotateRight)
@@ -1849,6 +1852,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 editor.captureSnapshot(to: outputDirectory.appendingPathComponent("21c-pdf-editor-dark.png"))
                 captureComposited(window, filename: "21d-pdf-editor-composited-dark.png")
                 window.appearance = light
+                let frame = window.frame
+                window.setFrame(NSRect(origin: frame.origin, size: window.minSize), display: true)
+                editor.captureSnapshot(to: outputDirectory.appendingPathComponent("21e-pdf-editor-smallest.png"))
+                window.setFrame(frame, display: true)
 
                 editor.undoForDemo()
                 check("undo split", editor.editorSplitPartCount == 1)
