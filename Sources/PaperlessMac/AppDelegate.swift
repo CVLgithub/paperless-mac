@@ -282,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if let preview = activePreviewController { return preview.canSave }
             return hasOpenDocument && (mainWindowController?.canSaveCurrentDocument == true) && !isBlocked
         case #selector(exportCurrentDocument):
+            if let preview = activePreviewController { return preview.canExport }
             return hasOpenDocument && !isBlocked
         case #selector(printCurrentDocument):
             if let preview = activePreviewController { return preview.canPrint }
@@ -377,6 +378,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func goManage() { state.selectDestination(.manage(.tags)) }
 
     @objc private func exportCurrentDocument() {
+        if let preview = activePreviewController {
+            let message = preview.hasUnsavedChanges
+                ? "Dokument exportiert, ohne die ungesicherten Änderungen."
+                : "Dokument exportiert."
+            mainWindowController?.exportDocument(preview.paperlessDocument, from: preview.window, message: message)
+            return
+        }
         if let doc = state.openDocument {
             mainWindowController?.exportDocument(doc)
         }

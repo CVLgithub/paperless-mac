@@ -200,6 +200,8 @@ final class PreviewWindowController: NSWindowController,
     // Body content
     private let bodyContainer = NSView()
     private let viewerContainer = NSView()
+    private let toastBanner = ToastBannerView()
+    private var toastPresenter: FadingPresenter?
     private let pdfView = AnnotatingPDFView()
     private let fallbackScrollView = OverlayScrollView()
     private let fallbackTextView = NSTextView()
@@ -270,6 +272,8 @@ final class PreviewWindowController: NSWindowController,
         guard let pdf = pdfView.document else { return false }
         return !pdf.isLocked
     }
+
+    var canExport: Bool { !isCleared && window?.attachedSheet == nil }
 
     var hasUnsavedChanges: Bool {
         isInEditMode && (editorHistory?.isDirty == true || pdfView.hasPendingText)
@@ -1239,6 +1243,32 @@ final class PreviewWindowController: NSWindowController,
         NotificationCenter.default.addObserver(
             self, selector: #selector(documentFileDidChange(_:)), name: .paperlessDocumentFileDidChange, object: state
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(toastDidChange), name: .paperlessToastDidChange, object: state
+        )
+    }
+
+    /// The main window shows every message, but may be behind this one.
+    @objc private func toastDidChange() {
+        let isInUse = window?.isKeyWindow == true || window?.attachedSheet != nil
+        guard !isCleared, isInUse, let message = state.toastMessage, !message.isEmpty else {
+            toastPresenter?.setVisible(false)
+            return
+        }
+        if toastPresenter == nil {
+            toastBanner.isHidden = true
+            toastBanner.onDismiss = { [weak self] in self?.state.dismissToast() }
+            toastBanner.translatesAutoresizingMaskIntoConstraints = false
+            viewerContainer.addSubview(toastBanner)
+            NSLayoutConstraint.activate([
+                toastBanner.centerXAnchor.constraint(equalTo: viewerContainer.centerXAnchor),
+                toastBanner.leadingAnchor.constraint(greaterThanOrEqualTo: viewerContainer.leadingAnchor, constant: 16),
+                toastBanner.topAnchor.constraint(equalTo: viewerContainer.topAnchor, constant: 10)
+            ])
+            toastPresenter = FadingPresenter(toastBanner, travel: -8)
+        }
+        toastBanner.show(message: message, isError: state.toastIsError)
+        toastPresenter?.setVisible(true)
     }
 
     // MARK: - Edit Mode Lifecycle
@@ -1461,6 +1491,8 @@ final class PreviewWindowController: NSWindowController,
     }
 
     private func selectTool(_ tool: PDFEditorTool) {
+        // The other color of the marker must not reach a text that is still being typed.
+        pdfView.commitText()
         if tool == .highlight, pdfView.activeColor == .black { selectColor(.yellow) }
         if tool == .highlight || tool == .underline { _ = pdfView.markCurrentSelection(with: tool) }
         pdfView.activeTool = tool

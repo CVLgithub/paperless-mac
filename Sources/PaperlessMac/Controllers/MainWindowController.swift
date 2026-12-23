@@ -522,6 +522,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let msg = state.toastMessage, !msg.isEmpty {
             toastBanner.show(message: msg, isError: state.toastIsError)
             toastPresenter.setVisible(true)
+            NSAccessibility.post(element: NSApp.keyWindow ?? toastBanner, notification: .announcementRequested, userInfo: [
+                .announcement: msg, .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ])
         } else {
             toastPresenter.setVisible(false)
         }
@@ -872,8 +875,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    func exportDocument(_ document: PaperlessDocument) {
-        guard let win = window else { return }
+    /// - Parameter host: The window that asks for the place; without one this window.
+    func exportDocument(
+        _ document: PaperlessDocument, from host: NSWindow? = nil, message: String = "Dokument exportiert."
+    ) {
+        guard let win = host ?? window else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = FilenameBuilder.suggestedFilename(for: document)
         panel.canCreateDirectories = true
@@ -882,18 +888,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             DragFileManager.shared.export(document, state: self.state, to: destURL) { result in
                 switch result {
                 case .success:
-                    self.state.showToast("Dokument exportiert.")
+                    self.state.showToast(message)
                 case .failure(.copy(let error)):
-                    self.presentErrorAlert(title: "Export fehlgeschlagen", message: error.localizedDescription)
+                    self.presentErrorAlert(title: "Export fehlgeschlagen", message: error.localizedDescription, in: win)
                 case .failure(.download(let error)):
-                    self.presentErrorAlert(title: "Download fehlgeschlagen", message: error.userMessage)
+                    self.presentErrorAlert(title: "Download fehlgeschlagen", message: error.userMessage, in: win)
                 }
             }
         }
     }
 
-    private func presentErrorAlert(title: String, message: String) {
-        guard let win = window else { return }
+    private func presentErrorAlert(title: String, message: String, in host: NSWindow? = nil) {
+        guard let win = host?.isVisible == true ? host : window else { return }
         ConfirmDialog.tell(title, message: message, icon: .warning, in: win)
     }
 
@@ -2506,7 +2512,7 @@ private final class CanvasRootView: NSView {
     }
 }
 
-private final class ToastBannerView: NSView {
+final class ToastBannerView: NSView {
     var onDismiss: (() -> Void)?
     private let label = NSTextField(labelWithString: "")
     private let closeBtn = NSButton()
@@ -2528,6 +2534,8 @@ private final class ToastBannerView: NSView {
         closeBtn.image = VectorIcons.icon(.close, size: 11, template: true)
         closeBtn.target = self
         closeBtn.action = #selector(dismissClicked)
+        closeBtn.toolTip = "Meldung schließen"
+        closeBtn.setAccessibilityLabel("Meldung schließen")
         closeBtn.translatesAutoresizingMaskIntoConstraints = false
         addSubview(closeBtn)
 
