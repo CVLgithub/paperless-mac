@@ -2135,6 +2135,10 @@ final class AppState {
         apiClient.fetchDocumentVersions(id: id, completion: deliver(to: completion))
     }
 
+    /// - Parameters:
+    ///   - onProcessed: Called once the server has made the current file out of it, or has turned it down.
+    ///     Returns whether a failure was shown, or else a message appears.
+    ///   - completion: Called as soon as the server has accepted the upload.
     func uploadDocumentVersion(
         documentId: Int,
         data: Data,
@@ -2144,10 +2148,11 @@ final class AppState {
         pageCount: Int? = nil,
         origin: UUID? = nil,
         onProgress: ((UploadProgress) -> Void)? = nil,
+        onProcessed: ((Result<Void, PaperlessAPIError>) -> Bool)? = nil,
         completion: @escaping (Result<String, PaperlessAPIError>) -> Void
     ) {
         if isDemoMode {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 guard let self = self else { return }
                 if !data.isEmpty {
                     DemoPDFGenerator.shared.setCustomPDFData(data, forDocumentID: documentId)
@@ -2158,6 +2163,7 @@ final class AppState {
                 }
                 self.documentFileDidChange(documentId, origin: origin)
                 completion(.success("demo-version-\(UUID().uuidString.prefix(8))"))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { _ = onProcessed?(.success(())) }
             }
             return
         }
@@ -2173,11 +2179,11 @@ final class AppState {
                 // The old file stays the current one until the server has processed the new one.
                 state.waitForServerTasks([taskId]) { [weak state] result in
                     guard let state = state else { return }
-                    if case .failure(let error) = result, error != .cancelled {
+                    if case .success = result { state.documentFileDidChange(documentId, origin: origin) }
+                    let isShown = onProcessed?(result) ?? false
+                    if case .failure(let error) = result, error != .cancelled, !isShown {
                         state.showToast("Neue Version wurde nicht übernommen: \(error.userMessage)", isError: true)
-                        return
                     }
-                    state.documentFileDidChange(documentId, origin: origin)
                 }
             }
         )
@@ -2963,7 +2969,13 @@ final class AppState {
                     return
                 }
                 var updated = wait
-                if case .success(let list) = result { updated.update(with: list.results) }
+                switch result {
+                case .success(let list): updated.update(with: list.results)
+                case .failure(.http(status: 403, _)):
+                    completion(.failure(.http(status: 403, message: "Dein Konto darf die Aufgaben des Servers nicht sehen.")))
+                    return
+                case .failure: break
+                }
                 // Go on at once with the next part if this one is through.
                 let isNext = updated.open.first != next
                 state.pollServerTasks(updated, attempt: isNext ? 0 : attempt + 1, epoch: epoch, completion: completion)

@@ -110,9 +110,45 @@ final class PDFEditorModelTests: XCTestCase {
         history.commit(s3)
         XCTAssertFalse(history.canRedo)
 
-        // markSaved clears dirty flag while keeping undo stack usable
-        history.markSaved()
+        // Saving clears the dirty flag while keeping the undo stack usable
+        history.markSent(history.current)
+        history.finishSending(isSaved: true)
         XCTAssertFalse(history.isDirty)
+        XCTAssertTrue(history.canUndo)
+    }
+
+    func testChangesStayUnsavedUntilTheServerIsDone() {
+        let initial = PDFEditorSnapshot(arrangement: PageArrangement(rotations: [0, 0]))
+        var turned = initial, turnedTwice = initial
+        turned.arrangement.rotate([0], by: 90)
+        turnedTwice.arrangement.rotate([0], by: 180)
+        var history = PDFEditorHistory(initial: initial)
+        history.commit(turned)
+        XCTAssertTrue(history.hasUnsentChanges)
+
+        history.markSent(turned)
+        XCTAssertTrue(history.isDirty, "accepted is not processed")
+        XCTAssertFalse(history.hasUnsentChanges)
+
+        // Editing goes on meanwhile.
+        history.commit(turnedTwice)
+        XCTAssertTrue(history.hasUnsentChanges)
+        var refused = history
+        history.finishSending(isSaved: true)
+        XCTAssertEqual(history.baseline, turned)
+        XCTAssertTrue(history.isDirty)
+        history.undo()
+        XCTAssertFalse(history.isDirty)
+        history.undo()
+        XCTAssertTrue(history.isDirty, "the file on the server is the turned one now")
+
+        // Turned down: everything since the opened file is unsaved again.
+        refused.finishSending(isSaved: false)
+        XCTAssertEqual(refused.baseline, initial)
+        refused.undo()
+        XCTAssertTrue(refused.hasUnsentChanges)
+        refused.undo()
+        XCTAssertFalse(refused.isDirty)
     }
 
     func testAnnotationsTrackOriginalPageIDAcrossReorderingAndDeletion() {

@@ -1792,6 +1792,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         func captureComposited(_ window: NSWindow, filename: String) {
             Self.capture(["-o", "-l", String(window.windowNumber)], to: outputDirectory.appendingPathComponent(filename))
         }
+        /// The new version is accepted, but the server is not done with it.
+        func checkProcessing(_ tries: Int = 100) {
+            guard let editor = controller, !editor.isProcessingVersion, tries > 0 else {
+                check("unsaved until processed", controller?.isProcessingVersion == true && controller?.hasUnsavedChanges == true
+                        && controller?.canUseTools == true && controller?.canSave == false)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { checkProcessing(tries - 1) }
+        }
 
         let steps: [(delay: TimeInterval, action: () -> Void)] = [
             (0.9, {
@@ -1895,6 +1904,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 savedAnnotations = editor.demoShownAnnotationCount(onPage: 0)
                 check("annotations shown", savedAnnotations >= 5, "\(savedAnnotations)")
                 editor.saveVersionForDemo { check("save", $0) }
+                checkProcessing()
             }),
             (1.3, {
                 guard let editor = controller else { return }
@@ -1904,8 +1914,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 check("saved pages", editor.editorPageCount == updated?.pageCount, "\(editor.editorPageCount)")
                 let shown = editor.demoShownAnnotationCount(onPage: 0)
                 check("saved annotations stay", shown >= 5, "\(shown)")
-                // Annotations of the file can be deleted as well.
+                // From here on they come from the saved file, and can be changed there as well.
+                editor.toggleEditing()
+                check("shows what was saved", !editor.isInEditMode && editor.demoShownAnnotationCount(onPage: 0) == shown)
+                editor.toggleEditing()
                 editor.showPageForDemo(0)
+                editor.selectAnnotationForDemo(at: NSPoint(x: 70, y: 385), onPage: 0)
+                check("saved text keeps its size", editor.demoTextSize == 20, "\(editor.demoTextSize ?? 0)")
                 editor.deleteAnnotationForDemo(at: NSPoint(x: 440, y: 560), onPage: 0)
                 check("delete saved one", editor.demoShownAnnotationCount(onPage: 0) == shown - 1 && editor.hasUnsavedChanges,
                       "\(editor.demoShownAnnotationCount(onPage: 0)) of \(shown), \(editor.demoClickTarget(at: NSPoint(x: 440, y: 560), onPage: 0))")

@@ -244,8 +244,26 @@ final class PreviewWindowController: NSWindowController,
     private var editorHistory: PDFEditorHistory?
     private var editorDocument: PDFEditorDocument?
     private var pageWorker: PDFPageWorker?
-    /// Runs once the current save is through, successful or not.
+    /// Runs once the current upload is through, successful or not.
     private var afterSaving: [() -> Void] = []
+
+    /// A version the server has accepted. Until it is processed, the changes only exist here.
+    private final class SentVersion {
+        let data: Data
+        /// It was sent although the document had changed elsewhere.
+        let replacesNewer: Bool
+
+        init(data: Data, replacesNewer: Bool) {
+            self.data = data
+            self.replacesNewer = replacesNewer
+        }
+    }
+
+    private var sentVersion: SentVersion?
+    /// Runs when the server is done with it; `true` if it is the current file now.
+    private var afterProcessing: [(Bool) -> Void] = []
+    /// Newer changes that follow then. The server might finish the second version before the first one.
+    private var nextSave: (label: String, completions: [(Bool) -> Void])?
     /// Parts that already reached the server before a later one failed. Trying again goes on there.
     private var interruptedUpload: (snapshot: PDFEditorSnapshot, options: PDFEditorNewDocumentOptions, taskIds: [String])?
 
@@ -273,13 +291,22 @@ final class PreviewWindowController: NSWindowController,
 
     var canExport: Bool { !isCleared && window?.attachedSheet == nil }
 
+    /// Also `true` as long as the server is not done with a new version.
     var hasUnsavedChanges: Bool {
         isInEditMode && (editorHistory?.isDirty == true || pdfView.hasPendingText)
     }
 
+    private var hasUnsentChanges: Bool {
+        isInEditMode && (editorHistory?.hasUnsentChanges == true || pdfView.hasPendingText)
+    }
+
+    private var hasSplits: Bool { editorHistory?.current.arrangement.hasSplits == true }
+
     /// `⌘S`: a new version, or the split dialog if the document is to be divided.
-    var canSave: Bool {
-        hasUnsavedChanges && !isSaving && window?.attachedSheet == nil
+    var canSave: Bool { hasSomethingToSave && window?.attachedSheet == nil }
+
+    private var hasSomethingToSave: Bool {
+        hasUnsentChanges && !isSaving && nextSave == nil && !(hasSplits && sentVersion != nil)
     }
 
     var isEditButtonEnabled: Bool { editToggleButton.isEnabled }
@@ -342,7 +369,7 @@ final class PreviewWindowController: NSWindowController,
     @objc func saveDocumentAction() {
         guard canSave else { return }
         pdfView.commitText()
-        if editorHistory?.current.arrangement.hasSplits == true {
+        if hasSplits {
             showSaveSheet()
         } else {
             saveAsNewVersion()
@@ -351,20 +378,25 @@ final class PreviewWindowController: NSWindowController,
 
     /// Asks what to do with unsaved changes and does it. `completion` gets `true` if the window may
     /// close; after a running or chosen save it is called later.
-    func resolveChanges(completion: @escaping (Bool) -> Void) {
+    /// - Parameter isWaiting: The user knows already that the server is not done yet.
+    func resolveChanges(isWaiting: Bool = false, completion: @escaping (Bool) -> Void) {
         if isSaving {
             afterSaving.append { [weak self] in
                 guard let self = self else {
                     completion(true)
                     return
                 }
-                self.resolveChanges(completion: completion)
+                self.resolveChanges(isWaiting: true, completion: completion)
             }
             return
         }
         pdfView.commitText()
         guard hasUnsavedChanges else {
             completion(true)
+            return
+        }
+        if sentVersion != nil, !hasUnsentChanges || nextSave != nil || hasSplits {
+            if isWaiting { waitForServer(completion: completion) } else { askToWait(completion: completion) }
             return
         }
         showWindow(nil)
@@ -375,7 +407,7 @@ final class PreviewWindowController: NSWindowController,
             return
         }
 
-        let hasSplits = editorHistory?.current.arrangement.hasSplits == true
+        let hasSplits = self.hasSplits
         // Without a login the server takes nothing; the work is not lost if it goes into a file.
         let isExpired = state.isSessionExpired
         var question = ConfirmDialog.Question(
@@ -398,12 +430,59 @@ final class PreviewWindowController: NSWindowController,
                 completion(false)
                 showSaveSheet()
             } else {
-                saveAsNewVersion(completion: completion)
+                saveAsNewVersion { [weak self] isSaved in
+                    // Drawing goes on while the server works, so there may be something new.
+                    guard isSaved, let self = self else {
+                        completion(isSaved)
+                        return
+                    }
+                    self.resolveChanges(completion: completion)
+                }
             }
         case .side:
-            completion(true)
+            if sentVersion == nil { completion(true) } else { askToWait(discarding: editorHistory?.current, completion: completion) }
         case .cancel:
             completion(false)
+        }
+    }
+
+    /// - Parameter discarded: Newer changes that have just been given up.
+    private func askToWait(discarding discarded: PDFEditorSnapshot? = nil, completion: @escaping (Bool) -> Void) {
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+        guard window?.attachedSheet == nil else {
+            NSSound.beep()
+            completion(false)
+            return
+        }
+        switch ConfirmDialog.askAndWait(ConfirmDialog.Question(
+            title: "Der Server verarbeitet die neue Version noch",
+            message: "Erst danach sind deine Änderungen an „\(paperlessDocument.displayTitle)“ sicher. Schlägt es fehl, "
+                + "kannst du sie nur in diesem Fenster noch einmal sichern.",
+            confirmTitle: "Warten", sideTitle: "Nicht warten", icon: .clock
+        ), in: window) {
+        case .confirm: waitForServer(discarding: discarded, completion: completion)
+        case .side: completion(true)
+        case .cancel: completion(false)
+        }
+    }
+
+    private func waitForServer(discarding discarded: PDFEditorSnapshot? = nil, completion: @escaping (Bool) -> Void) {
+        // It may have finished while the question was open.
+        guard sentVersion != nil else {
+            resolveChanges(completion: completion)
+            return
+        }
+        afterProcessing.append { [weak self] isSaved in
+            guard isSaved, let self = self else {
+                completion(isSaved)
+                return
+            }
+            if let discarded = discarded, self.editorHistory?.current == discarded, !self.pdfView.hasPendingText {
+                completion(true)
+            } else {
+                self.resolveChanges(completion: completion)
+            }
         }
     }
 
@@ -548,10 +627,14 @@ final class PreviewWindowController: NSWindowController,
         send(.leftMouseUp, last)
     }
 
-    /// Selects what lies at a point of a page and presses ⌫.
-    func deleteAnnotationForDemo(at point: NSPoint, onPage index: Int) {
+    func selectAnnotationForDemo(at point: NSPoint, onPage index: Int) {
         selectTool(.select)
         dragForDemo(along: [point], onPage: index)
+    }
+
+    /// Selects what lies at a point of a page and presses ⌫.
+    func deleteAnnotationForDemo(at point: NSPoint, onPage index: Int) {
+        selectAnnotationForDemo(at: point, onPage: index)
         guard pdfView.selectedAnnotationID != nil, let window = window, let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}",
@@ -567,6 +650,9 @@ final class PreviewWindowController: NSWindowController,
     func saveVersionForDemo(completion: @escaping (Bool) -> Void) {
         saveAsNewVersion(completion: completion)
     }
+
+    /// Accepted by the server, but not processed yet.
+    var isProcessingVersion: Bool { sentVersion != nil }
 
     func splitForDemo(deleteOriginal: Bool) {
         uploadNewDocuments(PDFEditorNewDocumentOptions(
@@ -627,7 +713,7 @@ final class PreviewWindowController: NSWindowController,
         pdfView.commitText()
         guard isSaving || hasUnsavedChanges else { return true }
         resolveChanges { [weak self] isResolved in
-            if isResolved { self?.close() }
+            if isResolved, self?.isCleared == false { self?.close() }
         }
         return false
     }
@@ -1216,7 +1302,7 @@ final class PreviewWindowController: NSWindowController,
     @objc private func editToggleClicked() {
         if isInEditMode {
             resolveChanges { [weak self] isResolved in
-                if isResolved { self?.leaveEditMode() }
+                if isResolved, self?.isInEditMode == true { self?.leaveEditMode() }
             }
         } else {
             enterEditMode()
@@ -1323,7 +1409,8 @@ final class PreviewWindowController: NSWindowController,
         }
         updatePageAndZoomStatus()
         window?.recalculateKeyViewLoop()
-        if hasNewerFile { showNewerFile() }
+        forgetSentVersion(isSaved: true)
+        if hasNewerFile, !isCleared { showNewerFile() }
     }
 
     // MARK: - Showing Changes
@@ -1595,8 +1682,8 @@ final class PreviewWindowController: NSWindowController,
         editorToolbar?.show(PDFEditorToolbarView.State(
             tool: pdfView.activeTool, color: style.color, textSize: style.size,
             hasSelection: pdfView.selectedAnnotationID != nil, canUndo: canUndo, canRedo: canRedo,
-            canEdit: !isSaving, canSave: hasUnsavedChanges && !isSaving, canSaveAsNew: !isSaving,
-            partCount: partCount, status: saveStatus
+            canEdit: !isSaving, canSave: hasSomethingToSave, canSaveAsNew: !isSaving && sentVersion == nil,
+            partCount: partCount, status: saveStatus ?? processingStatus
         ))
     }
 
@@ -1634,11 +1721,17 @@ final class PreviewWindowController: NSWindowController,
         }
     }
 
+    /// `completion` gets `true` only after the server has made the version the current file.
     private func saveAsNewVersion(label: String = "", replacingNewer: Bool = false, completion: ((Bool) -> Void)? = nil) {
         pdfView.commitText()
         guard !isSaving, let worker = pageWorker, let snapshot = editorHistory?.current,
               !snapshot.arrangement.hasSplits else {
             completion?(false)
+            return
+        }
+        guard sentVersion == nil else {
+            nextSave = (label, (nextSave?.completions ?? []) + [completion].compactMap { $0 })
+            updateEditorToolbarStates()
             return
         }
         if hasNewerFile, !replacingNewer {
@@ -1657,19 +1750,23 @@ final class PreviewWindowController: NSWindowController,
             }
             return
         }
-        setSaving(true, Self.isMakingPDF)
+        // From here on it means a change from elsewhere that comes in between.
+        hasNewerFile = false
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        setSaving(true, Self.isMakingPDF)
         worker.makeData(for: snapshot) { [weak self] files in
             guard let self = self, !self.isCleared else {
                 completion?(false)
                 return
             }
             guard let data = files?.first else {
+                if replacingNewer { self.hasNewerFile = true }
                 self.finishSaving(error: "Das PDF konnte nicht erzeugt werden.")
                 completion?(false)
                 return
             }
             self.setSaving(true, Self.isUploading())
+            let version = SentVersion(data: data, replacesNewer: replacingNewer)
             self.state.uploadDocumentVersion(
                 documentId: self.paperlessDocument.id,
                 data: data,
@@ -1677,49 +1774,111 @@ final class PreviewWindowController: NSWindowController,
                 mimeType: "application/pdf",
                 versionLabel: label.isEmpty ? "Bearbeitet" : label,
                 pageCount: snapshot.arrangement.pages.count,
-                origin: self.origin
+                origin: self.origin,
+                onProcessed: { [weak self] in self?.versionWasProcessed(version, $0) ?? false }
             ) { [weak self] result in
                 guard let self = self, !self.isCleared else {
                     completion?(false)
                     return
                 }
                 if case .failure(let error) = result {
+                    if replacingNewer { self.hasNewerFile = true }
                     self.finishSaving(error: error.userMessage)
                     completion?(false)
                     return
                 }
-                self.adoptSavedFile(data) {
-                    if !self.isCleared {
-                        self.versionName = ""
-                        self.finishSaving(Self.isSavedNow)
-                    }
-                    completion?(true)
-                }
+                self.sentVersion = version
+                self.editorHistory?.markSent(snapshot)
+                if let completion = completion { self.afterProcessing.append(completion) }
+                self.finishSaving()
             }
         }
     }
 
-    /// Goes on with the saved file as the opened one. Nothing can be edited until then.
-    private func adoptSavedFile(_ data: Data, completion: @escaping () -> Void) {
-        Self.loaderQueue.async { [weak self] in
-            let saved = PDFDocument(data: data)
-            DispatchQueue.main.async {
-                guard let self = self, !self.isCleared else {
-                    completion()
-                    return
-                }
-                self.hasNewerFile = false
-                if let saved = saved, saved.pageCount > 0 {
-                    self.originalPDFDocument = saved
-                    self.openedSource = .data(data)
-                    self.startEditing(atPage: self.currentPageIndex)
-                } else {
-                    self.editorHistory?.markSaved()
-                    self.updateEditedState()
-                }
-                completion()
-            }
+    private var processingStatus: PDFEditorToolbarView.Status? {
+        guard sentVersion != nil else { return nil }
+        return nextSave == nil
+            ? PDFEditorToolbarView.Status(
+                text: "Wird verarbeitet …", detail: "Der Server verarbeitet die neue Version. Du kannst weiterarbeiten.", isBusy: true
+            )
+            : PDFEditorToolbarView.Status(
+                text: "Wartet auf Server …",
+                detail: "Die neueren Änderungen werden gesichert, sobald der Server mit der vorigen Version fertig ist.", isBusy: true
+            )
+    }
+
+    /// Returns whether a failure was shown here.
+    private func versionWasProcessed(_ version: SentVersion, _ result: Result<Void, PaperlessAPIError>) -> Bool {
+        guard !isCleared else { return false }
+        guard sentVersion === version else {
+            // The editor was left meanwhile, so for this window it is a file from elsewhere.
+            if case .success = result { newFileArrived() }
+            return false
         }
+        switch result {
+        case .success:
+            Self.loaderQueue.async { [weak self] in
+                let saved = PDFDocument(data: version.data)
+                DispatchQueue.main.async { self?.adopt(version, opened: saved) }
+            }
+            return true
+        case .failure(let error):
+            if version.replacesNewer { hasNewerFile = true }
+            editorHistory?.finishSending(isSaved: false)
+            forgetSentVersion(isSaved: false)
+            updateEditedState()
+            var message = "Der Server hat die neue Version nicht übernommen: \(error.userMessage)"
+            if case .http(let status, _) = error, status == 403 || status == 408 {
+                // It may be there all the same.
+                message = "\(error.userMessage) Ob die neue Version angekommen ist, siehst du in der Versionsliste."
+            } else if error == .cancelled {
+                message = "Die Verbindung wurde getrennt. Ob die neue Version angekommen ist, siehst du in der Versionsliste."
+            }
+            ConfirmDialog.tell(
+                "Noch nicht gesichert", message: "\(message)\n\nDeine Änderungen sind noch in diesem Fenster.",
+                icon: .warning, in: window
+            )
+            return window?.isKeyWindow == true || window?.attachedSheet?.isKeyWindow == true
+        }
+    }
+
+    /// The new version is what the document consists of now. Editing goes on from where it is.
+    private func adopt(_ version: SentVersion, opened saved: PDFDocument?) {
+        guard !isCleared else { return }
+        guard sentVersion === version else {
+            newFileArrived()
+            return
+        }
+        if let saved = saved, saved.pageCount > 0 {
+            originalPDFDocument = saved
+            openedSource = .data(version.data)
+        } else {
+            hasNewerFile = true
+        }
+        editorHistory?.finishSending(isSaved: true)
+        versionName = ""
+        let waiting = afterProcessing, next = nextSave
+        sentVersion = nil
+        afterProcessing = []
+        nextSave = nil
+        if !isSaving { finishSaving(Self.isSavedNow) }
+        updateEditedState()
+
+        if let next = next {
+            func finish(_ isSaved: Bool) { next.completions.forEach { $0(isSaved) } }
+            if hasUnsentChanges { saveAsNewVersion(label: next.label, completion: finish) } else { finish(true) }
+        }
+        waiting.forEach { $0(true) }
+        if hasNewerFile, !isCleared, !isSaving, !hasUnsavedChanges { showNewerFile() }
+    }
+
+    /// The result does not matter any more, or there is none. Goes on with whoever waited for it.
+    private func forgetSentVersion(isSaved: Bool) {
+        sentVersion = nil
+        let waiting = afterProcessing + (nextSave?.completions ?? [])
+        afterProcessing = []
+        nextSave = nil
+        waiting.forEach { $0(isSaved) }
     }
 
     /// The way out while the server does not take the changes. The document itself stays as it is there.
@@ -1769,7 +1928,7 @@ final class PreviewWindowController: NSWindowController,
     @objc private func showSaveSheet() {
         pdfView.commitText()
         guard !isSaving, let window = window, window.attachedSheet == nil,
-              let partCount = editorHistory?.current.arrangement.splitPartCount else { return }
+              sentVersion == nil, let partCount = editorHistory?.current.arrangement.splitPartCount else { return }
         let title = paperlessDocument.displayTitle
         let sheet = PDFEditorSaveSheetController(
             defaultTitle: partCount > 1 ? title : "\(title) (bearbeitet)",
@@ -1784,7 +1943,7 @@ final class PreviewWindowController: NSWindowController,
     }
 
     private func uploadNewDocuments(_ options: PDFEditorNewDocumentOptions) {
-        guard !isSaving, let worker = pageWorker, let snapshot = editorHistory?.current else { return }
+        guard !isSaving, sentVersion == nil, let worker = pageWorker, let snapshot = editorHistory?.current else { return }
         var finished: [String] = []
         if let interrupted = interruptedUpload, interrupted.snapshot == snapshot, interrupted.options == options {
             finished = interrupted.taskIds
@@ -2073,6 +2232,10 @@ final class PreviewWindowController: NSWindowController,
     @objc private func documentFileDidChange(_ notification: Notification) {
         guard !isCleared, notification.userInfo?["documentId"] as? Int == paperlessDocument.id,
               notification.userInfo?["origin"] as? UUID != origin else { return }
+        newFileArrived()
+    }
+
+    private func newFileArrived() {
         guard !isSaving, !hasUnsavedChanges else {
             hasNewerFile = true
             state.showToast(
@@ -2241,9 +2404,16 @@ final class PreviewWindowController: NSWindowController,
         // Nothing is left to be saved here. Whoever waits for it, such as quitting the app, may go on.
         isInEditMode = false
         isSaving = false
-        let waiting = afterSaving
+        let waiting = afterSaving, processed = afterProcessing + (nextSave?.completions ?? [])
         afterSaving = []
-        if !waiting.isEmpty { DispatchQueue.main.async { waiting.forEach { $0() } } }
+        afterProcessing = []
+        nextSave = nil
+        sentVersion = nil
+        guard !waiting.isEmpty || !processed.isEmpty else { return }
+        DispatchQueue.main.async {
+            waiting.forEach { $0() }
+            processed.forEach { $0(true) }
+        }
     }
 
     // MARK: - Search
