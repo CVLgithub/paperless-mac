@@ -205,3 +205,32 @@ Dabei behoben: Eine Studium-Seite, die offen war, bevor die API-Stufe des Server
 **UI-Benchmark:** Lauf 51169924382 lief mit unverändertem Produktivcode und zeigt gegenüber 51165308023 das Rauschen zwischen zwei Läufen, zum Beispiel Raster-Scrollen p95 8,2 statt 6,0 ms und Listen-Scrollen p95 7,4 statt 4,6 ms. Beide Verhaltensprüfungen sind bestanden. Für den neuen Stand gibt es noch keinen Lauf.
 
 **Offen bis zur Abnahme:** CI mit allen Tests, beide Benchmarks, Vergleich der Demo-Bilder mit Lauf 51165300290. Danach bleibt der Lauf auf einem echten Catalina-Mac, vor allem für die Hintergrundsuche von PDFKit.
+
+## 11. Reihenfolge beim Laden und Vorschaubilder
+
+**Stand: umgesetzt; Typprüfung der App und Kerntests unter Linux sind sauber. Auf einem Mac noch nicht gebaut, getestet oder gemessen.** Zeitgewinne sind hier deshalb nicht beziffert.
+
+| ID | Prio | Befund | Umsetzung | Status |
+|---|---|---|---|---|
+| N12 | hoch | Start und Aktualisieren schickten rund 17 Anfragen gleichzeitig, die Dokumentliste teilte sich den Server mit allen | `LoadSteps` lädt in drei Schritten: die offene Seite; Stammdaten, Ansichten, Einstellungen und Zähler; zuletzt Versions-Eingang und Studium. Ein Schritt beginnt, wenn der vorige beantwortet ist, auch mit einem Fehler, spätestens nach 3 Sekunden. Es fällt also keine Anfrage aus | umgesetzt, Ablauf mit Tests |
+| N13 | hoch | Listen luden zu jedem Dokument Volltext, eigene Felder und Notizen mit, die nur das vollständige Dokument zeigt | Listen, Versions-Eingang und Terminvorschläge nennen ihre Felder (`fields=`, siehe `DocumentFields`) | umgesetzt, mit Tests |
+| N14 | hoch | Beim Öffnen eines Dokuments liefen Details, Vorschläge, Metadaten und Termin neben dem PDF | Die Datei zuerst; der Rest beginnt mit den ersten Bytes ihrer Antwort, bei einem Fehler sofort, spätestens nach 1 Sekunde. Eine Datei aus dem Cache hält nichts auf | umgesetzt, Beginn der Antwort mit Tests |
+| N15 | niedrig | Server und Proxy konnten PDFs und Bilder für den Weg noch einmal komprimieren | Dateien und Vorschaubilder werden mit `Accept-Encoding: identity` geholt | umgesetzt, mit Test |
+| N16 | mittel | Bis das PDF da war, stand im Viewer nur Text | Das Vorschaubild der ersten Seite steht so lange an ihrer Stelle und blendet dann aus. Es kommt nur aus dem Cache, kostet also keine Anfrage. Ältere Versionen und Originale zeigen es nicht, sie können anders aussehen | umgesetzt, Lage mit Tests |
+| N17 | niedrig | Die Aufgabenliste wurde für das Dashboard geladen, das sie nicht zeigt, aber nicht für das offene Upload-Fenster | Geladen wird sie nur auf der Aufgabenseite und bei offenem Upload-Fenster, das Dashboard holt nur die Anzahl | umgesetzt, nur im Code geprüft |
+| N18 | mittel | Jedes Vorschaubild wurde bei jedem Laden neu aus WebP dekodiert | Der Festplatten-Cache behält verkleinerte JPEGs. Bilder mit durchsichtigen Stellen bleiben, wie der Server sie schickt. Vorhandene Dateien werden weiter gelesen und beim ersten Lesen ersetzt; das Limit gilt wie bisher für den ganzen Ordner | umgesetzt, Dateinamen und Deckkraft mit Tests |
+| N19 | mittel | Kartenbilder waren höchstens 360 Pixel groß und auf Retina-Bildschirmen unscharf | 720 Pixel bei doppelter Auflösung; mehr als etwa 500 × 707 liefert der Server nicht. Auf einem anderen Bildschirm laden Karten und Seitenleiste des Viewers ihre Bilder neu. Bei einfacher Auflösung bleibt es bei 360 | umgesetzt, Größen mit Tests |
+| N20 | mittel | Die Zahl der Verbindungen begrenzt über HTTP/2 nichts, weil eine Verbindung beliebig viele Anfragen trägt | Höchstens 4 Vorschaubilder gleichzeitig (`JobLimiter`) | umgesetzt, `JobLimiter` mit Tests |
+
+**Unbekannt ist nicht leer.** Was eine Liste nicht mitliefert, ist im Dokument `nil`:
+
+- Der Inspektor schreibt, dass eigene Felder und Text noch laden, und bietet nach einem Fehler einen neuen Versuch an. Solange ein Wert unbekannt ist, lässt er sich nicht ändern, und eine Speicherung lässt ihn weg.
+- Ob ein Dokument zu einem Filter nach Text oder eigenen Feldern passt, entscheidet der Server neu.
+
+**Speicher der Vorschaubilder:** Das Limit bleibt bei 30 MB. Es reicht für etwa 80 Karten bei einfacher und 20 bei doppelter Auflösung. Sichtbare Karten halten ihr Bild selbst, die übrigen kommen als JPEG von der Festplatte zurück.
+
+**Nur auf einem Mac prüfbar**
+
+- Ob der Platzhalter genau auf der Seite liegt, die PDFKit zeichnet, und ob beim Ausblenden nichts blitzt.
+- Schärfe und Nachladen beim Wechsel zwischen einem Bildschirm mit einfacher und einem mit doppelter Auflösung.
+- Ladezeiten und Reihenfolge an einem echten Server.
