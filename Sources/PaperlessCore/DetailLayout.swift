@@ -34,6 +34,9 @@ public struct InspectorVisibility: Equatable {
 
 /// Places of document and inspector, from the top left corner.
 public struct DetailLayout: Equatable {
+    /// Between the floating inspector and the edge of the document.
+    public static let floatingInset: CGFloat = 10
+
     public let stage: CGRect
     public let inspector: CGRect
 
@@ -45,7 +48,7 @@ public struct DetailLayout: Equatable {
             x: left, y: top, width: max(0, size.width - left - right), height: max(0, size.height - top - bottom)
         )
         if isFloating {
-            let inset: CGFloat = 10
+            let inset = floatingInset
             let width = min(inspectorWidth, max(0, full.width - 2 * inset))
             return DetailLayout(stage: full, inspector: CGRect(
                 x: full.maxX - inset - width, y: full.minY + inset, width: width, height: max(0, full.height - 2 * inset)

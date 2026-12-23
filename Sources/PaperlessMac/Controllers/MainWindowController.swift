@@ -88,6 +88,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private enum Page {
         case dashboard, documents, detail, tasks, trash, management
         case studiumCalendar, studiumEvents, studiumProblems, studiumSettings, settings
+
+        /// Its contents scroll below the top bar. The others start where the bar ends.
+        var runsBelowTopBar: Bool { self == .documents || self == .dashboard }
     }
 
     /// Pages stretch with the window only while they are shown. Hidden ones keep their size: they cost
@@ -111,7 +114,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // Overlays & Banners
     private let fileDropOverlay = FileDropOverlayView()
     private let toastBanner = ToastBannerView()
-    private lazy var toastPresenter = FadingPresenter(toastBanner, travel: -8)
+    private lazy var toastPresenter = FadingPresenter(toastBanner, travel: CGPoint(x: 0, y: 14))
 
     // Active Modal Sheet Controllers
     private var activeLoginController: LoginWindowController?
@@ -208,7 +211,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
         // Global Drag-In Overlay (covers entire window above everything)
         fileDropOverlay.isHidden = true
-        fileDropOverlay.updateGlass(state.isGlassEnabled)
         fileDropOverlay.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(fileDropOverlay)
 
@@ -290,6 +292,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             setStretching(false, old, view)
         }
         shownPage = page
+        topBar.hasContentBelow = page.runsBelowTopBar
         if let view = pageViews[page] {
             setStretching(true, page, view)
             view.isHidden = false
@@ -303,9 +306,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         pageViews[page] = view
         view.isHidden = false
         view.translatesAutoresizingMaskIntoConstraints = false
-        // Place pages below topBar so the document workspace can glide under the translucent topBar (X5).
+        // Place pages below topBar so that documents and home page can glide under its glass (X5).
         workspaceContainer.addSubview(view, positioned: .below, relativeTo: topBar)
-        let topAnchorTarget = (page == .documents) ? workspaceContainer.topAnchor : topBar.bottomAnchor
+        let topAnchorTarget = page.runsBelowTopBar ? workspaceContainer.topAnchor : topBar.bottomAnchor
         NSLayoutConstraint.activate([
             view.topAnchor.constraint(equalTo: topAnchorTarget),
             view.leadingAnchor.constraint(equalTo: workspaceContainer.leadingAnchor)
@@ -370,7 +373,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return documentViews[.list] != nil ? listVC.currentScrollOffset : 0
     }
 
-    private func showDocumentView(_ mode: DisplayMode) {
+    /// - Returns: Whether another view was shown until now.
+    @discardableResult
+    private func showDocumentView(_ mode: DisplayMode) -> Bool {
+        let isSwitch = documentViews.contains { $0.key != mode && !$0.value.isHidden }
         for (other, view) in documentViews where other != mode { view.setIsHidden(true) }
         if let view = documentViews[mode] {
             view.setIsHidden(false)
@@ -379,7 +385,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 if mode == .grid { gridVC.setTopInset(inset) } else { listVC.setTopInset(inset) }
             }
             positionFilterBar(forScrollOffset: activeDocumentScrollOffset)
-            return
+            return isSwitch
         }
         let view: NSView
         if mode == .grid {
@@ -408,6 +414,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let inset = RedesignTheme.topbarHeight + filterBarHeight
             if mode == .grid { gridVC.setTopInset(inset) } else { listVC.setTopInset(inset) }
         }
+        return isSwitch
     }
 
     private func updateFilterBarMetrics() {
@@ -464,10 +471,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 bulkActionBar.leadingAnchor.constraint(greaterThanOrEqualTo: listWorkspace.leadingAnchor, constant: 12),
                 bulkActionBar.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor, constant: -16)
             ])
-            bulkBarPresenter = FadingPresenter(bulkActionBar, travel: 8)
+            bulkBarPresenter = FadingPresenter(bulkActionBar, travel: CGPoint(x: 0, y: -18))
             updateCompactModes()
         }
-        bulkActionBar.updateGlass(state.isGlassEnabled)
         bulkActionBar.refresh()
         bulkBarPresenter?.setVisible(true)
     }
@@ -500,12 +506,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(glassSettingDidChange),
-            name: .paperlessGlassSettingDidChange,
-            object: state
-        )
-        NotificationCenter.default.addObserver(
-            self,
             selector: #selector(sessionUnauthorized),
             name: .paperlessUnauthorized,
             object: state
@@ -533,15 +533,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         } else {
             toastPresenter.setVisible(false)
         }
-    }
-
-    @objc private func glassSettingDidChange() {
-        let enabled = state.isGlassEnabled
-        sidebarVC.updateGlass(enabled)
-        topBar.updateGlass(enabled)
-        if pageViews[.detail] != nil { detailVC.updateGlass(enabled) }
-        if bulkBarPresenter != nil { bulkActionBar.updateGlass(enabled) }
-        fileDropOverlay.updateGlass(enabled)
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -728,11 +719,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static let dashboardIgnores: StateChange = [.selection, .uploads]
 
     private func refresh(_ change: StateChange) {
+        let trace = isSidebarWidthOutdated ? LayoutTrace(of: workspaceContainer) : nil
         let formerSidebarWidth = updateSidebarWidth()
         updateCompactModes()
 
         let page = currentPage
-        let isNewPage = page != shownPage
+        let formerPage = shownPage
+        let isNewPage = page != formerPage
+        let openedCard = isNewPage && page == .detail ? cardFrameOfOpenDocument() : nil
         if page != .detail, pageViews[.detail] != nil { detailVC.resetIfClosed() }
         show(page)
 
@@ -746,7 +740,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .detail:
             if concerns(Self.detailIgnores) { detailVC.refresh() }
         case .documents:
-            if concerns(Self.documentsIgnore) { refreshDocumentsPage() }
+            if concerns(Self.documentsIgnore) { refreshDocumentsPage(isNewPage: isNewPage) }
         case .dashboard:
             if concerns(Self.dashboardIgnores) { dashboardVC.refresh() }
         case .tasks:
@@ -766,11 +760,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let title = (state.openDocument?.displayTitle ?? state.pageTitle) + " — Paperless"
         if window?.title != title { window?.title = title }
 
-        if let formerWidth = formerSidebarWidth { animateSidebar(from: formerWidth) }
+        if let formerWidth = formerSidebarWidth { animateSidebar(from: formerWidth, trace) }
+        if page == .detail, isNewPage {
+            detailVC.arrive(from: openedCard)
+        } else if isNewPage, formerPage != nil, let view = pageViews[page] {
+            Motion.arrive(view)
+        }
     }
 
-    private func refreshDocumentsPage() {
-        showDocumentView(state.displayMode)
+    /// Where a document is about to be opened from, as long as its card is still in sight.
+    private func cardFrameOfOpenDocument() -> NSRect? {
+        guard let id = state.openDocument?.id, !Motion.isReduced else { return nil }
+        switch shownPage {
+        case .documents? where state.displayMode == .grid && documentViews[.grid] != nil: return gridVC.cardFrame(ofDocument: id)
+        case .dashboard?: return dashboardVC.cardFrame(ofDocument: id)
+        default: return nil
+        }
+    }
+
+    private func refreshDocumentsPage(isNewPage: Bool) {
+        let isSwitch = showDocumentView(state.displayMode)
         filterBar.refresh()
         if filterBarHeight == 0 {
             updateFilterBarMetrics()
@@ -782,6 +791,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         positionFilterBar(forScrollOffset: activeDocumentScrollOffset)
         refreshBulkBar()
+        if isSwitch, !isNewPage, let view = documentViews[state.displayMode] { Motion.arrive(view) }
     }
 
     /// Study pages fetch their data themselves, when they are opened and when it has changed.
@@ -798,9 +808,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private var sidebarWidth: CGFloat {
+        state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
+    }
+
+    private var isSidebarWidthOutdated: Bool { sidebarWidthConstraint.map { $0.constant != sidebarWidth } ?? false }
+
     /// Returns the former width if it was changed.
     private func updateSidebarWidth() -> CGFloat? {
-        let width = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
+        let width = sidebarWidth
         guard let constraint = sidebarWidthConstraint, constraint.constant != width else { return nil }
         let formerWidth = constraint.constant
         constraint.constant = width
@@ -808,12 +824,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The new layout is in place already; sidebar and page glide there from the old one.
-    private func animateSidebar(from formerWidth: CGFloat) {
+    private func animateSidebar(from formerWidth: CGFloat, _ trace: LayoutTrace?) {
         guard let window = window, window.isVisible, !Motion.isReduced else { return }
         window.layoutIfNeeded()
-        let width = sidebarWidthConstraint?.constant ?? formerWidth
         sidebarVC.animateWidth(from: formerWidth)
-        Motion.slide(workspaceContainer, fromX: formerWidth - width)
+        trace?.glide(with: .shell)
     }
 
     func focusSearchField() {
@@ -2326,6 +2341,204 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         run(0)
     }
 
+    /// The glass above real content, its opaque versions, how many see-through pieces there are at once,
+    /// and movements that are turned around on their way. Whatever moves, the new state counts right away.
+    private func checkGlass(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window else { return completion(false) }
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+        let environment = GlassEnvironment.shared
+        var failures: [String] = []
+
+        func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
+            if !isRight { failures.append("\(name) \(detail())") }
+        }
+        func checkPieces(_ name: String, _ expected: Int) {
+            state.flushPendingChanges()
+            window.layoutIfNeeded()
+            let count = Self.visibleMaterials(in: rootView)
+            check("pieces of glass \(name)", count == expected, "\(count) instead of \(expected)")
+        }
+        func composited(_ filename: String) {
+            state.flushPendingChanges()
+            window.layoutIfNeeded()
+            Self.capture(["-o", "-l", String(window.windowNumber)], to: outputDirectory.appendingPathComponent(filename))
+        }
+        func checkInspector(_ name: String, isOpen: Bool) {
+            state.isInspectorOpen = isOpen
+            state.flushPendingChanges()
+            check("inspector \(name)", (detailVC.demoInspectorFrame.width > 0) == isOpen, "\(detailVC.demoInspectorFrame)")
+        }
+
+        /// Clicked again and again without moving the mouse, a toggle does what it says every time.
+        func checkToggle(_ name: String, _ button: NSButton, isOpen: () -> Bool) {
+            let place = button.convert(button.bounds, to: nil)
+            let wasOpen = isOpen()
+            check("size of the toggle \(name)", place.width >= 40 && place.height >= 34, "\(place)")
+            check("shortcut of the toggle \(name)", button.toolTip?.contains("⌥⌘") == true, button.toolTip ?? "no tooltip")
+            for click in 1...4 {
+                button.performClick(nil)
+                state.flushPendingChanges()
+                window.layoutIfNeeded()
+                check("toggle \(name) \(click)", isOpen() == (wasOpen == (click % 2 == 0)))
+                check("place of the toggle \(name) \(click)", button.convert(button.bounds, to: nil) == place)
+                let middle = NSPoint(x: place.midX, y: place.midY)
+                let hit = window.contentView.flatMap { $0.hitTest($0.superview?.convert(middle, from: nil) ?? middle) }
+                check("toggle \(name) can be hit \(click)", hit?.isDescendant(of: button) == true, "\(String(describing: hit))")
+            }
+        }
+        var iconFrames: [SidebarDestination: NSRect] = [:]
+
+        let steps: [() -> Void] = [
+            {
+                window.setContentSize(NSSize(width: 1320, height: 840))
+                window.appearance = light
+                // Runners may have another setting than the pictures are meant to show.
+                environment.forcedMode = .glass
+                self.state.isSidebarCollapsed = false
+                self.state.displayMode = .grid
+                self.state.selectDestination(.allDocuments)
+                self.state.setSelectionMode(true)
+                self.state.documents.prefix(2).forEach { self.state.toggleDocumentSelection($0.id) }
+                self.state.showToast("2 Dokumente wurden aktualisiert.")
+            },
+            {
+                self.gridVC.scrollToOffset(150)
+                checkPieces("above the grid", 4) // sidebar, top bar, bulk bar, toast
+                snap("41-glass-over-grid-light.png")
+                composited("41b-glass-over-grid-light-composited.png")
+                self.fileDropOverlay.showDropHighlight(fileCount: 2)
+                checkPieces("with dropped files", 5)
+                self.fileDropOverlay.hideDropHighlight()
+                window.appearance = dark
+            },
+            {
+                composited("41c-glass-over-grid-dark-composited.png")
+                environment.forcedMode = .solid
+                checkPieces("with reduced transparency", 0)
+                composited("41d-reduced-transparency-dark-composited.png")
+                window.appearance = light
+                environment.forcedMode = .highContrast
+            },
+            {
+                checkPieces("with more contrast", 0)
+                composited("41e-more-contrast-light-composited.png")
+                environment.forcedMode = nil
+                self.state.isGlassEnabled = false
+                checkPieces("switched off", 0)
+                self.state.isGlassEnabled = true
+                environment.forcedMode = .glass
+                self.state.dismissToast()
+                self.state.setSelectionMode(false)
+            },
+            {
+                checkPieces("above the grid alone", 2)
+                self.state.isInspectorOpen = true
+                if let document = self.state.documents.first(where: { $0.id == 1002 }) { self.state.openDocumentDetail(document) }
+                self.state.flushPendingChanges()
+                window.layoutIfNeeded()
+                check("document is there at once", self.shownPage == .detail && self.detailVC.demoViewer.frame.width > 400,
+                      "\(self.detailVC.demoViewer.frame)")
+                checkInspector("closes at once", isOpen: false)
+                checkInspector("comes back on its way out", isOpen: true)
+                for _ in 0..<2 {
+                    self.state.isSidebarCollapsed.toggle()
+                    self.state.flushPendingChanges()
+                }
+                check("sidebar is back", self.sidebarWidthConstraint?.constant == RedesignTheme.sidebarWidth)
+                checkToggle("of the sidebar", self.sidebarVC.demoToggle) { !self.state.isSidebarCollapsed }
+                checkToggle("of the inspector", self.topBar.demoInspectorButton) { self.state.isInspectorOpen }
+                check("window buttons stay free", self.sidebarVC.demoWindowButtons.isHidden || !self.sidebarVC.demoToggle
+                    .convert(self.sidebarVC.demoToggle.bounds, to: self.sidebarVC.demoWindowButtons)
+                    .intersects(self.sidebarVC.demoWindowButtons.bounds))
+                iconFrames = self.sidebarVC.demoIconFrames
+                self.state.isSidebarCollapsed = true
+            },
+            {
+                check("rows of the narrow sidebar", self.sidebarVC.showsCurrentRows)
+                let narrow = self.sidebarVC.demoIconFrames
+                check("icons of the narrow sidebar", narrow.count >= 6, "\(narrow.count)")
+                for (destination, frame) in narrow {
+                    guard let former = iconFrames[destination] else { continue }
+                    // Views change from an icon to letters, but around the same middle.
+                    check("icon stays: \(destination)",
+                          abs(former.midX - frame.midX) <= 1 && abs(former.midY - frame.midY) <= 1, "\(former) \(frame)")
+                }
+                composited("44-sidebar-collapsed-light-composited.png")
+                self.state.isSidebarCollapsed = false
+                // Typing changes neither the place of the text nor is anything of the frame cut off.
+                let title = self.detailVC.demoTitle
+                window.layoutIfNeeded()
+                let resting = title.field.convert(title.field.bounds, to: nil)
+                window.makeFirstResponder(title.field)
+                window.layoutIfNeeded()
+                check("text stays when typing begins", title.field.convert(title.field.bounds, to: nil) == resting)
+                check("frame of the title is complete", Self.isComplete(title.ground), "\(title.ground.frame)")
+            },
+            {
+                check("rows of the wide sidebar", self.sidebarVC.showsCurrentRows)
+                composited("45-focused-title-light-composited.png")
+                window.makeFirstResponder(nil)
+            },
+            {},
+            {
+                checkPieces("around a document", 3) // sidebar, viewer bar, inspector
+                check("inspector stays", self.detailVC.demoInspectorFrame.width == RedesignTheme.inspectorWidth)
+                check("nothing moves at rest", !Self.isMoving(self.rootView.layer))
+                composited("42-glass-around-document-light-composited.png")
+                self.state.closeDocumentDetail()
+                self.state.selectDestination(.dashboard)
+                self.state.flushPendingChanges()
+                self.dashboardVC.scroll(toEnd: true)
+            },
+            {
+                checkPieces("above the home page", 2)
+                snap("43-glass-over-home-light.png")
+                composited("43b-glass-over-home-light-composited.png")
+                self.dashboardVC.scroll(toEnd: false)
+                self.state.selectDestination(.settings)
+                checkPieces("beside the settings", 1)
+                environment.forcedMode = nil
+            }
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                failures.forEach { print("Glass failed: \($0)") }
+                print("Glass: \(failures.isEmpty ? "ok" : "WRONG")")
+                completion(failures.isEmpty)
+                return
+            }
+            steps[index]()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { run(index + 1) }
+        }
+        run(0)
+    }
+
+    private static func visibleMaterials(in view: NSView) -> Int {
+        guard !view.isHidden else { return 0 }
+        return view.subviews.reduce(view is NSVisualEffectView ? 1 : 0) { $0 + visibleMaterials(in: $1) }
+    }
+
+    /// Whether every view around it is large enough. Before macOS 14 they cut off whatever lies outside of them,
+    /// newer systems do not show it.
+    private static func isComplete(_ view: NSView) -> Bool {
+        var parent = view.superview
+        while let outer = parent, !(outer is NSClipView) {
+            if !outer.bounds.insetBy(dx: -0.5, dy: -0.5).contains(outer.convert(view.bounds, from: view)) { return false }
+            parent = outer.superview
+        }
+        return true
+    }
+
+    /// Whether a movement of the app is still under way somewhere.
+    private static func isMoving(_ layer: CALayer?) -> Bool {
+        guard let layer = layer else { return false }
+        return Motion.isMoving(layer) || (layer.sublayers ?? []).contains { isMoving($0) }
+    }
+
     private static func focusable(in view: NSView) -> [NSView] {
         guard !view.isHidden else { return [] }
         let own = view.acceptsFirstResponder && (view is NSControl) ? [view] : []
@@ -2486,7 +2699,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                 self.checkStep7(outputDirectory: outputDirectory, snap: snap) { step7Right in
                                                                                     let areKeysRight = self.checkHistoryKeys()
                                                                                     print("Keys for back and forward: \(areKeysRight ? "ok" : "WRONG")")
-                                                                                    completion(isRight && step7Right && areKeysRight)
+                                                                                    self.checkGlass(outputDirectory: outputDirectory, snap: snap) { glassRight in
+                                                                                        completion(isRight && step7Right && areKeysRight && glassRight)
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
@@ -2569,8 +2784,12 @@ private final class CanvasRootView: NSView {
     }
 }
 
-final class ToastBannerView: NSView {
+final class ToastBannerView: PresentableView {
+    private static let height: CGFloat = 36
     var onDismiss: (() -> Void)?
+    private let surface = FloatingSurfaceView(kind: .bar, shadow: .floating, cornerRadius: ToastBannerView.height / 2)
+    /// Red ground of an error, cut to shape by the glass.
+    private let errorGround = NSView()
     private let label = NSTextField(labelWithString: "")
     private let closeBtn = NSButton()
     private var isError = false
@@ -2578,8 +2797,12 @@ final class ToastBannerView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.cornerRadius = 16
-        layer?.borderWidth = 1
+        layer?.masksToBounds = false
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(surface)
+        errorGround.wantsLayer = true
+        errorGround.translatesAutoresizingMaskIntoConstraints = false
+        surface.glass.addSubview(errorGround)
 
         label.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
         label.lineBreakMode = .byTruncatingTail
@@ -2597,15 +2820,23 @@ final class ToastBannerView: NSView {
         addSubview(closeBtn)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 34),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            heightAnchor.constraint(equalToConstant: Self.height),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeBtn.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8),
-            closeBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            closeBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
             closeBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeBtn.widthAnchor.constraint(equalToConstant: 18),
             closeBtn.heightAnchor.constraint(equalToConstant: 18)
         ])
+        for ground in [surface, errorGround] {
+            NSLayoutConstraint.activate([
+                ground.leadingAnchor.constraint(equalTo: leadingAnchor),
+                ground.trailingAnchor.constraint(equalTo: trailingAnchor),
+                ground.topAnchor.constraint(equalTo: topAnchor),
+                ground.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ])
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2622,18 +2853,11 @@ final class ToastBannerView: NSView {
     }
 
     private func applyColors() {
-        let appearance = effectiveAppearance
-        if isError {
-            layer?.backgroundColor = RedesignTheme.resolveOpaque(RedesignTheme.dangerSoft, over: RedesignTheme.bgSurface, for: appearance)
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
-            label.textColor = RedesignTheme.danger
-            closeBtn.contentTintColor = RedesignTheme.danger
-        } else {
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgGlassStrongSolid, for: appearance)
-            layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: appearance)
-            label.textColor = RedesignTheme.textPrimary
-            closeBtn.contentTintColor = RedesignTheme.textSecondary
-        }
+        errorGround.layer?.backgroundColor = isError
+            ? RedesignTheme.resolveCGColor(RedesignTheme.dangerLens, for: effectiveAppearance)
+            : NSColor.clear.cgColor
+        label.textColor = isError ? RedesignTheme.dangerOnGlass : RedesignTheme.textPrimary
+        closeBtn.contentTintColor = isError ? RedesignTheme.dangerOnGlass : RedesignTheme.secondaryOnGlass
     }
 
     @objc private func dismissClicked() {

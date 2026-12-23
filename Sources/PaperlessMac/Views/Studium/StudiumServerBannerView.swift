@@ -330,6 +330,11 @@ final class StudiumActionPillButton: RingButton {
         didSet { if pillStyle != oldValue { applyAppearance() } }
     }
 
+    /// It lies on glass, where text needs more contrast.
+    var isOnGlass = false {
+        didSet { if isOnGlass != oldValue { applyAppearance() } }
+    }
+
     var pillHeight: CGFloat = 26
     var horizontalPadding: CGFloat = 11
 
@@ -454,14 +459,16 @@ final class StudiumActionPillButton: RingButton {
             fg = NSColor.white
             weight = .semibold
         case .accentSoft:
-            bg = isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft
-            border = RedesignTheme.accent.faded(0.28)
-            fg = RedesignTheme.accentText
+            bg = isOnGlass
+                ? (isHovered ? RedesignTheme.lensHover : RedesignTheme.lens)
+                : (isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft)
+            border = isOnGlass ? .clear : RedesignTheme.accent.faded(0.28)
+            fg = isOnGlass ? RedesignTheme.accentOnGlass : RedesignTheme.accentText
             weight = .semibold
         case .warning:
             bg = isHovered ? RedesignTheme.warning.faded(0.22) : RedesignTheme.warningSoft
             border = RedesignTheme.warningBorder
-            fg = RedesignTheme.warning
+            fg = isOnGlass ? RedesignTheme.warningOnGlass : RedesignTheme.warning
             weight = .semibold
         case .danger:
             bg = isHovered ? RedesignTheme.danger.faded(0.20) : RedesignTheme.dangerSoft

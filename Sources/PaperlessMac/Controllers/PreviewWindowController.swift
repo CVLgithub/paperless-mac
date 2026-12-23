@@ -1265,7 +1265,7 @@ final class PreviewWindowController: NSWindowController,
                 toastBanner.leadingAnchor.constraint(greaterThanOrEqualTo: viewerContainer.leadingAnchor, constant: 16),
                 toastBanner.topAnchor.constraint(equalTo: viewerContainer.topAnchor, constant: 10)
             ])
-            toastPresenter = FadingPresenter(toastBanner, travel: -8)
+            toastPresenter = FadingPresenter(toastBanner, travel: CGPoint(x: 0, y: 14))
         }
         toastBanner.show(message: message, isError: state.toastIsError)
         toastPresenter?.setVisible(true)

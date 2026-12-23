@@ -1,4 +1,5 @@
 import AppKit
+import PaperlessCore
 
 /// Design tokens ported directly from `paperless-ngx/src-ui/src/redesign-theme.scss`.
 /// Uses `NSColor(name:dynamicProvider:)` (available since macOS 10.15 Catalina) so the UI
@@ -10,6 +11,8 @@ enum RedesignTheme {
     static let shellGap: CGFloat = 12
     /// Vertical centre of the sidebar's first line (window buttons, title), from the sidebar's top.
     static let sidebarHeaderCenter: CGFloat = 27
+    /// The buttons that open and close sidebar and inspector are easy to hit several times in a row.
+    static let sidebarToggleWidth: CGFloat = 46
     static let topbarHeight: CGFloat = 56
     static let topbarControlHeight: CGFloat = 34
     static let inspectorWidth: CGFloat = 332
@@ -39,11 +42,9 @@ enum RedesignTheme {
 
     // MARK: - Dynamic Palette
     static let bgCanvas = dynamic(light: hex(0xFEFEFE), dark: hex(0x151517))
-    static let bgTopbarGlassTint = dynamic(light: hex(0xFEFEFE, alpha: 0.82), dark: hex(0x151517, alpha: 0.82))
-    static let bgSidebarGlassTint = dynamic(light: hex(0xF2F2F5, alpha: 0.92), dark: hex(0x222226, alpha: 0.92))
     static let bgSidebarSolid = dynamic(light: hex(0xF2F2F5), dark: hex(0x222226))
-    static let bgViewerCanvas = dynamic(light: hex(0xEDEEF1), dark: hex(0x0D0D0F))
     static let bgInspectorSolid = dynamic(light: hex(0xF4F4F7), dark: hex(0x222226))
+    static let bgViewerCanvas = dynamic(light: hex(0xEDEEF1), dark: hex(0x0D0D0F))
     static let bgSurface = dynamic(light: hex(0xFFFFFF), dark: hex(0x26262B))
     static let bgSurfaceHover = dynamic(light: hex(0xF6F6F9), dark: hex(0x2F2F35))
     static let bgSurfaceSubtle = dynamic(light: hex(0xEBEBF0), dark: hex(0x313137))
@@ -53,7 +54,6 @@ enum RedesignTheme {
     static let textPillActive = dynamic(light: hex(0xFFFFFF), dark: hex(0x151517))
     static let bgSegmented = dynamic(light: hex(0xE9E9EE), dark: hex(0x28282D))
     static let bgSegmentedActive = dynamic(light: hex(0xFFFFFF), dark: hex(0x3A3A41))
-    static let bgGlassStrong = dynamic(light: hex(0xFCFCFE, alpha: 0.86), dark: hex(0x26262B, alpha: 0.88))
     static let bgGlassStrongSolid = dynamic(light: hex(0xFCFCFE), dark: hex(0x26262B))
 
     static let borderSubtle = dynamic(light: NSColor(white: 0.07, alpha: 0.08), dark: NSColor(white: 1.0, alpha: 0.08))
@@ -63,6 +63,21 @@ enum RedesignTheme {
     static let textPrimary = dynamic(light: hex(0x1C1C1E), dark: hex(0xF5F5F7))
     static let textSecondary = dynamic(light: hex(0x68686E), dark: hex(0xA1A1A8))
     static let textTertiary = dynamic(light: hex(0x8E8E95), dark: hex(0x75757D))
+
+    // What lies on glass. More contrast than on an opaque ground, see `GlassInk` for the numbers.
+    static let secondaryOnGlass = onGlass { $0.secondary }
+    static let accentOnGlass = onGlass { $0.accent }
+    static let dangerOnGlass = onGlass { $0.danger }
+    static let warningOnGlass = onGlass { $0.warning }
+    static let successOnGlass = onGlass { $0.success }
+    /// Ground of the chosen entry, below `accentOnGlass`.
+    static let lens = onGlass { $0.lens }
+    static let lensHover = onGlass { $0.hover.over($0.lens) }
+    /// Ground of a button that deletes, below `dangerOnGlass`.
+    static let dangerLens = onGlass { $0.dangerLens }
+    static let dangerLensHover = onGlass { $0.hover.over($0.dangerLens) }
+    /// Ground of a button or row below the pointer.
+    static let hoverOnGlass = onGlass { $0.hover }
 
     static let accent = dynamic(light: hex(0x0671E3), dark: hex(0x1076EB))
     /// Text and icons in the accent colour. In the dark `accent` itself is too dim for them;
@@ -149,10 +164,6 @@ enum RedesignTheme {
         static let card = ShadowSpec(lightOpacity: 0.07, darkOpacity: 0.28, radius: 5, offsetY: 2)
         /// Elevated card on hover.
         static let cardHover = ShadowSpec(lightOpacity: 0.13, darkOpacity: 0.46, radius: 11, offsetY: 7)
-        /// Large panels: sidebar, inspector.
-        static let panel = ShadowSpec(lightOpacity: 0.08, darkOpacity: 0.35, radius: 12, offsetY: 6)
-        /// Floating bars & popovers: bulk bar, viewer pill.
-        static let floating = ShadowSpec(lightOpacity: 0.15, darkOpacity: 0.52, radius: 15, offsetY: 8)
         /// PDF document sheet.
         static let paper = ShadowSpec(lightOpacity: 0.09, darkOpacity: 0.36, radius: 13, offsetY: 7)
     }
@@ -203,6 +214,10 @@ enum RedesignTheme {
         let g = CGFloat((value >> 8) & 0xFF) / 255.0
         let b = CGFloat(value & 0xFF) / 255.0
         return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha)
+    }
+
+    private static func onGlass(_ pick: (GlassInk) -> GlassColor) -> NSColor {
+        dynamic(light: pick(.ink(isDark: false)).nsColor, dark: pick(.ink(isDark: true)).nsColor)
     }
 
     private static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
@@ -310,119 +325,5 @@ extension NSColor {
         let g = CGFloat((value >> 8) & 0xFF) / 255.0
         let b = CGFloat(value & 0xFF) / 255.0
         return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
-    }
-}
-
-/// Reusable large frosted-glass surface backed by a single `NSVisualEffectView`.
-/// Supports instant toggling between macOS vibrancy glass and a solid fallback surface
-/// so the user can A/B compare visuals and CPU smoothness on Catalina.
-final class GlassSurfaceView: NSView {
-    private let effectView = NSVisualEffectView()
-    private let tintLayer = CALayer()
-
-    private let glassMaterial: NSVisualEffectView.Material
-    private let glassBlending: NSVisualEffectView.BlendingMode
-    private let glassTintColor: NSColor
-    private let solidFallbackColor: NSColor
-    private let borderColor: NSColor
-    private let cornerRadiusValue: CGFloat
-    private let showsBorder: Bool
-
-    var isGlassEnabled: Bool = true {
-        didSet {
-            if isGlassEnabled != oldValue { applyAppearance() }
-        }
-    }
-
-    init(
-        material: NSVisualEffectView.Material,
-        blendingMode: NSVisualEffectView.BlendingMode = .withinWindow,
-        glassTint: NSColor,
-        solidFallback: NSColor,
-        borderColor: NSColor = RedesignTheme.borderSubtle,
-        cornerRadius: CGFloat = 0,
-        showsBorder: Bool = true
-    ) {
-        self.glassMaterial = material
-        self.glassBlending = blendingMode
-        self.glassTintColor = glassTint
-        self.solidFallbackColor = solidFallback
-        self.borderColor = borderColor
-        self.cornerRadiusValue = cornerRadius
-        self.showsBorder = showsBorder
-        super.init(frame: .zero)
-        setup()
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) not supported")
-    }
-
-    private func setup() {
-        wantsLayer = true
-        layer?.cornerRadius = cornerRadiusValue
-        layer?.masksToBounds = cornerRadiusValue > 0
-
-        effectView.material = glassMaterial
-        effectView.blendingMode = glassBlending
-        effectView.state = .active
-        effectView.wantsLayer = true
-        effectView.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(effectView)
-        NSLayoutConstraint.activate([
-            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            effectView.topAnchor.constraint(equalTo: topAnchor),
-            effectView.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-
-        effectView.layer?.addSublayer(tintLayer)
-        applyAppearance()
-    }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        tintLayer.frame = bounds
-        CATransaction.commit()
-    }
-
-    /// Lets the surface glide from its former width to the one it already has.
-    func animateWidth(from oldWidth: CGFloat) {
-        for layer in [layer, effectView.layer, tintLayer].compactMap({ $0 }) {
-            Motion.animate(layer, "bounds.size.width", from: oldWidth, to: layer.bounds.width)
-        }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyAppearance()
-    }
-
-    private func applyAppearance() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-
-        if isGlassEnabled {
-            effectView.isHidden = false
-            effectView.state = .active
-            tintLayer.backgroundColor = RedesignTheme.resolveCGColor(glassTintColor, for: effectiveAppearance)
-            layer?.backgroundColor = NSColor.clear.cgColor
-        } else {
-            effectView.state = .inactive
-            effectView.isHidden = true
-            layer?.backgroundColor = RedesignTheme.resolveCGColor(solidFallbackColor, for: effectiveAppearance)
-        }
-
-        if showsBorder {
-            layer?.borderWidth = 1
-            layer?.borderColor = RedesignTheme.resolveCGColor(borderColor, for: effectiveAppearance)
-        } else {
-            layer?.borderWidth = 0
-        }
-
-        CATransaction.commit()
     }
 }

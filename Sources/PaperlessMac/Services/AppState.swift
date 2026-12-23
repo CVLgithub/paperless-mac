@@ -271,6 +271,7 @@ final class AppState {
         didSet {
             guard isGlassEnabled != oldValue else { return }
             preferences.glassEnabled = isGlassEnabled
+            GlassEnvironment.shared.isWanted = isGlassEnabled
             NotificationCenter.default.post(name: .paperlessGlassSettingDidChange, object: self)
         }
     }
@@ -417,6 +418,7 @@ final class AppState {
         self.tokenStore = tokenStore
         self.displayMode = DisplayMode(rawValue: preferences.displayMode) ?? .grid
         self.isGlassEnabled = preferences.glassEnabled
+        GlassEnvironment.shared.isWanted = preferences.glassEnabled
         self.appearanceMode = AppearanceMode(rawValue: preferences.appearance) ?? .system
 
         let unauthorizedHandler: () -> Void = { [weak self, sessionBox] in

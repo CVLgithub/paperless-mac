@@ -242,16 +242,6 @@ final class CardShadowView: NSView {
             roundedRect: CGRect(origin: .zero, size: size), cornerWidth: radius, cornerHeight: radius, transform: nil
         )
     }
-
-    func animateWidth(from oldWidth: CGFloat) {
-        guard !Motion.isReduced, let layer = layer, oldWidth > 0, bounds.width > 0 else { return }
-        let animation = CABasicAnimation(keyPath: "shadowPath")
-        animation.fromValue = outline(of: NSSize(width: oldWidth, height: bounds.height))
-        animation.toValue = outline(of: bounds.size)
-        animation.duration = Motion.duration
-        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.add(animation, forKey: "motion.shadowPath")
-    }
 }
 
 /// Compact blue version badge (`v2`, with unread dot while unread) for cards and list rows (R7).

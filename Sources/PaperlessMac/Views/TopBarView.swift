@@ -1,7 +1,8 @@
 import AppKit
 import PaperlessCore
 
-/// Sticky top header bar backed by a single large `GlassSurfaceView` (82 % canvas tint, no bottom hairline: T6).
+/// Top bar without a ground of its own: its controls are pieces of glass that float above the content (T6).
+/// They share one material (`GlassBackdropView`); a soft fade keeps the content behind them quiet.
 /// Hosts Back/Forward history pill (T1), pill search field (B1/T2), upload progress ring (T7),
 /// version inbox bell with badge (B6/T4), white view toggle (T4), selection toggle (T5),
 /// primary Upload / Connect CTA (T3). An open document has its own controls there (D9): path, save
@@ -12,15 +13,21 @@ final class TopBarView: NSView, NSPopoverDelegate {
     private let onUploadRequest: () -> Void
     private let onDetailAction: (DetailAction, NSView) -> Void
 
-    private let glassBackground = GlassSurfaceView(
-        material: .headerView,
-        blendingMode: .withinWindow,
-        glassTint: RedesignTheme.bgTopbarGlassTint,
-        solidFallback: RedesignTheme.bgCanvas,
-        borderColor: RedesignTheme.borderSubtle,
-        cornerRadius: 0,
-        showsBorder: false
-    )
+    private let backdrop = GlassBackdropView()
+    private lazy var glassControls: [GlassControl] = [
+        historyPill, uploadProgressPill, searchField, versionInboxButton, viewTogglePill, selectModeButton, uploadButton,
+        connectButton, discardButton, saveButton, saveAndNextButton, neighboursPill, actionsPill, inspectorButton
+    ]
+
+    /// Whether the page runs on below the bar. If not, there is nothing the glass could show.
+    var hasContentBelow = true {
+        didSet {
+            guard hasContentBelow != oldValue else { return }
+            backdrop.isHidden = !hasContentBelow
+            for control in glassControls { control.capsule?.isAboveContent = hasContentBelow }
+            placeBackdrop()
+        }
+    }
 
     // Left controls: Back / Forward history pill (T1) + Detail breadcrumb
     private let historyPill = SurfacePillGroupView(height: RedesignTheme.topbarControlHeight)
@@ -31,7 +38,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
 
     // Right controls (list / general mode):
     // Upload Ring (only while active) · Search · Bell · View Toggle · Auswählen · Hochladen / Verbinden…
-    private let listRightStack = NSStackView()
+    private let listRightStack = ReportingStackView()
     private let uploadProgressPill = UploadRingPillButton()
     private let searchField = PillSearchField(
         placeholder: "Suchen",
@@ -79,7 +86,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
     private let previewWindowButton = PillGroupItemButton(icon: .eye)
     private let exportButton = PillGroupItemButton(icon: .exportFile)
     private let shareButton = PillGroupItemButton(icon: .upload)
-    private let trashButton = PillGroupItemButton(icon: .trash, tint: RedesignTheme.danger)
+    private let trashButton = PillGroupItemButton(icon: .trash, tint: RedesignTheme.dangerOnGlass)
     private let moreButton = PillGroupItemButton(icon: .more)
     private let inspectorButton = PillIconButton(
         icon: .inspector,
@@ -132,13 +139,28 @@ final class TopBarView: NSView, NSPopoverDelegate {
         searchField.focus()
     }
 
-    func updateGlass(_ enabled: Bool) {
-        glassBackground.isGlassEnabled = enabled
+    /// Cuts the shared material to the controls that are there. It costs nothing if they have not moved.
+    private func placeBackdrop() {
+        guard hasContentBelow else { return }
+        let opaque: [NSView] = [uploadButton, connectButton, saveButton]
+        let shown = glassControls.filter { control in
+            !control.isHiddenOrHasHiddenAncestor && !opaque.contains { $0 === control }
+        }
+        func places(_ controls: [NSView]) -> [NSRect] { controls.map { backdrop.convert($0.bounds, from: $0) } }
+        let leading: [NSView] = [historyPill, breadcrumb]
+        backdrop.setCapsules(
+            leading: places(shown.filter { control in leading.contains { $0 === control } }),
+            trailing: places(shown.filter { control in !leading.contains { $0 === control } })
+        )
+    }
+
+    override func layout() {
+        super.layout()
+        placeBackdrop()
     }
 
     /// Changes only what differs from what is shown.
     func refresh() {
-        glassBackground.isGlassEnabled = state.isGlassEnabled
         let inDetail = (state.openDocument != nil)
         let isUnconnected = (!state.isDemoMode && state.session == nil)
         let isDocList = state.destination.isDocumentListDestination
@@ -256,9 +278,9 @@ final class TopBarView: NSView, NSPopoverDelegate {
     private func setup() {
         wantsLayer = true
 
-        glassBackground.translatesAutoresizingMaskIntoConstraints = false
-        glassBackground.isGlassEnabled = state.isGlassEnabled
-        addSubview(glassBackground)
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(backdrop)
+        listRightStack.onLayout = { [weak self] in self?.placeBackdrop() }
 
         // Left: Back / Forward history pill (T1)
         historyPill.translatesAutoresizingMaskIntoConstraints = false
@@ -416,6 +438,8 @@ final class TopBarView: NSView, NSPopoverDelegate {
         inspectorButton.translatesAutoresizingMaskIntoConstraints = false
         detailRightStack.addArrangedSubview(inspectorButton)
 
+        for control in glassControls { control.becomeGlass() }
+
         let preferredSearchWidth = searchField.widthAnchor.constraint(equalToConstant: 260)
         preferredSearchWidth.priority = NSLayoutConstraint.Priority(rawValue: 260)
         searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -426,10 +450,11 @@ final class TopBarView: NSView, NSPopoverDelegate {
         breadcrumbEnd.priority = .defaultLow
 
         NSLayoutConstraint.activate([
-            glassBackground.leadingAnchor.constraint(equalTo: leadingAnchor),
-            glassBackground.trailingAnchor.constraint(equalTo: trailingAnchor),
-            glassBackground.topAnchor.constraint(equalTo: topAnchor),
-            glassBackground.bottomAnchor.constraint(equalTo: bottomAnchor),
+            backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+            backdrop.topAnchor.constraint(equalTo: topAnchor),
+            // The fade ends a little below the bar.
+            backdrop.heightAnchor.constraint(equalToConstant: GlassScrollEdge.height),
 
             // Left: History pill
             historyPill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
@@ -461,7 +486,8 @@ final class TopBarView: NSView, NSPopoverDelegate {
             detailRightStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
             detailRightStack.centerYAnchor.constraint(equalTo: centerYAnchor),
 
-            inspectorButton.widthAnchor.constraint(equalToConstant: h),
+            // As wide as its counterpart in the sidebar. It keeps to the right edge, below the mouse.
+            inspectorButton.widthAnchor.constraint(equalToConstant: RedesignTheme.sidebarToggleWidth),
             inspectorButton.heightAnchor.constraint(equalToConstant: h)
         ])
     }
@@ -475,9 +501,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
     private func updateViewToggleAppearance() {
         guard shownDisplayMode != state.displayMode else { return }
         shownDisplayMode = state.displayMode
-        let isGrid = (state.displayMode == .grid)
-        gridButton.isActiveState = isGrid
-        listButton.isActiveState = !isGrid
+        viewTogglePill.selectedItem = state.displayMode == .grid ? gridButton : listButton
     }
 
     // MARK: - Actions & Popovers
@@ -515,7 +539,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
             self?.uploadPopover?.performClose(nil)
             self?.state.selectDestination(.tasks)
         }
-        let pop = NSPopover()
+        let pop = GlassPopover()
         pop.contentViewController = vc
         pop.behavior = .transient
         pop.delegate = self
@@ -534,7 +558,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
             self?.versionInboxPopover?.performClose(nil)
             self?.state.openDocumentDetail(byID: docID)
         }
-        let pop = NSPopover()
+        let pop = GlassPopover()
         pop.contentViewController = vc
         pop.behavior = .transient
         pop.delegate = self
@@ -568,7 +592,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
                     self?.searchInDocuments(term)
                 }
             )
-            let pop = NSPopover()
+            let pop = GlassPopover()
             pop.contentViewController = vc
             pop.behavior = .semitransient
             pop.delegate = self
@@ -630,6 +654,8 @@ final class TopBarView: NSView, NSPopoverDelegate {
     func openMoreMenuForDemo() { moreClicked() }
 
     /// Visible controls of an open document, from left to right.
+    var demoInspectorButton: NSButton { inspectorButton }
+
     var demoDetailControls: [NSView] {
         [historyPill, breadcrumb, discardButton, saveButton, saveAndNextButton, neighboursPill, actionsPill, inspectorButton]
             .filter { !$0.isHiddenOrHasHiddenAncestor }

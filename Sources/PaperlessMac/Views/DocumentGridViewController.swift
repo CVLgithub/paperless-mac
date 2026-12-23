@@ -216,6 +216,16 @@ final class DocumentGridViewController: NSViewController,
         }, completionHandler: nil)
     }
 
+    /// Where the card of a document is seen in the window, if it is.
+    func cardFrame(ofDocument id: Int) -> NSRect? {
+        for indexPath in collectionView.indexPathsForVisibleItems() {
+            if let card = collectionView.item(at: indexPath) as? DocumentCardItem, card.shownDocumentID == id {
+                return card.sheetFrameInWindow
+            }
+        }
+        return nil
+    }
+
     /// For the check in CI: does the grid show exactly what the state holds?
     var showsCurrentDocuments: Bool {
         collectionView.layoutSubtreeIfNeeded()
@@ -593,6 +603,12 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var isSelecting: Bool { shown?.isSelectionMode == true && !isOnDashboard }
     var shownDocumentID: Int? { shown?.documentID }
 
+    /// The first page as it is seen, or nothing if the card is out of sight.
+    var sheetFrameInWindow: NSRect? {
+        guard isViewLoaded, view.window != nil, !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty else { return nil }
+        return sheetShadowWrapper.convert(sheetShadowWrapper.bounds, to: nil)
+    }
+
     /// On the dashboard a card belongs to no list (H3): one click opens the document, and it cannot
     /// be picked for bulk actions. Set it before the view is loaded.
     var isOnDashboard = false
@@ -836,10 +852,12 @@ final class DocumentCardItem: NSCollectionViewItem {
         let target = CATransform3DMakeTranslation(0, targetY, 0)
         for targetView in [sheetShadowWrapper, selectionRingView].compactMap({ $0 }) {
             guard let layer = targetView.layer else { continue }
-            if animated, !Motion.isReduced, targetView.window != nil {
-                let currentY = (layer.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat)
-                    ?? (isHovered ? 0 : 2)
-                Motion.animate(layer, "transform.translation.y", from: currentY, to: targetY)
+            if animated, targetView.window != nil {
+                Motion.spring(
+                    layer, from: SpringPose(y: isHovered ? 0 : 2), to: SpringPose(y: Double(targetY)), with: .appear
+                )
+            } else {
+                Motion.stop(layer)
             }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -1151,7 +1169,7 @@ final class DocumentCardItem: NSCollectionViewItem {
     }
 }
 
-private final class CardRootView: NSView {
+private final class CardRootView: NSView, MovesAsOne {
     var onDoubleClick: (() -> Void)?
     /// Makes the card a button: for mouse, keyboard and VoiceOver.
     var onClick: (() -> Void)?

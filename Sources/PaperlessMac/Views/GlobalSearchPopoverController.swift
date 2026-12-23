@@ -308,7 +308,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
         suggestionsSection.isHidden = true
 
         suggestionsTitleLabel.font = RedesignTheme.fontMicro
-        suggestionsTitleLabel.textColor = RedesignTheme.textTertiary
+        suggestionsTitleLabel.textColor = RedesignTheme.secondaryOnGlass
         suggestionsTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         suggestionsSection.addSubview(suggestionsTitleLabel)
 
@@ -407,7 +407,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
         statusContainer.addSubview(spinner)
 
         statusLabel.font = RedesignTheme.fontMeta
-        statusLabel.textColor = RedesignTheme.textSecondary
+        statusLabel.textColor = RedesignTheme.secondaryOnGlass
         statusLabel.alignment = .center
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusContainer.addSubview(statusLabel)
@@ -490,7 +490,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             spinner.stopAnimation(nil)
             statusContainer.isHidden = false
             tableScroll.isHidden = true
-            statusLabel.textColor = RedesignTheme.textSecondary
+            statusLabel.textColor = RedesignTheme.secondaryOnGlass
             statusLabel.stringValue = "Suchbegriff eingeben, um Dokumente, Tags, Korrespondenten und Ansichten zu finden."
             return
         }
@@ -499,7 +499,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             spinner.stopAnimation(nil)
             statusContainer.isHidden = false
             tableScroll.isHidden = true
-            statusLabel.textColor = RedesignTheme.danger
+            statusLabel.textColor = RedesignTheme.dangerOnGlass
             statusLabel.stringValue = err
             return
         }
@@ -508,7 +508,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             spinner.startAnimation(nil)
             statusContainer.isHidden = false
             tableScroll.isHidden = true
-            statusLabel.textColor = RedesignTheme.textSecondary
+            statusLabel.textColor = RedesignTheme.secondaryOnGlass
             statusLabel.stringValue = "Suche nach „\(currentQuery)“ …"
             return
         }
@@ -517,7 +517,7 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
         if rows.isEmpty {
             statusContainer.isHidden = false
             tableScroll.isHidden = true
-            statusLabel.textColor = RedesignTheme.textSecondary
+            statusLabel.textColor = RedesignTheme.secondaryOnGlass
             statusLabel.stringValue = canSearch(currentQuery)
                 ? "Keine direkten Treffer für „\(currentQuery)“."
                 : "Gib mindestens drei Zeichen ein, um Dokumente, Tags, Korrespondenten und Ansichten zu finden."
@@ -786,7 +786,7 @@ private final class SuggestionChipButton: RingButton {
     private func applyColors() {
         let appearance = effectiveAppearance
         layer?.backgroundColor = RedesignTheme.resolveCGColor(
-            isHovered ? RedesignTheme.accentSoftHover : RedesignTheme.accentSoft,
+            isHovered ? RedesignTheme.lensHover : RedesignTheme.lens,
             for: appearance
         )
         layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent.faded(0.24), for: appearance)
@@ -794,7 +794,7 @@ private final class SuggestionChipButton: RingButton {
             string: term,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
-                .foregroundColor: RedesignTheme.accentText
+                .foregroundColor: RedesignTheme.accentOnGlass
             ]
         )
     }
@@ -811,12 +811,12 @@ private final class GlobalSearchSectionCell: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         titleLabel.font = RedesignTheme.fontSidebarSection
-        titleLabel.textColor = RedesignTheme.textTertiary
+        titleLabel.textColor = RedesignTheme.secondaryOnGlass
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)
 
         countLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        countLabel.textColor = RedesignTheme.textTertiary
+        countLabel.textColor = RedesignTheme.secondaryOnGlass
         countLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(countLabel)
 
@@ -866,7 +866,7 @@ private final class GlobalSearchRowCell: NSTableCellView {
         addSubview(bgView)
 
         iconView.imageScaling = .scaleProportionallyDown
-        iconView.contentTintColor = RedesignTheme.textSecondary
+        iconView.contentTintColor = RedesignTheme.secondaryOnGlass
         iconView.translatesAutoresizingMaskIntoConstraints = false
         bgView.addSubview(iconView)
 
@@ -889,7 +889,7 @@ private final class GlobalSearchRowCell: NSTableCellView {
         textStack.addArrangedSubview(titleLabel)
 
         subtitleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
-        subtitleLabel.textColor = RedesignTheme.textSecondary
+        subtitleLabel.textColor = RedesignTheme.secondaryOnGlass
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textStack.addArrangedSubview(subtitleLabel)
@@ -900,7 +900,7 @@ private final class GlobalSearchRowCell: NSTableCellView {
         bgView.addSubview(badgeView)
 
         badgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        badgeLabel.textColor = RedesignTheme.textSecondary
+        badgeLabel.textColor = RedesignTheme.secondaryOnGlass
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
         badgeView.addSubview(badgeLabel)
 
@@ -996,7 +996,7 @@ private final class GlobalSearchRowCell: NSTableCellView {
     private func applyColors() {
         let appearance = effectiveAppearance
         if isRowSelected {
-            bgView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
+            bgView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.lens, for: appearance)
         } else if isHovered {
             bgView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurfaceHover, for: appearance)
         } else {

@@ -1,4 +1,5 @@
 import AppKit
+import PaperlessCore
 import QuartzCore
 
 /// G5: the blue ring around whatever has the keyboard, the same for fields, pills, switches and cards.
@@ -20,8 +21,9 @@ final class FocusRing {
         guard let layer = layer, rect.width > 0, rect.height > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        // AppKit cuts off what lies outside of a round shape; the ring has to be seen there.
+        // AppKit cuts off what lies outside of a view; the ring has to be seen there.
         if layer.masksToBounds { layer.masksToBounds = false }
+        (layer.delegate as? NSView)?.letOverflow(by: Self.width)
         let ring = self.ring ?? makeRing()
         if ring.superlayer !== layer { layer.addSublayer(ring) }
         let outline = rect.insetBy(dx: -Self.width / 2, dy: -Self.width / 2)
@@ -71,6 +73,33 @@ class RingButton: NSButton {
 
     /// Called when the keyboard gets here or leaves.
     func keyboardFocusChanged() {}
+
+    /// Buttons give way a little below the mouse. Rows and links are too large or too small for it.
+    var givesWay: Bool { true }
+    private var isPressed = false
+
+    override func mouseDown(with event: NSEvent) {
+        setPressed(isEnabled)
+        super.mouseDown(with: event)
+        setPressed(false)
+    }
+
+    /// What the click does never waits for the button to come back.
+    override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
+        setPressed(false)
+        return super.sendAction(action, to: target)
+    }
+
+    private func setPressed(_ pressed: Bool) {
+        guard pressed != isPressed, givesWay, let layer = layer else { return }
+        isPressed = pressed
+        let pose = Motion.pose(of: self, scale: SpringPose.pressedScale(width: bounds.width))
+        if pressed {
+            Motion.spring(layer, from: .atRest, to: pose, stays: true, with: .marker)
+        } else {
+            Motion.spring(layer, from: pose, with: .marker)
+        }
+    }
 
     override func becomeFirstResponder() -> Bool {
         let isFirst = super.becomeFirstResponder()

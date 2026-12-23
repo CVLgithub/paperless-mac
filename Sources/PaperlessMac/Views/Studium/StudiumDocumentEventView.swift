@@ -112,7 +112,7 @@ final class StudiumDocumentEventView: NSView {
 
         // Header
         headingLabel.font = SectionHeadingView.font
-        headingLabel.textColor = RedesignTheme.textTertiary
+        headingLabel.textColor = RedesignTheme.secondaryOnGlass
 
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -139,7 +139,7 @@ final class StudiumDocumentEventView: NSView {
         rootStack.addArrangedSubview(eventTitleRow)
 
         eventMetaLabel.font = RedesignTheme.fontMeta
-        eventMetaLabel.textColor = RedesignTheme.textSecondary
+        eventMetaLabel.textColor = RedesignTheme.secondaryOnGlass
         eventMetaLabel.maximumNumberOfLines = 3
         rootStack.addArrangedSubview(eventMetaLabel)
 
@@ -160,7 +160,7 @@ final class StudiumDocumentEventView: NSView {
         problemBox.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         problemLabel.font = RedesignTheme.fontMeta
-        problemLabel.textColor = RedesignTheme.danger
+        problemLabel.textColor = RedesignTheme.dangerOnGlass
         problemLabel.maximumNumberOfLines = 4
         problemLabel.translatesAutoresizingMaskIntoConstraints = false
         problemBox.addSubview(problemLabel)
@@ -173,7 +173,7 @@ final class StudiumDocumentEventView: NSView {
         ])
 
         unsavedLabel.font = RedesignTheme.fontMeta
-        unsavedLabel.textColor = RedesignTheme.textTertiary
+        unsavedLabel.textColor = RedesignTheme.secondaryOnGlass
         unsavedLabel.isHidden = true
 
         // Action buttons
@@ -181,6 +181,7 @@ final class StudiumDocumentEventView: NSView {
         chooseButton.target = self
         chooseButton.action = #selector(chooseEventClicked)
 
+        for button in [chooseButton, autoButton, renameButton] { button.isOnGlass = true }
         autoButton.pillHeight = 26
         autoButton.toolTip = "Manuelle Zuordnung entfernen und Termin wieder automatisch ermitteln"
         autoButton.target = self
@@ -229,7 +230,7 @@ final class StudiumDocumentEventView: NSView {
         guard let assignment = assignment else {
             colorDot.isHidden = true
             eventTitleLabel.stringValue = isLoading ? "Lade Termin-Zuordnung …" : "Kein Termin zugeordnet"
-            eventTitleLabel.textColor = RedesignTheme.textSecondary
+            eventTitleLabel.textColor = RedesignTheme.secondaryOnGlass
             eventMetaLabel.isHidden = true
             sourceChip.isHidden = true
             partChip.isHidden = true
@@ -261,7 +262,7 @@ final class StudiumDocumentEventView: NSView {
         } else {
             colorDot.isHidden = true
             eventTitleLabel.stringValue = assignment.source == .manual ? "Ohne Termin" : "Kein Termin zugeordnet"
-            eventTitleLabel.textColor = RedesignTheme.textSecondary
+            eventTitleLabel.textColor = RedesignTheme.secondaryOnGlass
             eventMetaLabel.isHidden = true
         }
 
@@ -316,12 +317,12 @@ final class StudiumDocumentEventView: NSView {
 
             let icon = NSImageView()
             icon.image = VectorIcons.icon(.info, size: 13, template: true)
-            icon.contentTintColor = RedesignTheme.warning
+            icon.contentTintColor = RedesignTheme.warningOnGlass
             icon.setContentHuggingPriority(.required, for: .horizontal)
             icon.setContentCompressionResistancePriority(.required, for: .horizontal)
             let text = NSTextField(wrappingLabelWithString: hint.explanation)
             text.font = RedesignTheme.fontMeta
-            text.textColor = RedesignTheme.textSecondary
+            text.textColor = RedesignTheme.secondaryOnGlass
             text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let line = NSStackView(views: [icon, text])
             line.orientation = .horizontal
@@ -428,7 +429,7 @@ final class StudiumDocumentEventView: NSView {
 
     private func applyAppearance() {
         let appearance = effectiveAppearance
-        problemBox.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: appearance)
+        problemBox.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerLens, for: appearance)
         problemBox.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: appearance)
     }
 }
@@ -444,7 +445,7 @@ private final class DocEventClosureButton: RingButton {
             string: title,
             attributes: [
                 .font: RedesignTheme.fontMicro,
-                .foregroundColor: RedesignTheme.textSecondary,
+                .foregroundColor: RedesignTheme.secondaryOnGlass,
                 .underlineStyle: NSUnderlineStyle.single.rawValue
             ]
         )

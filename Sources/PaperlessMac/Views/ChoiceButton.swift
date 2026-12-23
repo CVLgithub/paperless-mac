@@ -112,7 +112,8 @@ final class ChoiceButton: NSButton, ValueControl {
 
     override var intrinsicContentSize: NSSize {
         switch style {
-        case .inline: return NSSize(width: textWidth + 6 + Self.arrowSize, height: ValueStyle.rowHeight)
+        case .inline:
+            return NSSize(width: textWidth + 6 + Self.arrowSize + 2 * ValueStyle.outset, height: ValueStyle.rowHeight)
         case .pill: return NSSize(width: 12 + textWidth + 7 + Self.arrowSize + 11, height: Self.pillHeight)
         }
     }
@@ -130,9 +131,9 @@ final class ChoiceButton: NSButton, ValueControl {
 
     override func layout() {
         super.layout()
-        let left: CGFloat = style == .pill ? 12 : 0
-        let right: CGFloat = style == .pill ? 11 : 0
-        backdrop.frame = style == .pill ? bounds : roundedToPixels(bounds.insetBy(dx: -ValueStyle.outset, dy: 0))
+        let left: CGFloat = style == .pill ? 12 : ValueStyle.outset
+        let right: CGFloat = style == .pill ? 11 : ValueStyle.outset
+        backdrop.frame = bounds
         let size = Self.arrowSize
         arrows.frame = roundedToPixels(NSRect(
             x: bounds.width - right - size, y: (bounds.height - size) / 2, width: size, height: size
@@ -172,7 +173,7 @@ final class ChoiceButton: NSButton, ValueControl {
         if opensMenu {
             makeMenu().popUp(
                 positioning: nil,
-                at: NSPoint(x: style == .inline ? -ValueStyle.outset : 0, y: isFlipped ? bounds.height + 4 : -4),
+                at: NSPoint(x: 0, y: isFlipped ? bounds.height + 4 : -4),
                 in: self
             )
             return
@@ -249,7 +250,7 @@ final class ChoicePopover: NSObject, NSPopoverDelegate {
                 create(name)
             }
         }, onCancel: { [weak self] in self?.close() })
-        let popover = NSPopover()
+        let popover = GlassPopover()
         popover.contentViewController = picker
         popover.behavior = .transient
         popover.delegate = self
@@ -516,15 +517,15 @@ private final class ChoiceCellView: NSView {
         label.font = NSFont.systemFont(ofSize: 12.5, weight: style == .secondary ? .regular : .medium)
         switch style {
         case .normal: label.textColor = RedesignTheme.textPrimary
-        case .secondary: label.textColor = RedesignTheme.textTertiary
-        case .action: label.textColor = RedesignTheme.accentText
+        case .secondary: label.textColor = RedesignTheme.secondaryOnGlass
+        case .action: label.textColor = RedesignTheme.accentOnGlass
         }
         dotColor = color
         dot.isHidden = color == nil
         hasIcon = style == .action || isPicked
         mark.isHidden = !hasIcon
         mark.image = VectorIcons.icon(style == .action ? .plus : .check, size: 11, template: true)
-        mark.contentTintColor = RedesignTheme.accentText
+        mark.contentTintColor = RedesignTheme.accentOnGlass
         applyColors()
         needsLayout = true
     }

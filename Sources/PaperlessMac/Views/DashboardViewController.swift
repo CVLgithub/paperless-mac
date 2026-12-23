@@ -44,7 +44,8 @@ final class DashboardViewController: NSViewController {
 
     private enum Metrics {
         static let side: CGFloat = 24
-        static let top: CGFloat = 18
+        /// The page runs below the top bar.
+        static let top: CGFloat = RedesignTheme.topbarHeight + 18
         static let bottom: CGFloat = 36
         static let headerGap: CGFloat = 20
         static let figuresGap: CGFloat = 24
@@ -101,6 +102,8 @@ final class DashboardViewController: NSViewController {
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.scrollerInsets = NSEdgeInsets(top: RedesignTheme.topbarHeight, left: 0, bottom: 0, right: 0)
         scrollView.documentView = page
         scrollView.contentView.postsBoundsChangedNotifications = true
         root.addSubview(scrollView)
@@ -193,6 +196,13 @@ final class DashboardViewController: NSViewController {
         // Views that move away below the resting mouse get no event for it.
         for section in sections { section.syncHoverWithMouse() }
         figures.shownButtons.forEach { $0.syncHoverWithMouse() }
+    }
+
+    /// Where the card of a document is seen in the window. The same one may be in several rows; the clicked one counts.
+    func cardFrame(ofDocument id: Int) -> NSRect? {
+        let frames = sections.compactMap { $0.cardFrame(ofDocument: id) }
+        guard let mouse = view.window?.mouseLocationOutsideOfEventStream else { return frames.first }
+        return frames.first { $0.contains(mouse) } ?? frames.first
     }
 
     /// For pictures and checks of the demo.

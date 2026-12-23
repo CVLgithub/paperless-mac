@@ -2,7 +2,7 @@ import AppKit
 
 /// A table whose rows are buttons and no selection: the arrow keys move the common focus ring from
 /// row to row, Return and Space press the row.
-final class KeyboardRowTableView: FullWidthTableView {
+class KeyboardRowTableView: FullWidthTableView {
     /// Whether the keyboard stops at this row.
     var canActivate: ((Int) -> Bool)?
     var onActivate: ((Int) -> Void)?
@@ -12,6 +12,10 @@ final class KeyboardRowTableView: FullWidthTableView {
     var firstRow: (() -> Int?)?
     /// Space between the ring and the edge of the row.
     var ringInset = NSSize(width: 3, height: 3)
+    /// Set if only a part of the row can be seen.
+    var ringWidth: CGFloat? {
+        didSet { if ringWidth != oldValue, let row = ringRowView { showRing(on: row) } }
+    }
 
     private let ring = FocusRing()
     private var keyboardRow: Int?
@@ -96,10 +100,9 @@ final class KeyboardRowTableView: FullWidthTableView {
     private func showRing(on rowView: NSTableRowView) {
         ringRowView = rowView
         rowView.wantsLayer = true
-        ring.show(
-            on: rowView.layer, around: rowView.bounds.insetBy(dx: ringInset.width, dy: ringInset.height),
-            cornerRadius: RedesignTheme.radiusSM, appearance: effectiveAppearance
-        )
+        var place = rowView.bounds.insetBy(dx: ringInset.width, dy: ringInset.height)
+        if let width = ringWidth { place.size.width = width }
+        ring.show(on: rowView.layer, around: place, cornerRadius: RedesignTheme.radiusSM, appearance: effectiveAppearance)
     }
 
     private func hideRing() {
