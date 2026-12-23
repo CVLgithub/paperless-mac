@@ -1496,6 +1496,7 @@ final class AppState {
 
         let page: LoadSteps.Load = { [weak self] answered in
             guard let self = self else { return }
+            if isSilent { self.refreshOpenDocument() }
             if case .savedView(let id) = self.destination {
                 isLoadingViews = true
                 // Its rules may have changed. Without them there is nothing to ask for.
@@ -1506,7 +1507,6 @@ final class AppState {
             }
             if isSilent {
                 if !self.isLoading { self.refreshDocuments(isSilent: true) }
-                self.refreshOpenDocument()
             } else if self.documents.isEmpty {
                 self.reloadDocuments()
             } else {

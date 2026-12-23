@@ -81,6 +81,7 @@ public struct DocumentDraft: Equatable {
             content: pick(\.content)
         )
     }
+
     /// The custom fields to save. `nil` without a change, and as long as either side is unknown: saving
     /// would put an empty list in place of what the server has.
     public func changedCustomFields(since original: DocumentDraft) -> [CustomFieldInstance]? {
