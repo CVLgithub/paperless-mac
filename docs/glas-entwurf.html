@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="light" data-glass="glass" data-motion="full" data-view="grid">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glas-Entwurf · Paperless für macOS</title>
+<style>
+/* Alle Werte stehen genauso in Sources/PaperlessCore/GlassStyle.swift und Springs.swift.
+   --m-*: angenommenes Systemmaterial. NSVisualEffectView lässt sich im Browser nur annähern. */
+:root{
+  --canvas:#FEFEFE;--viewer:#EDEEF1;--surface:#FFFFFF;--pill:#EDEDF1;--line:rgba(18,18,18,.08);
+  --text:#1C1C1E;--text2:#68686E;--on-glass:#48484E;--accent:#0671E3;--accent-on-glass:#04489C;--danger-on-glass:#98180F;
+  --pill-active:#1C1C1E;--pill-active-text:#fff;
+  --bar:rgba(255,255,255,.56);--bar-hover:rgba(255,255,255,.76);--panel:rgba(244,244,248,.62);--sheet:rgba(250,250,252,.74);
+  --bar-solid:#FCFCFE;--panel-solid:#F2F2F5;--sheet-solid:#FEFEFE;
+  --m:rgba(230,230,230,.5);
+  --lens:rgba(213,229,250,.88);--lens-danger:rgba(250,224,221,.88);--hover:rgba(255,255,255,.45);
+  --rim-top:rgba(255,255,255,1);--rim-side:rgba(255,255,255,.42);--rim-bottom:rgba(255,255,255,.62);
+  --glow:rgba(255,255,255,.55);--hair:rgba(0,0,0,.14);
+  --sh-bar:0 .5px 1.5px rgba(0,0,0,.10),0 3px 8px rgba(0,0,0,.12);
+  --sh-float:0 .5px 1.5px rgba(0,0,0,.10),0 8px 18px rgba(0,0,0,.16);
+  --sh-panel:0 .5px 1.5px rgba(0,0,0,.08),0 7px 18px rgba(0,0,0,.10);
+  --seg:#E9E9EE;--seg-active:#fff;--contrast-line:rgba(0,0,0,.62);
+}
+[data-theme=dark]{
+  --canvas:#151517;--viewer:#0D0D0F;--surface:#26262B;--pill:#2A2A2F;--line:rgba(255,255,255,.08);
+  --text:#F5F5F7;--text2:#A1A1A8;--on-glass:#CBCBD2;--accent:#1076EB;--accent-on-glass:#8AC2FF;--danger-on-glass:#FFA3A5;
+  --pill-active:#F5F5F7;--pill-active-text:#151517;
+  --bar:rgba(28,28,32,.66);--bar-hover:rgba(50,50,56,.74);--panel:rgba(27,27,31,.68);--sheet:rgba(32,32,36,.76);
+  --bar-solid:#26262B;--panel-solid:#222226;--sheet-solid:#1C1C1F;
+  --m:rgba(37,37,37,.5);
+  --lens:rgba(22,59,102,.88);--lens-danger:rgba(84,28,30,.88);--hover:rgba(255,255,255,.07);
+  --rim-top:rgba(255,255,255,.42);--rim-side:rgba(255,255,255,.10);--rim-bottom:rgba(255,255,255,.20);
+  --glow:rgba(255,255,255,.07);--hair:rgba(0,0,0,.55);
+  --sh-bar:0 .5px 1.5px rgba(0,0,0,.34),0 3px 8px rgba(0,0,0,.34);
+  --sh-float:0 .5px 1.5px rgba(0,0,0,.36),0 8px 18px rgba(0,0,0,.52);
+  --sh-panel:0 .5px 1.5px rgba(0,0,0,.30),0 7px 18px rgba(0,0,0,.38);
+  --seg:#28282D;--seg-active:#3A3A41;--contrast-line:rgba(255,255,255,.70);
+}
+*{box-sizing:border-box}
+body{margin:0;padding:20px;background:#d9dbe0;color:#1c1c1e;font:13px/1.35 -apple-system,"SF Pro Text",Inter,"Liberation Sans",Arial,sans-serif}
+[data-theme=dark] body{background:#2b2c31;color:#f5f5f7}
+h1{font-size:19px;margin:0 0 4px}h2{font-size:14px;margin:26px 0 8px}p{margin:0 0 10px;max-width:76ch}
+.controls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 16px}
+.controls button{font:inherit;font-weight:600;border:1px solid rgba(128,128,128,.4);background:transparent;color:inherit;border-radius:14px;padding:4px 12px;cursor:pointer}
+.controls button[aria-pressed=true]{background:#0671E3;color:#fff;border-color:transparent}
+
+/* Schreibtisch und Fenster */
+.desk{position:relative;width:1180px;height:740px;border-radius:14px;overflow:hidden;--wall:
+  radial-gradient(520px 380px at 6% 14%,#ff8a4c 0,transparent 70%),radial-gradient(560px 460px at 12% 78%,#3558d8 0,transparent 72%),
+  radial-gradient(520px 460px at 88% 18%,#19a38c 0,transparent 70%),linear-gradient(140deg,#f3b562,#7e4fd0 60%,#1f3b73);background:var(--wall)}
+.win{position:absolute;left:20px;top:20px;width:1140px;height:700px;border-radius:10px;background:var(--canvas);color:var(--text);overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.4)}
+
+/* Glas: Material (Annahme) + Tönung in ::before, Kante und Saum in ::after, Schatten nur außen */
+.glass{position:absolute;z-index:0;box-shadow:0 0 0 .5px var(--hair),var(--shadow,var(--sh-bar))}
+.glass::before,.glass::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none}
+.glass::before{z-index:-1;background:linear-gradient(var(--tint),var(--tint)),linear-gradient(var(--m),var(--m));-webkit-backdrop-filter:blur(22px) saturate(1.8);backdrop-filter:blur(22px) saturate(1.8)}
+.glass::after{padding:1px;background:linear-gradient(var(--rim-top),var(--rim-side) var(--rim-len,46%),var(--rim-side) calc(100% - var(--rim-len,46%)),var(--rim-bottom));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.glow{position:absolute;inset:1px;border-radius:inherit;box-shadow:inset 0 0 4px var(--glow);pointer-events:none}
+.bar{--tint:var(--bar);--solid:var(--bar-solid)}.panel{--tint:var(--panel);--solid:var(--panel-solid);--shadow:var(--sh-panel);--rim-len:22px}
+.sheet{--tint:var(--sheet);--solid:var(--sheet-solid);--shadow:var(--sh-float);--rim-len:24px}
+.float{--shadow:var(--sh-float)}
+[data-glass=solid] .glass::before,[data-glass=contrast] .glass::before{background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}
+[data-glass=solid] .glass::after{background:var(--line)}[data-glass=solid] .glow,[data-glass=contrast] .glow{display:none}
+[data-glass=contrast] .glass::after{background:var(--contrast-line)}
+[data-glass=solid] .glass{box-shadow:var(--shadow,var(--sh-bar))}
+
+/* Seitenleiste: hinter ihr liegt der Schreibtisch (behindWindow) */
+.sidebar{left:12px;top:12px;bottom:12px;width:232px;border-radius:22px;overflow:visible}
+.wall{position:absolute;inset:0;border-radius:inherit;overflow:hidden;z-index:-2}
+.wall i{position:absolute;left:-52px;top:-52px;width:1220px;height:780px;background:var(--wall)}
+[data-glass=solid] .wall,[data-glass=contrast] .wall{display:none}
+.sb{position:absolute;inset:0;padding:0 11px;overflow:hidden;border-radius:inherit}
+.head{display:flex;align-items:center;gap:8px;height:54px;padding:0 5px;font-weight:700;font-size:15px}
+.dots{display:flex;gap:8px;margin-right:6px}.dots i{width:12px;height:12px;border-radius:6px;background:#ff5f57}.dots i+i{background:#febc2e}.dots i+i+i{background:#28c840}
+.head b{flex:1}.head button{all:unset;cursor:pointer;width:28px;height:28px;display:grid;place-items:center;color:var(--on-glass)}
+.nav{position:relative;list-style:none;margin:0;padding:0}
+.nav li{position:relative;z-index:1;display:flex;align-items:center;height:36px;margin-bottom:2px;padding:0 10px 0 15px;gap:14px;font-weight:500;border-radius:11px;cursor:pointer}
+.nav li i{width:16px;height:16px;border-radius:5px;border:1.5px solid var(--on-glass)}
+.nav li span{margin-left:auto;color:var(--on-glass);font-size:12px}
+.nav li.on{color:var(--accent-on-glass);font-weight:600}.nav li.on i{border-color:var(--accent-on-glass)}.nav li.on span{color:var(--accent-on-glass)}
+.nav li:not(.on):hover{background:var(--hover)}
+.marker{position:absolute;left:0;top:0;border-radius:11px;background:var(--lens);z-index:0}
+.sec{height:21px;margin:10px 0 0;padding:8px 10px 0;border-top:1px solid var(--line);height:34px;font-size:11.5px;font-weight:600;color:var(--on-glass)}
+
+/* Arbeitsbereich */
+.work{position:absolute;left:256px;right:0;top:0;bottom:0}
+.scroll{position:absolute;inset:0;overflow:auto;padding:62px 20px 90px;scrollbar-width:thin}
+.edge{position:absolute;left:0;right:8px;top:0;height:72px;pointer-events:none;background:linear-gradient(color-mix(in srgb,var(--canvas) 94%,transparent),color-mix(in srgb,var(--canvas) 66%,transparent) 42%,color-mix(in srgb,var(--canvas) 28%,transparent) 76%,transparent)}
+[data-glass=solid] .edge,[data-glass=contrast] .edge{background:linear-gradient(var(--canvas) 56px,transparent)}
+h3{font-size:28px;letter-spacing:-.8px;margin:6px 0 0}.sub{color:var(--text2);font-size:12px;margin:0 0 14px}
+.chips{display:flex;gap:7px;margin:0 0 16px}.chips b{background:var(--pill);border-radius:15px;padding:6px 11px;font-weight:500}.chips b:first-child{background:var(--pill-active);color:var(--pill-active-text);font-weight:600}
+.cards{display:grid;grid-template-columns:repeat(4,190px);gap:19px}
+.card{cursor:pointer}.sheetpaper{height:250px;border-radius:14px;background:#fff;color:#222;box-shadow:0 2px 5px rgba(0,0,0,.1);padding:18px 16px;position:relative;overflow:hidden;font-size:6.5px;line-height:1.7}
+.sheetpaper::before{content:"";position:absolute;left:0;right:0;top:0;height:5px;background:var(--c)}
+.sheetpaper b{display:block;color:var(--c);font-size:8px}.sheetpaper strong{display:block;margin:20px 0 10px;font-size:9px}
+.photo{background:linear-gradient(160deg,#101418,#27323a 60%,#0a0c0e);color:#dfe6ea}
+.card h4{margin:9px 2px 2px;font-size:13px}.card small{margin:0 2px;color:var(--text2)}
+
+/* Leisten */
+.top{height:34px;top:11px;border-radius:17px;display:flex;align-items:center;font-weight:500;font-size:12.5px;white-space:nowrap}
+.press{transition:none;cursor:pointer}
+.ic{position:relative;z-index:1;width:28px;height:28px;border-radius:14px;display:grid;place-items:center;color:var(--on-glass);cursor:pointer}
+.ic.on{color:var(--accent-on-glass)}
+.cta{position:absolute;top:11px;height:34px;border-radius:17px;background:var(--accent);color:#fff;font-weight:600;font-size:12.5px;display:flex;align-items:center;padding:0 15px;box-shadow:inset 0 1px 0 rgba(255,255,255,.42),inset 0 -1px 0 rgba(255,255,255,.16),var(--sh-bar)}
+.bulk{left:50%;margin-left:-330px;bottom:16px;width:660px;height:52px;border-radius:26px;display:flex;align-items:center;gap:6px;padding:0 11px 0 20px;font-weight:500;font-size:12.5px}
+.bulk{white-space:nowrap}.bulk .n{font-weight:700;line-height:1.25}.bulk .n a{display:block;color:var(--accent-on-glass);font-weight:600;font-size:11.5px}
+.bulk .g{padding:8px 10px;border-radius:17px}.bulk .p,.bulk .d{height:34px;border-radius:17px;padding:0 14px;display:flex;align-items:center;font-weight:600}
+.bulk .p{background:var(--accent);color:#fff}.bulk .d{background:var(--lens-danger);color:var(--danger-on-glass)}
+.vline{width:1px;height:24px;background:var(--line)}
+.toast{left:50%;margin-left:-120px;top:66px;width:240px;height:36px;border-radius:18px;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:12.5px}
+.pop{right:180px;top:54px;width:270px;border-radius:14px;padding:10px}
+.pop .f{height:32px;border-radius:16px;background:var(--surface);border:1px solid var(--accent);padding:7px 12px;color:var(--on-glass);margin-bottom:8px}
+.pop .r{height:30px;display:flex;align-items:center;gap:9px;padding:0 10px;border-radius:8px}.pop .r:nth-child(3){background:var(--lens);color:var(--accent-on-glass);font-weight:600}
+.pop .r i{width:8px;height:8px;border-radius:4px;background:var(--c)}
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.18)}
+.dlg{left:50%;margin-left:-210px;top:240px;width:420px;border-radius:24px;padding:16px;}
+.dlg h4{margin:4px 0 4px 52px;font-size:17px}.dlg p{margin:0 0 18px 52px;color:var(--on-glass);font-size:12.5px}
+.dlg .ico{position:absolute;left:16px;top:16px;width:36px;height:36px;border-radius:18px;background:var(--lens-danger);color:var(--danger-on-glass);display:grid;place-items:center;font-weight:700}
+.dlg .row{display:flex;justify-content:flex-end;gap:8px}.dlg .row span{height:32px;border-radius:16px;display:flex;align-items:center;padding:0 15px;font-weight:600;background:var(--pill)}
+.dlg .row span+span{background:#D93025;color:#fff}
+
+/* Detail */
+.viewer{position:absolute;left:14px;right:16px;top:64px;bottom:14px;border-radius:22px;background:var(--viewer);overflow:hidden;border:1px solid var(--line)}
+.page{position:absolute;left:110px;top:18px;width:560px;height:800px;background:#fff;color:#1c1c1e;box-shadow:0 7px 13px rgba(0,0,0,.12);padding:46px;font-size:12px;line-height:1.7}
+.page::before{content:"";position:absolute;left:0;right:0;top:0;height:13px;background:#D9480F}
+.page b{color:#D9480F;font-size:18px}.page strong{display:block;font-size:20px;margin:60px 0 26px}
+.page .black{height:120px;background:#0b0d10;color:#8fa1ad;margin:18px 0;padding:14px;border-radius:4px}
+.insp{right:10px;top:10px;bottom:10px;width:312px;border-radius:12px;padding:16px;font-size:12.5px}
+.insp h5{margin:0 0 6px;font-size:11.5px;color:var(--on-glass);font-weight:600}.insp h4{margin:0 0 14px;font-size:16px}
+.insp div.k{display:flex;justify-content:space-between;height:34px;align-items:center;color:var(--on-glass)}.insp div.k b{color:var(--text)}
+.insp .tag{display:inline-block;background:var(--pill);border-radius:13px;padding:4px 11px;margin:0 6px 6px 0;font-weight:500}
+.insp .btn{display:inline-block;background:var(--lens);color:var(--accent-on-glass);font-weight:600;border-radius:13px;padding:4px 11px}
+.zoom{left:50%;margin-left:-250px;bottom:18px;height:38px;border-radius:19px;padding:0 5px;display:flex;align-items:center;font-size:12.5px}
+.zoom b{width:56px;text-align:center;font-weight:600}.zoom span{color:var(--on-glass);padding:0 8px 0 12px}
+[data-view=grid] .detail,[data-view=detail] .grid{display:none}
+.lab{display:flex;flex-wrap:wrap;gap:22px;align-items:center;padding:16px;border-radius:16px;background:var(--canvas);color:var(--text)}
+.seg{position:relative;display:flex;gap:2px;height:32px;padding:3px;border-radius:16px;background:var(--seg)}
+.seg span{position:relative;z-index:1;height:26px;padding:4px 14px;font-weight:500;color:var(--text2);cursor:pointer}.seg span.on{color:var(--text)}
+.seg .marker{background:var(--seg-active);border-radius:13px;box-shadow:0 1px 2px rgba(0,0,0,.14)}
+table{border-collapse:collapse;font-size:12px}td,th{text-align:left;padding:4px 14px 4px 0;border-bottom:1px solid rgba(128,128,128,.3)}
+</style>
+</head>
+<body>
+<h1>Glas-Entwurf für Paperless (macOS 10.15)</h1>
+<p>Erfundene Inhalte. Das Systemmaterial ist angenähert: Es deckt hier 50 % ab, was die Untergrenze der Kontrastrechnung ist. Echtes <code>NSVisualEffectView</code> deckt vermutlich mehr und wirkt ruhiger.</p>
+<div class="controls" id="controls">
+  <button data-set="theme:light">Hell</button><button data-set="theme:dark">Dunkel</button>
+  <button data-set="glass:glass">Glas</button><button data-set="glass:solid">Transparenz reduziert / ⌥⌘G</button><button data-set="glass:contrast">Kontrast erhöht</button>
+  <button data-set="motion:full">Bewegung</button><button data-set="motion:reduced">Bewegung reduziert</button>
+  <button data-set="view:grid">Raster</button><button data-set="view:detail">Dokument</button>
+  <button data-toggle="bulk">Sammelleiste</button><button data-toggle="toast">Toast</button><button data-toggle="pop">Popover</button><button data-toggle="dlg">Dialog</button><button data-toggle="insp">Inspektor</button>
+</div>
+<div class="desk"><div class="win">
+  <div class="work" id="work">
+    <div class="grid">
+      <div class="scroll" id="scroll"><h3>Alle Dokumente</h3><p class="sub">12 Dokumente</p>
+        <div class="chips"><b>Alle Typen</b><b>Rechnung</b><b>Bescheid</b><b>Vertrag</b></div><div class="cards" id="cards"></div></div>
+      <div class="edge"></div>
+    </div>
+    <div class="detail">
+      <div class="viewer" id="viewer"><div class="page"><b>Elektro Kästner GmbH</b><strong>Handwerkerrechnung Herdanschluss</strong>Leistungsdatum: diese Woche. Arbeitszeit 1,5 Std. inkl. Anfahrt und Material. Dieses Dokument ist frei erfunden.<div class="black">Dunkler Scan als Härtefall für die Lesbarkeit der Leiste</div>Sie können den Text markieren, vergrößern und durch die Seiten blättern.<div class="black" style="height:210px;margin-top:70px">Zweiter dunkler Bereich, der unter der schwebenden Leiste liegt</div></div>
+        <div class="glass bar float zoom"><i class="glow"></i><span class="ic press" style="padding:0">−</span><b>93 %</b><span class="ic press" style="padding:0">+</span><i class="vline" style="height:16px;margin-left:10px"></i><span>Seite 1 von 2</span><span class="ic press" style="padding:0">⛶</span></div>
+        <div class="glass panel insp" id="insp"><i class="glow"></i><h5>Titel</h5><h4>Handwerkerrechnung Herdanschluss</h4><h5>Informationen</h5>
+          <div class="k">Korrespondent<b>Elektro Kästner</b></div><div class="k">Dokumenttyp<b>Rechnung</b></div><div class="k">Ausgestellt<b>22.12.2026</b></div><div class="k">Archivnummer<b>413</b></div>
+          <h5 style="margin-top:18px">Tags</h5><span class="tag">Steuer 2026</span><span class="tag">Wohnung</span><span class="btn press">+ Tag</span></div>
+      </div>
+    </div>
+    <div class="glass bar top" style="left:16px;padding:3px"><i class="glow"></i><span class="ic press">‹</span><span class="ic press" style="opacity:.4">›</span></div>
+    <div class="grid">
+      <div class="glass bar top" style="right:354px;width:230px;padding:0 13px;color:var(--on-glass)"><i class="glow"></i>⌕ &nbsp; Suchen</div>
+      <div class="glass bar top" style="right:312px;width:34px;padding:3px"><i class="glow"></i><span class="ic press">♢</span></div>
+      <div class="glass bar top" id="toggle" style="right:240px;padding:3px;gap:2px"><i class="glow"></i><i class="marker"></i><span class="ic on">▦</span><span class="ic">≡</span></div>
+      <div class="glass bar top press" style="right:134px;padding:0 14px" id="select"><i class="glow"></i>Auswählen</div>
+      <div class="cta press" style="right:20px">Hochladen</div>
+    </div>
+    <div class="glass bar float bulk" id="bulk"><i class="glow"></i><div class="n">3 ausgewählt<a>Alle auswählen</a></div><i class="vline"></i><span class="g">Tags</span><span class="g">Korrespondent</span><span class="g">Dokumenttyp</span><span class="p press">Zusammenführen</span><span class="d press">Papierkorb</span><i class="vline" style="margin-left:auto"></i><span class="ic press">✕</span></div>
+    <div class="glass bar float toast" id="toast"><i class="glow"></i>Änderungen gespeichert.</div>
+    <div class="glass sheet pop" id="pop"><i class="glow"></i><div class="f">Tag suchen</div><div class="r"><i style="--c:#D9480F"></i>Steuer 2026</div><div class="r"><i style="--c:#1B7F4B"></i>Wohnung</div><div class="r"><i style="--c:#7048E8"></i>Versicherung</div></div>
+  </div>
+  <div class="glass panel sidebar" id="sidebar"><div class="wall"><i></i></div><i class="glow"></i><div class="sb">
+    <div class="head"><span class="dots"><i></i><i></i><i></i></span><b>Paperless</b><button id="collapse" aria-label="Seitenleiste">▯</button></div>
+    <ul class="nav" id="nav"><i class="marker"></i><li><i></i>Startseite</li><li><i></i>Posteingang<span>3</span></li><li class="on"><i></i>Alle Dokumente</li></ul>
+    <div class="sec">Studium</div><ul class="nav"><li><i></i>Kalender</li><li><i></i>Termine</li><li><i></i>Probleme<span>3</span></li></ul>
+    <div class="sec">Favoriten</div><ul class="nav"><li><i></i>Steuerbelege 2026<span>5</span></li><li><i></i>Verträge<span>3</span></li></ul></div></div>
+  <div id="dlg"><div class="dim"></div><div class="glass sheet dlg"><i class="glow"></i><i class="ico">!</i><h4>Dokument löschen?</h4><p>„Beispielrechnung“ wird in den Papierkorb verschoben.</p><div class="row"><span class="press">Abbrechen</span><span class="press">Löschen</span></div></div></div>
+</div></div>
+
+<h2>Umschalter und Federn</h2>
+<div class="lab"><div class="seg" id="seg"><i class="marker"></i><span class="on">Datum ↓</span><span>Name</span><span>Typ</span></div><canvas id="curves" width="620" height="150" style="width:310px;height:75px"></canvas><span>Blau: Marker · Grün: Erscheinen · Orange: Hülle</span></div>
+<h2>Federn</h2>
+<table id="springs"><tr><th>Name</th><th>response</th><th>Dämpfung</th><th>stiffness</th><th>damping</th><th>ruht nach</th></tr></table>
+<script>
+const root=document.documentElement,$=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const SPRINGS={marker:[.28,.86],appear:[.36,.80],shell:[.42,.92]},FADE=140;
+const cards=[['Stadtwerke Musterstadt','Jahresabrechnung Strom','#7c5a3c'],['Elektro Kästner GmbH','Handwerkerrechnung','#d9480f'],['Praxis Dr. Bergmann','Befundbericht','#7048e8'],['Scan','Dunkler Fotoscan','#0b7285'],['Hausverwaltung','Nebenkosten','#1b7f4b'],['Nordstern','Police 774-B','#1c4e80'],['Finanzamt Mitte','Steuerbescheid','#5c6670'],['Scan','Kassenbon','#c92a2a'],['Stadtwerke','Abschlag Q4','#7c5a3c'],['Praxis','Impfbescheinigung','#7048e8'],['Hausverwaltung','Mietvertrag','#1b7f4b'],['Nordstern','Haftpflicht','#1c4e80']];
+$('#cards').innerHTML=cards.map(([a,b,c])=>`<div class="card"><div class="sheetpaper ${a==='Scan'?'photo':''}" style="--c:${c}"><b>${a}</b><strong>${b}</strong>Leistungsdatum: diese Woche. Arbeitszeit 1,5 Std. inkl. Anfahrt und Material.<br><br>Dieses Dokument ist ein frei erfundenes Beispiel und enthält keine echten Daten.</div><h4>${b}</h4><small>22.12.2026</small></div>`).join('');
+function params([r,z]){const w=2*Math.PI/r;return{w,z,k:w*w,c:2*z*w}}
+function step(s,t,v0=0){const{w,z}=params(s),d=w*Math.sqrt(1-z*z),e=Math.exp(-z*w*t);return 1-e*(Math.cos(d*t)+(z*w-v0)/d*Math.sin(d*t))}
+function settle(s){const{w,z}=params(s);return Math.log(1000)/(z*w)}
+/* Startet immer beim sichtbaren Wert und ist deshalb mitten im Lauf umkehrbar. */
+function spring(el,from,to,name,done){
+  if(root.dataset.motion==='reduced'){done&&done();return}
+  el._a&&el._a.cancel();const s=SPRINGS[name],T=settle(s),n=Math.ceil(T*60),f=[];
+  for(let i=0;i<=n;i++){const p=step(s,i/n*T),o={};for(const k in to)o[k]=to[k](from[k]+(to[k].end-from[k])*p);f.push(o)}
+  el._a=el.animate(f,{duration:T*1000});el._a.onfinish=()=>{el._a=null;done&&done()}}
+const px=e=>Object.assign(v=>v+'px',{end:e});
+function moveMarker(host,item,animated){const m=host.querySelector('.marker'),v=getComputedStyle(m),was=[m.offsetLeft,m.offsetTop,m.offsetWidth,m.offsetHeight];
+  const live=m._a?[parseFloat(v.left),parseFloat(v.top),parseFloat(v.width),parseFloat(v.height)]:was;
+  Object.assign(m.style,{left:item.offsetLeft+'px',top:item.offsetTop+'px',width:item.offsetWidth+'px',height:item.offsetHeight+'px'});
+  if(animated)spring(m,{left:live[0],top:live[1],width:live[2],height:live[3]},{left:px(item.offsetLeft),top:px(item.offsetTop),width:px(item.offsetWidth),height:px(item.offsetHeight)},'marker')}
+function picker(host,sel){host.querySelectorAll(sel).forEach(i=>i.onclick=()=>{host.querySelectorAll(sel).forEach(x=>x.classList.toggle('on',x===i));moveMarker(host,i,true)});moveMarker(host,host.querySelector('.on'),false)}
+/* Erscheinen: Deckkraft 140 ms, Maßstab 0,94 → 1 und Weg als Feder. */
+function present(el,on,dy){const v=getComputedStyle(el),hidden=el.hidden,o=hidden?0:+v.opacity,m=hidden?null:new DOMMatrix(v.transform);el._f&&el._f.cancel();
+  const s0=m?m.a:.94,y0=m?m.f:dy;if(on)el.hidden=false;el.style.pointerEvents=on?'':'none';
+  if(root.dataset.motion==='reduced'){el.hidden=!on;return}
+  el._f=el.animate([{opacity:o},{opacity:on?1:0}],{duration:FADE*Math.abs((on?1:0)-o)||1,easing:'ease-out',fill:'forwards'});
+  if(on){el._f.onfinish=()=>el._f.cancel();const T=step;el._a&&el._a.cancel();const n=30,sp=SPRINGS.appear,D=settle(sp),f=[];for(let i=0;i<=n;i++){const p=T(sp,i/n*D);f.push({transform:`translateY(${y0*(1-p)}px) scale(${s0+(1-s0)*p})`})}el._a=el.animate(f,{duration:D*1000})}
+  else el._f.onfinish=()=>{el.hidden=true;el._f.cancel()}}
+const shown={bulk:[1,8],toast:[0,-8],pop:[0,-6],dlg:[0,-8],insp:[1,0]};
+for(const k in shown)$('#'+k).hidden=!shown[k][0];
+document.head.insertAdjacentHTML('beforeend','<style>[hidden]{display:none!important}</style>');
+function sync(){$$('#controls button').forEach(b=>{if(b.dataset.set){const[k,v]=b.dataset.set.split(':');b.setAttribute('aria-pressed',root.dataset[k]===v)}else b.setAttribute('aria-pressed',!!shown[b.dataset.toggle][0])});$('#bulk').style.display=root.dataset.view==='detail'?'none':''}
+$('#controls').onclick=e=>{const b=e.target;if(b.dataset.set){const[k,v]=b.dataset.set.split(':');root.dataset[k]=v;layout()}else if(b.dataset.toggle){const s=shown[b.dataset.toggle];s[0]=!s[0];present($('#'+b.dataset.toggle),s[0],s[1])}sync()};
+function layout(){moveMarker($('#nav'),$('#nav .on'),false);if(root.dataset.view==='grid')moveMarker($('#toggle'),$('#toggle .on'),false)}
+/* Drücken: höchstens 4 % und nie mehr als 4 pt. */
+addEventListener('pointerdown',e=>{const p=e.target.closest('.press');if(!p)return;const s=Math.max(.96,1-4/p.offsetWidth);p.style.transform=`scale(${s})`;const up=()=>{p.style.transform='';spring(p,{transform:s},{transform:Object.assign(v=>`scale(${v})`,{end:1})},'marker')};addEventListener('pointerup',up,{once:true})});
+/* Dokument wächst aus seiner Karte. */
+$$('.card').forEach(c=>c.onclick=()=>{const a=c.firstChild.getBoundingClientRect();root.dataset.view='detail';sync();const b=$('#viewer').getBoundingClientRect(),s=a.width/b.width,dx=a.x+a.width/2-b.x-b.width/2,dy=a.y+a.height/2-b.y-b.height/2;
+  spring($('#viewer'),{transform:0},{transform:Object.assign(p=>`translate(${dx*(1-p)}px,${dy*(1-p)}px) scale(${s+(1-s)*p})`,{end:1})},'shell');$('#viewer').animate([{opacity:0},{opacity:1}],{duration:FADE})});
+let narrow=false;$('#collapse').onclick=()=>{narrow=!narrow;const s=$('#sidebar'),w=$('#work'),a=s.offsetWidth,b=narrow?68:232;s.style.width=b+'px';w.style.left=b+24+'px';spring(s,{width:a},{width:px(b)},'shell');spring(w,{transform:a-b},{transform:Object.assign(v=>`translateX(${v}px)`,{end:0})},'shell')};
+picker($('#nav'),'li');picker($('#toggle'),'.ic');picker($('#seg'),'span');sync();
+const q=$('#curves').getContext('2d');Object.values(SPRINGS).forEach((s,i)=>{q.strokeStyle=['#0671E3','#16A34A','#D97706'][i];q.lineWidth=3;q.beginPath();for(let x=0;x<=620;x+=4)q.lineTo(x,135-step(s,x/620*.6)*105);q.stroke()});
+$('#springs').insertAdjacentHTML('beforeend',Object.entries(SPRINGS).map(([n,s])=>{const p=params(s);return`<tr><td>${n}</td><td>${s[0]} s</td><td>${s[1]}</td><td>${p.k.toFixed(0)}</td><td>${p.c.toFixed(1)}</td><td>${(settle(s)*1000).toFixed(0)} ms</td></tr>`}).join(''));
+</script>
+</body>
+</html>
