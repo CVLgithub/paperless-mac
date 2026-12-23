@@ -207,20 +207,13 @@ final class LoadedDocumentsTests: XCTestCase {
     func testMessagesAreHonest() {
         XCTAssertEqual(BulkAction.delete.message(for: .done, done: "Weg.")?.text, "Weg.")
         XCTAssertNil(BulkAction.rotate.message(for: .done, done: nil))
-        for action in [BulkAction.edit, .delete, .rotate, .reprocess, .merge, .mergeAsVersions] {
+        for action in [BulkAction.edit, .delete, .rotate, .reprocess, .mergeAsVersions] {
             let failure = action.message(for: .failed("Kein Platz"), done: "Weg.")
             XCTAssertEqual(failure?.isError, true)
             XCTAssertTrue(failure?.text.hasSuffix("nicht") == false && failure?.text.contains("nicht") == true)
             XCTAssertTrue(failure?.text.hasSuffix(": Kein Platz") == true)
             XCTAssertEqual(action.message(for: .unconfirmed, done: "Weg.")?.isError, true)
         }
-    }
-
-    func testMergeFollowsTheOrderOfTheList() {
-        XCTAssertEqual(DocumentSelection.ordered([3, 9, 1, 40], as: [40, 2, 3, 1]), [40, 3, 1, 9])
-        XCTAssertEqual(DocumentSelection.numbered(["A", "B"]), "1. A\n2. B")
-        XCTAssertEqual(DocumentSelection.numbered(["A", "B", "C"], limit: 2), "1. A\n2. B\n3. C")
-        XCTAssertEqual(DocumentSelection.numbered(["A", "B", "C", "D"], limit: 2), "1. A\n2. B\n… und 2 weitere")
     }
 }
 

@@ -20,6 +20,9 @@ enum PDFAnnotationBuilder {
         guard annotation.type?.hasSuffix("FreeText") == true else { return nil }
         let bounds = annotation.bounds
         let color = annotation.fontColor?.usingColorSpace(.sRGB)
+        // PDFKit only knows the size if it finds the font.
+        let size = (annotation.value(forAnnotationKey: .defaultAppearance) as? String).flatMap(PDFTextNote.size(inAppearance:))
+            ?? annotation.font.map { Double($0.pointSize) } ?? PDFTextNote.defaultSize
         return PDFAnnotationRecord(
             id: id,
             pageID: pageID,
@@ -31,7 +34,7 @@ enum PDFAnnotationBuilder {
                 green: Double(color?.greenComponent ?? 0),
                 blue: Double(color?.blueComponent ?? 0)
             ),
-            kind: .freeText(text: annotation.contents ?? "", fontSize: Double(annotation.font?.pointSize ?? 13))
+            kind: .freeText(text: annotation.contents ?? "", fontSize: size)
         )
     }
 

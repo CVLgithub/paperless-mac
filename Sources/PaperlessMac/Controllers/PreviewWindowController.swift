@@ -121,7 +121,7 @@ final class PreviewWindowController: NSWindowController,
     private static let dragPagePasteboardType = NSPasteboard.PasteboardType("de.cvl.paperless-mac.pdf-page-indices")
     private static let sidebarThumbSize = NSSize(width: 220, height: 290)
     private static let editorSidebarWidth: CGFloat = 188
-    private static let editorToolbarHeight: CGFloat = 44
+    private static let viewStripHeight: CGFloat = 40
 
     private static let loaderQueue = DispatchQueue(
         label: "de.cvl.paperless-mac.preview-loader",
@@ -141,7 +141,8 @@ final class PreviewWindowController: NSWindowController,
     private let toolbarView = NSView()
     private let toolbarBottomLine = NSView()
 
-    // Left main toolbar: Page nav + Zoom
+    // Page nav + Zoom: at the left of the toolbar, below the page while editing
+    private let viewStack = NSStackView()
     private let pagePill = SurfacePillGroupView(height: 32)
     private let prevPageButton = PillGroupItemButton(icon: .chevronLeft, iconSize: 12)
     private let nextPageButton = PillGroupItemButton(icon: .chevronRight, iconSize: 12)
@@ -153,38 +154,33 @@ final class PreviewWindowController: NSWindowController,
     private let zoomFitButton = PillGroupItemButton(icon: .fitPage, iconSize: 12)
     private let zoomLabel = NSTextField(labelWithString: "100 %")
 
-    // Right main toolbar: Search (B1) + Match nav + Print + Edit toggle (X6)
-    private let rightToolbarStack = NSStackView()
+    // Search (B1) + Match nav: next to it
+    private let searchStack = NSStackView()
     private let searchField = PillSearchField(placeholder: "Im PDF suchen", shortcutHint: "⌘F", height: 32)
     private let matchCountLabel = NSTextField(labelWithString: "")
     private let matchNavPill = SurfacePillGroupView(height: 32)
     private let prevMatchButton = PillGroupItemButton(icon: .chevronUp, iconSize: 11)
     private let nextMatchButton = PillGroupItemButton(icon: .chevronDown, iconSize: 11)
+    // Right end of the toolbar: Print + Edit toggle (X6)
+    private let rightToolbarStack = NSStackView()
     private let printButton = PillIconButton(icon: .print, title: nil, style: .surface, height: 32, iconSize: 14)
     private let editToggleButton = PillIconButton(icon: .edit, title: "Bearbeiten", style: .surface, height: 32, iconSize: 13.5)
 
-    // Secondary editor toolbar & left page sidebar (lazily populated when Edit Mode first opens)
-    private let editorToolbarView = NSView()
-    private let editorToolbarBottomLine = NSView()
-    private var editorToolbarHeightConstraint: NSLayoutConstraint?
+    // Editor toolbar & left page sidebar (lazily populated when Edit Mode first opens)
+    private var editorToolbar: PDFEditorToolbarView?
+    /// What is shown next to the save button.
+    private var saveStatus: PDFEditorToolbarView.Status?
+    /// Takes over page, zoom and search while the toolbar holds the tools.
+    private let viewStrip = NSView()
+    private let viewStripTopLine = NSView()
+    private var viewStripHeightConstraint: NSLayoutConstraint?
+    private var viewControlConstraints: [NSLayoutConstraint] = []
     private let editorSidebarView = NSView()
     private let editorSidebarRightLine = NSView()
     private var editorSidebarWidthConstraint: NSLayoutConstraint?
     private var isEditorUIBuilt = false
 
     // Lazy editor controls (populated in buildEditorUIIfNeeded)
-    private var toolButtons: [PDFEditorTool: PillGroupItemButton] = [:]
-    private var deleteAnnotationButton: PillIconButton?
-    private var colorSwatchButtons: [PDFEditorColorSwatchButton] = []
-    private var undoButton: PillGroupItemButton?
-    private var redoButton: PillGroupItemButton?
-    private var saveSpinner: NSProgressIndicator?
-    private var saveStatusLabel: NSTextField?
-    private var saveAsNewButton: PillTextButton?
-    private var saveVersionButton: PillTextButton?
-
-    private let versionLabelField = NSTextField()
-
     private var sidebarHeaderLine: NSView?
     private var sidebarInfoLabel: NSTextField?
     private var sidebarSelectAllButton: PillTextButton?
@@ -243,11 +239,31 @@ final class PreviewWindowController: NSWindowController,
     // Active Edit Mode state
     private(set) var isInEditMode: Bool = false
     private var isSaving: Bool = false
+    /// Typed for the next version, until that one is saved.
+    private var versionName = ""
     private var editorHistory: PDFEditorHistory?
     private var editorDocument: PDFEditorDocument?
     private var pageWorker: PDFPageWorker?
-    /// Runs once the current save is through, successful or not.
+    /// Runs once the current upload is through, successful or not.
     private var afterSaving: [() -> Void] = []
+
+    /// A version the server has accepted. Until it is processed, the changes only exist here.
+    private final class SentVersion {
+        let data: Data
+        /// It was sent although the document had changed elsewhere.
+        let replacesNewer: Bool
+
+        init(data: Data, replacesNewer: Bool) {
+            self.data = data
+            self.replacesNewer = replacesNewer
+        }
+    }
+
+    private var sentVersion: SentVersion?
+    /// Runs when the server is done with it; `true` if it is the current file now.
+    private var afterProcessing: [(Bool) -> Void] = []
+    /// Newer changes that follow then. The server might finish the second version before the first one.
+    private var nextSave: (label: String, completions: [(Bool) -> Void])?
     /// Parts that already reached the server before a later one failed. Trying again goes on there.
     private var interruptedUpload: (snapshot: PDFEditorSnapshot, options: PDFEditorNewDocumentOptions, taskIds: [String])?
 
@@ -275,13 +291,22 @@ final class PreviewWindowController: NSWindowController,
 
     var canExport: Bool { !isCleared && window?.attachedSheet == nil }
 
+    /// Also `true` as long as the server is not done with a new version.
     var hasUnsavedChanges: Bool {
         isInEditMode && (editorHistory?.isDirty == true || pdfView.hasPendingText)
     }
 
+    private var hasUnsentChanges: Bool {
+        isInEditMode && (editorHistory?.hasUnsentChanges == true || pdfView.hasPendingText)
+    }
+
+    private var hasSplits: Bool { editorHistory?.current.arrangement.hasSplits == true }
+
     /// `⌘S`: a new version, or the split dialog if the document is to be divided.
-    var canSave: Bool {
-        hasUnsavedChanges && !isSaving && window?.attachedSheet == nil
+    var canSave: Bool { hasSomethingToSave && window?.attachedSheet == nil }
+
+    private var hasSomethingToSave: Bool {
+        hasUnsentChanges && !isSaving && nextSave == nil && !(hasSplits && sentVersion != nil)
     }
 
     var isEditButtonEnabled: Bool { editToggleButton.isEnabled }
@@ -344,7 +369,7 @@ final class PreviewWindowController: NSWindowController,
     @objc func saveDocumentAction() {
         guard canSave else { return }
         pdfView.commitText()
-        if editorHistory?.current.arrangement.hasSplits == true {
+        if hasSplits {
             showSaveSheet()
         } else {
             saveAsNewVersion()
@@ -353,20 +378,25 @@ final class PreviewWindowController: NSWindowController,
 
     /// Asks what to do with unsaved changes and does it. `completion` gets `true` if the window may
     /// close; after a running or chosen save it is called later.
-    func resolveChanges(completion: @escaping (Bool) -> Void) {
+    /// - Parameter isWaiting: The user knows already that the server is not done yet.
+    func resolveChanges(isWaiting: Bool = false, completion: @escaping (Bool) -> Void) {
         if isSaving {
             afterSaving.append { [weak self] in
                 guard let self = self else {
                     completion(true)
                     return
                 }
-                self.resolveChanges(completion: completion)
+                self.resolveChanges(isWaiting: true, completion: completion)
             }
             return
         }
         pdfView.commitText()
         guard hasUnsavedChanges else {
             completion(true)
+            return
+        }
+        if sentVersion != nil, !hasUnsentChanges || nextSave != nil || hasSplits {
+            if isWaiting { waitForServer(completion: completion) } else { askToWait(completion: completion) }
             return
         }
         showWindow(nil)
@@ -377,7 +407,7 @@ final class PreviewWindowController: NSWindowController,
             return
         }
 
-        let hasSplits = editorHistory?.current.arrangement.hasSplits == true
+        let hasSplits = self.hasSplits
         // Without a login the server takes nothing; the work is not lost if it goes into a file.
         let isExpired = state.isSessionExpired
         var question = ConfirmDialog.Question(
@@ -400,12 +430,59 @@ final class PreviewWindowController: NSWindowController,
                 completion(false)
                 showSaveSheet()
             } else {
-                saveAsNewVersion(completion: completion)
+                saveAsNewVersion { [weak self] isSaved in
+                    // Drawing goes on while the server works, so there may be something new.
+                    guard isSaved, let self = self else {
+                        completion(isSaved)
+                        return
+                    }
+                    self.resolveChanges(completion: completion)
+                }
             }
         case .side:
-            completion(true)
+            if sentVersion == nil { completion(true) } else { askToWait(discarding: editorHistory?.current, completion: completion) }
         case .cancel:
             completion(false)
+        }
+    }
+
+    /// - Parameter discarded: Newer changes that have just been given up.
+    private func askToWait(discarding discarded: PDFEditorSnapshot? = nil, completion: @escaping (Bool) -> Void) {
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+        guard window?.attachedSheet == nil else {
+            NSSound.beep()
+            completion(false)
+            return
+        }
+        switch ConfirmDialog.askAndWait(ConfirmDialog.Question(
+            title: "Der Server verarbeitet die neue Version noch",
+            message: "Erst danach sind deine Änderungen an „\(paperlessDocument.displayTitle)“ sicher. Schlägt es fehl, "
+                + "kannst du sie nur in diesem Fenster noch einmal sichern.",
+            confirmTitle: "Warten", sideTitle: "Nicht warten", icon: .clock
+        ), in: window) {
+        case .confirm: waitForServer(discarding: discarded, completion: completion)
+        case .side: completion(true)
+        case .cancel: completion(false)
+        }
+    }
+
+    private func waitForServer(discarding discarded: PDFEditorSnapshot? = nil, completion: @escaping (Bool) -> Void) {
+        // It may have finished while the question was open.
+        guard sentVersion != nil else {
+            resolveChanges(completion: completion)
+            return
+        }
+        afterProcessing.append { [weak self] isSaved in
+            guard isSaved, let self = self else {
+                completion(isSaved)
+                return
+            }
+            if let discarded = discarded, self.editorHistory?.current == discarded, !self.pdfView.hasPendingText {
+                completion(true)
+            } else {
+                self.resolveChanges(completion: completion)
+            }
         }
     }
 
@@ -471,7 +548,8 @@ final class PreviewWindowController: NSWindowController,
 
     func setDemoEditorTool(_ tool: PDFEditorTool, color: PDFAnnotationColor) {
         selectTool(tool)
-        selectColor(color)
+        pdfView.activeColor = color
+        updateEditorToolbarStates()
     }
 
     func selectPagesForDemo(_ indices: [Int]) {
@@ -492,6 +570,21 @@ final class PreviewWindowController: NSWindowController,
     enum DemoPageAction { case selectAll, rotateRight, moveDown, toggleSplit, delete }
 
     func addAnnotationForDemo(_ record: PDFAnnotationRecord) { addAnnotations([record]) }
+
+    /// Writes a note with real events: click, pick a size, type, Return.
+    func writeTextForDemo(_ text: String, size: Double, at point: NSPoint, onPage index: Int) {
+        let remembered = state.preferences.pdfTextSize
+        defer { state.preferences.pdfTextSize = remembered }
+        selectTool(.freeText)
+        dragForDemo(along: [point], onPage: index)
+        selectTextSize(size)
+        guard let input = window?.firstResponder as? NSTextView else { return }
+        input.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        input.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    }
+
+    /// Size of the text the toolbar is about.
+    var demoTextSize: Double? { editorToolbar?.state.textSize }
 
     /// Page numbers of the opened file in the order of the editor, of the viewer and of the previews.
     var demoPageOrders: (model: [Int], viewer: [Int], previews: [Int]) {
@@ -534,10 +627,14 @@ final class PreviewWindowController: NSWindowController,
         send(.leftMouseUp, last)
     }
 
-    /// Selects what lies at a point of a page and presses ⌫.
-    func deleteAnnotationForDemo(at point: NSPoint, onPage index: Int) {
+    func selectAnnotationForDemo(at point: NSPoint, onPage index: Int) {
         selectTool(.select)
         dragForDemo(along: [point], onPage: index)
+    }
+
+    /// Selects what lies at a point of a page and presses ⌫.
+    func deleteAnnotationForDemo(at point: NSPoint, onPage index: Int) {
+        selectAnnotationForDemo(at: point, onPage: index)
         guard pdfView.selectedAnnotationID != nil, let window = window, let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}",
@@ -554,6 +651,9 @@ final class PreviewWindowController: NSWindowController,
         saveAsNewVersion(completion: completion)
     }
 
+    /// Accepted by the server, but not processed yet.
+    var isProcessingVersion: Bool { sentVersion != nil }
+
     func splitForDemo(deleteOriginal: Bool) {
         uploadNewDocuments(PDFEditorNewDocumentOptions(
             baseTitle: paperlessDocument.displayTitle, copyMetadata: true, deleteOriginal: deleteOriginal
@@ -567,12 +667,44 @@ final class PreviewWindowController: NSWindowController,
         return "\(content.hitTest(location).map { String(describing: type(of: $0)) } ?? "nil") at \(location)"
     }
 
+    /// Whether the bars show everything in full in the smallest window, even with all there is to show.
     var demoToolbarFits: Bool {
-        window?.layoutIfNeeded()
-        return [editorToolbarView, editorSidebarView.subviews.first { $0 !== editorSidebarRightLine } ?? editorSidebarView]
-            .allSatisfy { view in
-                !view.bounds.isEmpty && view.subviews.allSatisfy { view.bounds.contains($0.frame) }
+        guard let window = window, let toolbar = editorToolbar else { return false }
+        let frame = window.frame
+        window.setFrame(NSRect(origin: frame.origin, size: window.minSize), display: true)
+        let matches = (text: matchCountLabel.stringValue, isHidden: matchCountLabel.isHidden, hasNav: !matchNavPill.isHidden)
+        matchCountLabel.stringValue = "128 / 1024"
+        matchCountLabel.isHidden = false
+        matchNavPill.isHidden = false
+        defer {
+            matchCountLabel.stringValue = matches.text
+            matchCountLabel.isHidden = matches.isHidden
+            matchNavPill.isHidden = !matches.hasNav
+            updateEditorToolbarStates()
+            window.setFrame(frame, display: true)
+            window.layoutIfNeeded()
+        }
+        func fits(_ bar: NSView) -> Bool {
+            let shown = bar.subviews.filter { !$0.isHidden && $0.bounds.height > 1 }.sorted { $0.frame.minX < $1.frame.minX }
+            return !bar.bounds.isEmpty && shown.allSatisfy { bar.bounds.contains($0.frame) }
+                && zip(shown, shown.dropFirst()).allSatisfy { $0.frame.maxX <= $1.frame.minX }
+        }
+        var fullest = toolbar.state
+        fullest.tool = .freeText
+        fullest.color = .blue
+        fullest.textSize = 11.5
+        fullest.hasSelection = true
+        fullest.partCount = 12
+        for status in [nil, Self.isMakingPDF, Self.isUploading(), Self.isUploading(part: 11, of: 12), Self.isSavedNow] {
+            fullest.status = status
+            toolbar.show(fullest)
+            window.layoutIfNeeded()
+            guard window.frame.width <= window.minSize.width, toolbar.demoFits, fits(toolbarView), fits(viewStrip) else {
+                return false
             }
+        }
+        let sidebar = editorSidebarView.subviews.first { $0 !== editorSidebarRightLine } ?? editorSidebarView
+        return !sidebar.bounds.isEmpty && sidebar.subviews.allSatisfy { sidebar.bounds.contains($0.frame) }
     }
 
     // MARK: - NSWindowDelegate
@@ -581,7 +713,7 @@ final class PreviewWindowController: NSWindowController,
         pdfView.commitText()
         guard isSaving || hasUnsavedChanges else { return true }
         resolveChanges { [weak self] isResolved in
-            if isResolved { self?.close() }
+            if isResolved, self?.isCleared == false { self?.close() }
         }
         return false
     }
@@ -606,14 +738,15 @@ final class PreviewWindowController: NSWindowController,
         toolbarBottomLine.translatesAutoresizingMaskIntoConstraints = false
         toolbarView.addSubview(toolbarBottomLine)
 
-        // Left toolbar stack
-        let leftStack = NSStackView()
-        leftStack.orientation = .horizontal
-        leftStack.alignment = .centerY
-        leftStack.spacing = 8
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
-        toolbarView.addSubview(leftStack)
+        for stack in [viewStack, searchStack, rightToolbarStack] {
+            stack.orientation = .horizontal
+            stack.alignment = .centerY
+            stack.spacing = 8
+            stack.detachesHiddenViews = true
+            stack.translatesAutoresizingMaskIntoConstraints = false
+        }
 
+        // Page and zoom
         pagePill.setAccessibilityLabel("Seitennavigation")
         pagePill.translatesAutoresizingMaskIntoConstraints = false
         prevPageButton.toolTip = "Vorherige Seite"
@@ -627,12 +760,12 @@ final class PreviewWindowController: NSWindowController,
         nextPageButton.target = self
         nextPageButton.action = #selector(nextPage)
         pagePill.addItem(nextPageButton)
-        leftStack.addArrangedSubview(pagePill)
+        viewStack.addArrangedSubview(pagePill)
 
         pageLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         pageLabel.textColor = RedesignTheme.textSecondary
         pageLabel.setContentHuggingPriority(.required, for: .horizontal)
-        leftStack.addArrangedSubview(pageLabel)
+        viewStack.addArrangedSubview(pageLabel)
 
         zoomPill.setAccessibilityLabel("Zoom")
         zoomPill.translatesAutoresizingMaskIntoConstraints = false
@@ -653,21 +786,14 @@ final class PreviewWindowController: NSWindowController,
         zoomFitButton.target = self
         zoomFitButton.action = #selector(zoomFit)
         zoomPill.addItem(zoomFitButton)
-        leftStack.addArrangedSubview(zoomPill)
+        viewStack.addArrangedSubview(zoomPill)
 
         zoomLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         zoomLabel.textColor = RedesignTheme.textSecondary
         zoomLabel.setContentHuggingPriority(.required, for: .horizontal)
-        leftStack.addArrangedSubview(zoomLabel)
+        viewStack.addArrangedSubview(zoomLabel)
 
-        // Right toolbar stack: Search · Match Count · Match Nav · Print · Bearbeiten (X6)
-        rightToolbarStack.orientation = .horizontal
-        rightToolbarStack.alignment = .centerY
-        rightToolbarStack.spacing = 8
-        rightToolbarStack.detachesHiddenViews = true
-        rightToolbarStack.translatesAutoresizingMaskIntoConstraints = false
-        toolbarView.addSubview(rightToolbarStack)
-
+        // Search · Match Count · Match Nav
         searchField.onTextChange = { [weak self] query in
             self?.performSearch(query)
         }
@@ -684,12 +810,12 @@ final class PreviewWindowController: NSWindowController,
             self?.clearSearch()
         }
         searchField.translatesAutoresizingMaskIntoConstraints = false
-        rightToolbarStack.addArrangedSubview(searchField)
+        searchStack.addArrangedSubview(searchField)
 
         matchCountLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
         matchCountLabel.textColor = RedesignTheme.textSecondary
         matchCountLabel.isHidden = true
-        rightToolbarStack.addArrangedSubview(matchCountLabel)
+        searchStack.addArrangedSubview(matchCountLabel)
 
         matchNavPill.setAccessibilityLabel("Suchtreffer durchblättern")
         matchNavPill.isHidden = true
@@ -705,8 +831,10 @@ final class PreviewWindowController: NSWindowController,
         nextMatchButton.target = self
         nextMatchButton.action = #selector(selectNextMatch)
         matchNavPill.addItem(nextMatchButton)
-        rightToolbarStack.addArrangedSubview(matchNavPill)
+        searchStack.addArrangedSubview(matchNavPill)
 
+        // Print · Bearbeiten (X6), which stays in its place while editing
+        toolbarView.addSubview(rightToolbarStack)
         printButton.toolTip = "Drucken (⌘P)"
         printButton.setAccessibilityLabel("Drucken")
         printButton.target = self
@@ -722,16 +850,6 @@ final class PreviewWindowController: NSWindowController,
         editToggleButton.isEnabled = false
         editToggleButton.translatesAutoresizingMaskIntoConstraints = false
         rightToolbarStack.addArrangedSubview(editToggleButton)
-
-        // Editor secondary toolbar shell (0 pt tall until Edit Mode opens)
-        editorToolbarView.wantsLayer = true
-        editorToolbarView.isHidden = true
-        editorToolbarView.translatesAutoresizingMaskIntoConstraints = false
-        rootView.addSubview(editorToolbarView)
-
-        editorToolbarBottomLine.wantsLayer = true
-        editorToolbarBottomLine.translatesAutoresizingMaskIntoConstraints = false
-        editorToolbarView.addSubview(editorToolbarBottomLine)
 
         // Body container holding optional left page sidebar + main viewer area
         bodyContainer.wantsLayer = true
@@ -751,6 +869,14 @@ final class PreviewWindowController: NSWindowController,
         viewerContainer.translatesAutoresizingMaskIntoConstraints = false
         bodyContainer.addSubview(viewerContainer)
 
+        viewStrip.wantsLayer = true
+        viewStrip.isHidden = true
+        viewStrip.translatesAutoresizingMaskIntoConstraints = false
+        viewerContainer.addSubview(viewStrip)
+        viewStripTopLine.wantsLayer = true
+        viewStripTopLine.translatesAutoresizingMaskIntoConstraints = false
+        viewStrip.addSubview(viewStripTopLine)
+
         pdfView.displayMode = .singlePageContinuous
         pdfView.displaysPageBreaks = true
         pdfView.pageShadowsEnabled = true
@@ -764,6 +890,7 @@ final class PreviewWindowController: NSWindowController,
         pdfView.onSelectionChanged = { [weak self] in self?.updateEditorToolbarStates() }
         pdfView.onSelectAllPages = { [weak self] in self?.selectAllPages() }
         pdfView.onTextInput = { [weak self] in self?.updateEditedState() }
+        pdfView.onEndTool = { [weak self] in self?.selectTool(.select) }
         viewerContainer.addSubview(pdfView)
 
         fallbackTextView.isEditable = false
@@ -803,8 +930,8 @@ final class PreviewWindowController: NSWindowController,
         let preferredSearchW = searchField.widthAnchor.constraint(equalToConstant: 196)
         preferredSearchW.priority = NSLayoutConstraint.Priority(rawValue: 260)
 
-        let edToolbarH = editorToolbarView.heightAnchor.constraint(equalToConstant: 0)
-        editorToolbarHeightConstraint = edToolbarH
+        let stripH = viewStrip.heightAnchor.constraint(equalToConstant: 0)
+        viewStripHeightConstraint = stripH
 
         let edSidebarW = editorSidebarView.widthAnchor.constraint(equalToConstant: 0)
         editorSidebarWidthConstraint = edSidebarW
@@ -820,10 +947,6 @@ final class PreviewWindowController: NSWindowController,
             toolbarBottomLine.bottomAnchor.constraint(equalTo: toolbarView.bottomAnchor),
             toolbarBottomLine.heightAnchor.constraint(equalToConstant: 1),
 
-            leftStack.leadingAnchor.constraint(equalTo: toolbarView.leadingAnchor, constant: 14),
-            leftStack.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
-
-            rightToolbarStack.leadingAnchor.constraint(greaterThanOrEqualTo: leftStack.trailingAnchor, constant: 12),
             rightToolbarStack.trailingAnchor.constraint(equalTo: toolbarView.trailingAnchor, constant: -14),
             rightToolbarStack.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
 
@@ -835,17 +958,7 @@ final class PreviewWindowController: NSWindowController,
             printButton.heightAnchor.constraint(equalToConstant: 32),
             editToggleButton.heightAnchor.constraint(equalToConstant: 32),
 
-            editorToolbarView.topAnchor.constraint(equalTo: toolbarView.bottomAnchor),
-            editorToolbarView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-            editorToolbarView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-            edToolbarH,
-
-            editorToolbarBottomLine.leadingAnchor.constraint(equalTo: editorToolbarView.leadingAnchor),
-            editorToolbarBottomLine.trailingAnchor.constraint(equalTo: editorToolbarView.trailingAnchor),
-            editorToolbarBottomLine.bottomAnchor.constraint(equalTo: editorToolbarView.bottomAnchor),
-            editorToolbarBottomLine.heightAnchor.constraint(equalToConstant: 1),
-
-            bodyContainer.topAnchor.constraint(equalTo: editorToolbarView.bottomAnchor),
+            bodyContainer.topAnchor.constraint(equalTo: toolbarView.bottomAnchor),
             bodyContainer.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
             bodyContainer.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
             bodyContainer.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
@@ -868,7 +981,17 @@ final class PreviewWindowController: NSWindowController,
             pdfView.topAnchor.constraint(equalTo: viewerContainer.topAnchor),
             pdfView.leadingAnchor.constraint(equalTo: viewerContainer.leadingAnchor),
             pdfView.trailingAnchor.constraint(equalTo: viewerContainer.trailingAnchor),
-            pdfView.bottomAnchor.constraint(equalTo: viewerContainer.bottomAnchor),
+            pdfView.bottomAnchor.constraint(equalTo: viewStrip.topAnchor),
+
+            viewStrip.leadingAnchor.constraint(equalTo: viewerContainer.leadingAnchor),
+            viewStrip.trailingAnchor.constraint(equalTo: viewerContainer.trailingAnchor),
+            viewStrip.bottomAnchor.constraint(equalTo: viewerContainer.bottomAnchor),
+            stripH,
+
+            viewStripTopLine.topAnchor.constraint(equalTo: viewStrip.topAnchor),
+            viewStripTopLine.leadingAnchor.constraint(equalTo: viewStrip.leadingAnchor),
+            viewStripTopLine.trailingAnchor.constraint(equalTo: viewStrip.trailingAnchor),
+            viewStripTopLine.heightAnchor.constraint(equalToConstant: 1),
 
             fallbackScrollView.topAnchor.constraint(equalTo: viewerContainer.topAnchor, constant: 12),
             fallbackScrollView.leadingAnchor.constraint(equalTo: viewerContainer.leadingAnchor, constant: 12),
@@ -882,8 +1005,30 @@ final class PreviewWindowController: NSWindowController,
             retryButton.centerXAnchor.constraint(equalTo: viewerContainer.centerXAnchor)
         ])
 
+        placeViewControls(belowPage: false)
         applyColors()
         updatePageAndZoomStatus()
+    }
+
+    /// Page, zoom and search are in the toolbar while reading. The tools of the editor need that room.
+    private func placeViewControls(belowPage: Bool) {
+        NSLayoutConstraint.deactivate(viewControlConstraints)
+        let bar = belowPage ? viewStrip : toolbarView
+        bar.addSubview(viewStack)
+        bar.addSubview(searchStack)
+        viewControlConstraints = [
+            viewStack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14),
+            viewStack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            searchStack.leadingAnchor.constraint(greaterThanOrEqualTo: viewStack.trailingAnchor, constant: 12),
+            belowPage
+                ? searchStack.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -14)
+                : searchStack.trailingAnchor.constraint(equalTo: rightToolbarStack.leadingAnchor, constant: -8),
+            searchStack.centerYAnchor.constraint(equalTo: bar.centerYAnchor)
+        ]
+        NSLayoutConstraint.activate(viewControlConstraints)
+        viewStrip.isHidden = !belowPage
+        viewStripHeightConstraint?.constant = belowPage ? Self.viewStripHeight : 0
+        printButton.isHidden = belowPage
     }
 
     // MARK: - Lazy Editor UI Setup (Only created on first click of "Bearbeiten")
@@ -892,138 +1037,18 @@ final class PreviewWindowController: NSWindowController,
         guard !isEditorUIBuilt else { return }
         isEditorUIBuilt = true
 
-        // 1. Secondary Editor Toolbar (Annotation tools · Colors · Undo/Redo · Save actions)
-        let leftGroup = NSStackView()
-        leftGroup.orientation = .horizontal
-        leftGroup.alignment = .centerY
-        leftGroup.spacing = 8
-        leftGroup.translatesAutoresizingMaskIntoConstraints = false
-        editorToolbarView.addSubview(leftGroup)
-
-        let toolsPill = SurfacePillGroupView(height: 30)
-        toolsPill.setAccessibilityLabel("Anmerkungswerkzeuge")
-        let toolDefs: [(PDFEditorTool, VectorIcons.Name, String)] = [
-            (.select, .cursor, "Auswählen & Lesen"),
-            (.freeText, .textTool, "Text-Anmerkung platzieren"),
-            (.highlight, .highlighter, "Textmarker"),
-            (.underline, .underline, "Unterstreichen"),
-            (.ink, .pen, "Freihand zeichnen"),
-            (.square, .rectangle, "Rechteck zeichnen")
-        ]
-        for (tool, icon, tip) in toolDefs {
-            let btn = PillGroupItemButton(icon: icon, iconSize: 13.5)
-            btn.toolTip = tip
-            btn.setAccessibilityLabel(tool.germanTitle)
-            btn.tag = PDFEditorTool.allCases.firstIndex(of: tool) ?? 0
-            btn.target = self
-            btn.action = #selector(toolButtonClicked(_:))
-            toolsPill.addItem(btn)
-            toolButtons[tool] = btn
-        }
-        leftGroup.addArrangedSubview(toolsPill)
-
-        let delAnnBtn = PillIconButton(icon: .trash, title: nil, style: .surface, height: 30, iconSize: 13)
-        delAnnBtn.toolTip = "Markierte Anmerkung löschen (⌫)"
-        delAnnBtn.setAccessibilityLabel("Markierte Anmerkung löschen")
-        delAnnBtn.target = self
-        delAnnBtn.action = #selector(deleteSelectedAnnotationClicked)
-        delAnnBtn.isEnabled = false
-        delAnnBtn.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            delAnnBtn.widthAnchor.constraint(equalToConstant: 30),
-            delAnnBtn.heightAnchor.constraint(equalToConstant: 30)
-        ])
-        deleteAnnotationButton = delAnnBtn
-        leftGroup.addArrangedSubview(delAnnBtn)
-
-        let colorStack = NSStackView()
-        colorStack.orientation = .horizontal
-        colorStack.alignment = .centerY
-        colorStack.spacing = 4
-        for color in PDFAnnotationColor.allCases {
-            let swatch = PDFEditorColorSwatchButton(color: color)
-            swatch.target = self
-            swatch.action = #selector(colorSwatchClicked(_:))
-            colorStack.addArrangedSubview(swatch)
-            colorSwatchButtons.append(swatch)
-        }
-        leftGroup.addArrangedSubview(colorStack)
-
-        let undoPill = SurfacePillGroupView(height: 30)
-        undoPill.setAccessibilityLabel("Widerrufen und Wiederholen")
-        let undoBtn = PillGroupItemButton(icon: .undo, iconSize: 13)
-        undoBtn.toolTip = "Widerrufen (⌘Z)"
-        undoBtn.setAccessibilityLabel("Widerrufen")
-        undoBtn.target = self
-        undoBtn.action = #selector(undoClicked)
-        undoPill.addItem(undoBtn)
-        undoButton = undoBtn
-
-        let redoBtn = PillGroupItemButton(icon: .redo, iconSize: 13)
-        redoBtn.toolTip = "Wiederholen (⇧⌘Z)"
-        redoBtn.setAccessibilityLabel("Wiederholen")
-        redoBtn.target = self
-        redoBtn.action = #selector(redoClicked)
-        undoPill.addItem(redoBtn)
-        redoButton = redoBtn
-        leftGroup.addArrangedSubview(undoPill)
-
-        let rightGroup = NSStackView()
-        rightGroup.orientation = .horizontal
-        rightGroup.alignment = .centerY
-        rightGroup.spacing = 8
-        rightGroup.detachesHiddenViews = true
-        rightGroup.translatesAutoresizingMaskIntoConstraints = false
-        editorToolbarView.addSubview(rightGroup)
-
-        let spinner = NSProgressIndicator()
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isHidden = true
-        saveSpinner = spinner
-        rightGroup.addArrangedSubview(spinner)
-
-        let status = NSTextField(labelWithString: "")
-        status.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        status.textColor = RedesignTheme.textSecondary
-        status.isHidden = true
-        saveStatusLabel = status
-        rightGroup.addArrangedSubview(status)
-
-        versionLabelField.placeholderString = "Versionsname (optional)"
-        versionLabelField.font = NSFont.systemFont(ofSize: 12)
-        versionLabelField.bezelStyle = .roundedBezel
-        versionLabelField.cell?.usesSingleLineMode = true
-        versionLabelField.cell?.isScrollable = true
-        versionLabelField.toolTip = "Bezeichnung der neuen Version, z. B. „Seite 3 entfernt“"
-        versionLabelField.setAccessibilityLabel("Versionsname")
-        versionLabelField.widthAnchor.constraint(equalToConstant: 170).isActive = true
-        rightGroup.addArrangedSubview(versionLabelField)
-
-        let saveNewBtn = PillTextButton(title: "Als neues Dokument…", style: .neutral, height: 30)
-        saveNewBtn.toolTip = "Bearbeitetes PDF als eigenständiges neues Dokument (oder geteilt) speichern"
-        saveNewBtn.setAccessibilityLabel("Als neues Dokument speichern")
-        saveNewBtn.target = self
-        saveNewBtn.action = #selector(showSaveSheet)
-        saveAsNewButton = saveNewBtn
-        rightGroup.addArrangedSubview(saveNewBtn)
-
-        let saveVerBtn = PillTextButton(title: "Sichern", style: .primary, height: 30)
-        saveVerBtn.toolTip = "Als neue Version dieses Dokuments speichern (⌘S)"
-        saveVerBtn.setAccessibilityLabel("Als neue Version speichern")
-        saveVerBtn.target = self
-        saveVerBtn.action = #selector(saveDocumentAction)
-        saveVersionButton = saveVerBtn
-        rightGroup.addArrangedSubview(saveVerBtn)
-
-        NSLayoutConstraint.activate([
-            leftGroup.leadingAnchor.constraint(equalTo: editorToolbarView.leadingAnchor, constant: 14),
-            leftGroup.centerYAnchor.constraint(equalTo: editorToolbarView.centerYAnchor),
-
-            rightGroup.leadingAnchor.constraint(greaterThanOrEqualTo: leftGroup.trailingAnchor, constant: 12),
-            rightGroup.trailingAnchor.constraint(equalTo: editorToolbarView.trailingAnchor, constant: -14),
-            rightGroup.centerYAnchor.constraint(equalTo: editorToolbarView.centerYAnchor)
-        ])
+        // 1. Editor Toolbar (Undo/Redo · Tools · Color, size · Save actions)
+        let toolbar = PDFEditorToolbarView()
+        toolbar.onTool = { [weak self] in self?.selectTool($0) }
+        toolbar.onColor = { [weak self] in self?.selectColor($0) }
+        toolbar.onTextSize = { [weak self] in self?.selectTextSize($0) }
+        toolbar.onDelete = { [weak self] in self?.deleteSelectedAnnotation() }
+        toolbar.onUndo = { [weak self] in self?.performUndo() }
+        toolbar.onRedo = { [weak self] in self?.performRedo() }
+        toolbar.onSave = { [weak self] in self?.saveDocumentAction() }
+        toolbar.onSaveWithName = { [weak self] in self?.askForVersionName() }
+        toolbar.onSaveAsNew = { [weak self] in self?.showSaveSheet() }
+        editorToolbar = toolbar
 
         // 2. Left Page Thumbnail Sidebar (Select All · Rotate · Reorder · Split · Delete + Drag-Drop List)
         let headerView = NSView()
@@ -1133,8 +1158,9 @@ final class PreviewWindowController: NSWindowController,
             thumbScroll.bottomAnchor.constraint(equalTo: editorSidebarView.bottomAnchor)
         ])
 
+        pdfView.activeColor = .blue
+        pdfView.activeTextSize = state.preferences.pdfTextSize
         selectTool(.select)
-        selectColor(.blue)
         applyColors()
     }
 
@@ -1212,8 +1238,8 @@ final class PreviewWindowController: NSWindowController,
 
         toolbarView.layer?.backgroundColor = surface
         toolbarBottomLine.layer?.backgroundColor = subtle
-        editorToolbarView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgCanvas, for: appearance)
-        editorToolbarBottomLine.layer?.backgroundColor = subtle
+        viewStrip.layer?.backgroundColor = surface
+        viewStripTopLine.layer?.backgroundColor = subtle
         editorSidebarView.layer?.backgroundColor = sidebarBg
         editorSidebarRightLine.layer?.backgroundColor = subtle
         sidebarHeaderLine?.layer?.backgroundColor = subtle
@@ -1276,7 +1302,7 @@ final class PreviewWindowController: NSWindowController,
     @objc private func editToggleClicked() {
         if isInEditMode {
             resolveChanges { [weak self] isResolved in
-                if isResolved { self?.leaveEditMode() }
+                if isResolved, self?.isInEditMode == true { self?.leaveEditMode() }
             }
         } else {
             enterEditMode()
@@ -1292,17 +1318,29 @@ final class PreviewWindowController: NSWindowController,
         editToggleButton.setTitle("Fertig")
         editToggleButton.toolTip = "Bearbeiten beenden"
         editToggleButton.setAccessibilityLabel("Bearbeiten beenden")
-        editorToolbarView.isHidden = false
-        editorToolbarHeightConstraint?.constant = Self.editorToolbarHeight
+        makeRoomForEditor()
+        placeViewControls(belowPage: true)
+        showEditorToolbar()
         editorSidebarView.isHidden = false
         editorSidebarWidthConstraint?.constant = Self.editorSidebarWidth
-        makeRoomForEditor()
         selectTool(.select)
         startEditing(atPage: currentPageIndex)
+        window?.recalculateKeyViewLoop()
         window?.makeFirstResponder(pdfView)
     }
 
-    /// Page previews and both rows of tools need more width than reading.
+    private func showEditorToolbar() {
+        guard let toolbar = editorToolbar else { return }
+        toolbarView.addSubview(toolbar)
+        NSLayoutConstraint.activate([
+            toolbar.topAnchor.constraint(equalTo: toolbarView.topAnchor),
+            toolbar.bottomAnchor.constraint(equalTo: toolbarView.bottomAnchor),
+            toolbar.leadingAnchor.constraint(equalTo: toolbarView.leadingAnchor, constant: 14),
+            toolbar.trailingAnchor.constraint(equalTo: rightToolbarStack.leadingAnchor, constant: -8)
+        ])
+    }
+
+    /// Page previews and tools need more width than reading.
     private func makeRoomForEditor() {
         guard let window = window else { return }
         window.minSize = NSSize(width: 940, height: 520)
@@ -1352,11 +1390,13 @@ final class PreviewWindowController: NSWindowController,
         editorHistory = nil
         editorDocument = nil
         interruptedUpload = nil
+        saveStatus = nil
         window?.isDocumentEdited = false
         window?.minSize = NSSize(width: 620, height: 480)
 
-        editorToolbarView.isHidden = true
-        editorToolbarHeightConstraint?.constant = 0
+        // Out of the window with it: it would keep the window as wide as the tools need.
+        editorToolbar?.removeFromSuperview()
+        placeViewControls(belowPage: false)
         editorSidebarView.isHidden = true
         editorSidebarWidthConstraint?.constant = 0
         editToggleButton.style = .surface
@@ -1368,7 +1408,9 @@ final class PreviewWindowController: NSWindowController,
             document.page(at: max(0, min(index, document.pageCount - 1))).map { PDFDestination(page: $0, at: Self.topLeft(of: $0)) }
         }
         updatePageAndZoomStatus()
-        if hasNewerFile { showNewerFile() }
+        window?.recalculateKeyViewLoop()
+        forgetSentVersion(isSaved: true)
+        if hasNewerFile, !isCleared { showNewerFile() }
     }
 
     // MARK: - Showing Changes
@@ -1468,17 +1510,19 @@ final class PreviewWindowController: NSWindowController,
         commitEdit(snapshot)
     }
 
+    /// The changed annotation stays selected, so that size and color can be tried one after the other.
     private func updateAnnotation(_ record: PDFAnnotationRecord) {
         guard var snapshot = editorHistory?.current else { return }
+        var changed = record
         if !snapshot.updateAnnotation(record) {
             // A note of the file: the changed one takes its place.
             guard let original = editorDocument?.original(withID: record.id) else { return }
+            changed = PDFAnnotationRecord(pageID: record.pageID, bounds: record.bounds, color: record.color, kind: record.kind)
             snapshot.removeOriginal(original)
-            snapshot.addAnnotation(PDFAnnotationRecord(
-                pageID: record.pageID, bounds: record.bounds, color: record.color, kind: record.kind
-            ))
+            snapshot.addAnnotation(changed)
         }
         commitEdit(snapshot)
+        if editorDocument?.annotation(withID: changed.id) != nil { pdfView.selectAnnotation(changed.id) }
     }
 
     private func deleteAnnotation(id: UUID) {
@@ -1493,36 +1537,58 @@ final class PreviewWindowController: NSWindowController,
     private func selectTool(_ tool: PDFEditorTool) {
         // The other color of the marker must not reach a text that is still being typed.
         pdfView.commitText()
-        if tool == .highlight, pdfView.activeColor == .black { selectColor(.yellow) }
+        if tool == .highlight, pdfView.activeColor == .black { pdfView.activeColor = .yellow }
         if tool == .highlight || tool == .underline { _ = pdfView.markCurrentSelection(with: tool) }
         pdfView.activeTool = tool
-        for (candidate, button) in toolButtons {
-            button.isActiveState = candidate == tool
-            button.setAccessibilityValue(candidate == tool ? "ausgewählt" : "")
-        }
+        updateEditorToolbarStates()
     }
 
     private func selectColor(_ color: PDFAnnotationColor) {
-        pdfView.activeColor = color
-        for swatch in colorSwatchButtons { swatch.isSelectedSwatch = swatch.annotationColor == color }
+        pdfView.pickColor(color)
+        updateEditorToolbarStates()
     }
 
-    @objc private func toolButtonClicked(_ sender: NSButton) {
-        guard PDFEditorTool.allCases.indices.contains(sender.tag) else { return }
-        selectTool(PDFEditorTool.allCases[sender.tag])
+    private func selectTextSize(_ size: Double) {
+        state.preferences.pdfTextSize = size
+        pdfView.pickTextSize(size)
+        updateEditorToolbarStates()
     }
 
-    @objc private func colorSwatchClicked(_ sender: PDFEditorColorSwatchButton) {
-        selectColor(sender.annotationColor)
+    /// Color and size of the text being written, of the selected annotation, or of what comes next.
+    private var shownStyle: (color: PDFAnnotationColor?, size: Double?) {
+        if let open = pdfView.openTextStyle { return (open.color, open.size) }
+        if let selected = pdfView.selectedRecord { return (selected.color, selected.fontSize) }
+        switch pdfView.activeTool {
+        case .select: return (nil, nil)
+        case .freeText: return (pdfView.activeColor, pdfView.activeTextSize)
+        case .highlight, .underline, .ink, .square: return (pdfView.activeColor, nil)
+        }
     }
 
-    @objc private func deleteSelectedAnnotationClicked() {
+    private func deleteSelectedAnnotation() {
         guard let id = pdfView.selectedAnnotationID else { return }
         deleteAnnotation(id: id)
     }
 
-    @objc private func undoClicked() { performUndo() }
-    @objc private func redoClicked() { performRedo() }
+    // MARK: - Edit Menu (Tools)
+
+    var activeTool: PDFEditorTool? { isInEditMode ? pdfView.activeTool : nil }
+    var canUseTools: Bool { isInEditMode && !isSaving && window?.attachedSheet == nil }
+    var canChangeTextSize: Bool { canUseTools && shownStyle.size != nil }
+    var canToggleEditing: Bool { editToggleButton.isEnabled && window?.attachedSheet == nil }
+
+    func chooseTool(_ tool: PDFEditorTool) {
+        if canUseTools { selectTool(tool) }
+    }
+
+    func changeTextSize(larger: Bool) {
+        guard canUseTools, let size = shownStyle.size else { return }
+        selectTextSize(PDFTextNote.size(from: size, larger: larger))
+    }
+
+    func toggleEditing() {
+        if canToggleEditing { editToggleClicked() }
+    }
 
     // MARK: - Page Actions
 
@@ -1612,32 +1678,60 @@ final class PreviewWindowController: NSWindowController,
         sidebarDeletePageButton?.isEnabled = canChange && selected.count < count
 
         pdfView.acceptsEdits = !isSaving
-        for button in toolButtons.values { button.isEnabled = !isSaving }
-        for swatch in colorSwatchButtons { swatch.isEnabled = !isSaving }
-        deleteAnnotationButton?.isEnabled = !isSaving && pdfView.selectedAnnotationID != nil
-        undoButton?.isEnabled = canUndo
-        redoButton?.isEnabled = canRedo
-
-        saveAsNewButton?.setTitle(hasSplits ? "In \(partCount) Dokumente teilen…" : "Als neues Dokument…")
-        saveAsNewButton?.isEnabled = !isSaving
-        // With splits this is the only way to save, so it takes over as the main button.
-        saveAsNewButton?.style = hasSplits ? .primary : .neutral
-        let canSaveVersion = !hasSplits && !isSaving && hasUnsavedChanges
-        saveVersionButton?.isEnabled = canSaveVersion
-        saveVersionButton?.style = canSaveVersion ? .primary : .neutral
-        saveVersionButton?.toolTip = hasSplits
-            ? "Mit Trennstellen entstehen neue Dokumente statt einer neuen Version"
-            : "Als neue Version sichern, das Original bleibt erhalten (⌘S)"
-        versionLabelField.isEnabled = !hasSplits && !isSaving
+        let style = shownStyle
+        editorToolbar?.show(PDFEditorToolbarView.State(
+            tool: pdfView.activeTool, color: style.color, textSize: style.size,
+            hasSelection: pdfView.selectedAnnotationID != nil, canUndo: canUndo, canRedo: canRedo,
+            canEdit: !isSaving, canSave: hasSomethingToSave, canSaveAsNew: !isSaving && sentVersion == nil,
+            partCount: partCount, status: saveStatus ?? processingStatus
+        ))
     }
 
     // MARK: - Saving
 
-    private func saveAsNewVersion(replacingNewer: Bool = false, completion: ((Bool) -> Void)? = nil) {
+    private static let isMakingPDF = PDFEditorToolbarView.Status(
+        text: "PDF wird erzeugt …", detail: "Das PDF wird erzeugt", isBusy: true
+    )
+    private static let isSavedNow = PDFEditorToolbarView.Status(text: "Version gesichert", detail: "Als neue Version gesichert")
+
+    private static func isUploading(part: Int = 1, of count: Int = 1) -> PDFEditorToolbarView.Status {
+        count > 1
+            ? PDFEditorToolbarView.Status(
+                text: "Teil \(part) von \(count) …", detail: "Teil \(part) von \(count) wird hochgeladen", isBusy: true
+            )
+            : PDFEditorToolbarView.Status(text: "Wird hochgeladen …", detail: "Das PDF wird hochgeladen", isBusy: true)
+    }
+
+    private func askForVersionName() {
+        pdfView.commitText()
+        guard canSave, editorHistory?.current.arrangement.hasSplits == false else { return }
+        let field = TextValueView(
+            placeholder: "z. B. Seite 3 entfernt", accessibilityLabel: "Name der Version", style: .pill
+        )
+        field.show(versionName)
+        field.heightAnchor.constraint(equalToConstant: ChoiceButton.pillHeight).isActive = true
+        ConfirmDialog.ask(ConfirmDialog.Question(
+            title: "Neue Version sichern",
+            message: "Der Name steht in der Versionsliste. Ohne Namen heißt die Version „Bearbeitet“. Das Original bleibt erhalten.",
+            confirmTitle: "Sichern", icon: .save
+        ), contents: ConfirmContents(rows: [field], firstField: field.field), in: window) { [weak self] answer in
+            guard let self = self, answer == .confirm else { return }
+            self.versionName = field.text
+            self.saveAsNewVersion(label: field.text)
+        }
+    }
+
+    /// `completion` gets `true` only after the server has made the version the current file.
+    private func saveAsNewVersion(label: String = "", replacingNewer: Bool = false, completion: ((Bool) -> Void)? = nil) {
         pdfView.commitText()
         guard !isSaving, let worker = pageWorker, let snapshot = editorHistory?.current,
               !snapshot.arrangement.hasSplits else {
             completion?(false)
+            return
+        }
+        guard sentVersion == nil else {
+            nextSave = (label, (nextSave?.completions ?? []) + [completion].compactMap { $0 })
+            updateEditorToolbarStates()
             return
         }
         if hasNewerFile, !replacingNewer {
@@ -1652,22 +1746,27 @@ final class PreviewWindowController: NSWindowController,
                     completion?(false)
                     return
                 }
-                self.saveAsNewVersion(replacingNewer: true, completion: completion)
+                self.saveAsNewVersion(label: label, replacingNewer: true, completion: completion)
             }
             return
         }
-        setSaving(true, message: "Version wird gesichert …")
-        let label = versionLabelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        // From here on it means a change from elsewhere that comes in between.
+        hasNewerFile = false
+        let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        setSaving(true, Self.isMakingPDF)
         worker.makeData(for: snapshot) { [weak self] files in
             guard let self = self, !self.isCleared else {
                 completion?(false)
                 return
             }
             guard let data = files?.first else {
+                if replacingNewer { self.hasNewerFile = true }
                 self.finishSaving(error: "Das PDF konnte nicht erzeugt werden.")
                 completion?(false)
                 return
             }
+            self.setSaving(true, Self.isUploading())
+            let version = SentVersion(data: data, replacesNewer: replacingNewer)
             self.state.uploadDocumentVersion(
                 documentId: self.paperlessDocument.id,
                 data: data,
@@ -1675,49 +1774,111 @@ final class PreviewWindowController: NSWindowController,
                 mimeType: "application/pdf",
                 versionLabel: label.isEmpty ? "Bearbeitet" : label,
                 pageCount: snapshot.arrangement.pages.count,
-                origin: self.origin
+                origin: self.origin,
+                onProcessed: { [weak self] in self?.versionWasProcessed(version, $0) ?? false }
             ) { [weak self] result in
                 guard let self = self, !self.isCleared else {
                     completion?(false)
                     return
                 }
                 if case .failure(let error) = result {
+                    if replacingNewer { self.hasNewerFile = true }
                     self.finishSaving(error: error.userMessage)
                     completion?(false)
                     return
                 }
-                self.adoptSavedFile(data) {
-                    if !self.isCleared {
-                        self.versionLabelField.stringValue = ""
-                        self.finishSaving(message: "Als neue Version gesichert")
-                    }
-                    completion?(true)
-                }
+                self.sentVersion = version
+                self.editorHistory?.markSent(snapshot)
+                if let completion = completion { self.afterProcessing.append(completion) }
+                self.finishSaving()
             }
         }
     }
 
-    /// Goes on with the saved file as the opened one. Nothing can be edited until then.
-    private func adoptSavedFile(_ data: Data, completion: @escaping () -> Void) {
-        Self.loaderQueue.async { [weak self] in
-            let saved = PDFDocument(data: data)
-            DispatchQueue.main.async {
-                guard let self = self, !self.isCleared else {
-                    completion()
-                    return
-                }
-                self.hasNewerFile = false
-                if let saved = saved, saved.pageCount > 0 {
-                    self.originalPDFDocument = saved
-                    self.openedSource = .data(data)
-                    self.startEditing(atPage: self.currentPageIndex)
-                } else {
-                    self.editorHistory?.markSaved()
-                    self.updateEditedState()
-                }
-                completion()
-            }
+    private var processingStatus: PDFEditorToolbarView.Status? {
+        guard sentVersion != nil else { return nil }
+        return nextSave == nil
+            ? PDFEditorToolbarView.Status(
+                text: "Wird verarbeitet …", detail: "Der Server verarbeitet die neue Version. Du kannst weiterarbeiten.", isBusy: true
+            )
+            : PDFEditorToolbarView.Status(
+                text: "Wartet auf Server …",
+                detail: "Die neueren Änderungen werden gesichert, sobald der Server mit der vorigen Version fertig ist.", isBusy: true
+            )
+    }
+
+    /// Returns whether a failure was shown here.
+    private func versionWasProcessed(_ version: SentVersion, _ result: Result<Void, PaperlessAPIError>) -> Bool {
+        guard !isCleared else { return false }
+        guard sentVersion === version else {
+            // The editor was left meanwhile, so for this window it is a file from elsewhere.
+            if case .success = result { newFileArrived() }
+            return false
         }
+        switch result {
+        case .success:
+            Self.loaderQueue.async { [weak self] in
+                let saved = PDFDocument(data: version.data)
+                DispatchQueue.main.async { self?.adopt(version, opened: saved) }
+            }
+            return true
+        case .failure(let error):
+            if version.replacesNewer { hasNewerFile = true }
+            editorHistory?.finishSending(isSaved: false)
+            forgetSentVersion(isSaved: false)
+            updateEditedState()
+            var message = "Der Server hat die neue Version nicht übernommen: \(error.userMessage)"
+            if case .http(let status, _) = error, status == 403 || status == 408 {
+                // It may be there all the same.
+                message = "\(error.userMessage) Ob die neue Version angekommen ist, siehst du in der Versionsliste."
+            } else if error == .cancelled {
+                message = "Die Verbindung wurde getrennt. Ob die neue Version angekommen ist, siehst du in der Versionsliste."
+            }
+            ConfirmDialog.tell(
+                "Noch nicht gesichert", message: "\(message)\n\nDeine Änderungen sind noch in diesem Fenster.",
+                icon: .warning, in: window
+            )
+            return window?.isKeyWindow == true || window?.attachedSheet?.isKeyWindow == true
+        }
+    }
+
+    /// The new version is what the document consists of now. Editing goes on from where it is.
+    private func adopt(_ version: SentVersion, opened saved: PDFDocument?) {
+        guard !isCleared else { return }
+        guard sentVersion === version else {
+            newFileArrived()
+            return
+        }
+        if let saved = saved, saved.pageCount > 0 {
+            originalPDFDocument = saved
+            openedSource = .data(version.data)
+        } else {
+            hasNewerFile = true
+        }
+        editorHistory?.finishSending(isSaved: true)
+        versionName = ""
+        let waiting = afterProcessing, next = nextSave
+        sentVersion = nil
+        afterProcessing = []
+        nextSave = nil
+        if !isSaving { finishSaving(Self.isSavedNow) }
+        updateEditedState()
+
+        if let next = next {
+            func finish(_ isSaved: Bool) { next.completions.forEach { $0(isSaved) } }
+            if hasUnsentChanges { saveAsNewVersion(label: next.label, completion: finish) } else { finish(true) }
+        }
+        waiting.forEach { $0(true) }
+        if hasNewerFile, !isCleared, !isSaving, !hasUnsavedChanges { showNewerFile() }
+    }
+
+    /// The result does not matter any more, or there is none. Goes on with whoever waited for it.
+    private func forgetSentVersion(isSaved: Bool) {
+        sentVersion = nil
+        let waiting = afterProcessing + (nextSave?.completions ?? [])
+        afterProcessing = []
+        nextSave = nil
+        waiting.forEach { $0(isSaved) }
     }
 
     /// The way out while the server does not take the changes. The document itself stays as it is there.
@@ -1737,7 +1898,7 @@ final class PreviewWindowController: NSWindowController,
                 completion(false)
                 return
             }
-            self.setSaving(true, message: "PDF wird erzeugt …")
+            self.setSaving(true, Self.isMakingPDF)
             worker.makeData(for: snapshot) { files in
                 // A network drive may take its time.
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -1752,7 +1913,7 @@ final class PreviewWindowController: NSWindowController,
                         }
                         switch written {
                         case .success:
-                            self.finishSaving(message: "Als Datei gesichert")
+                            self.finishSaving(PDFEditorToolbarView.Status(text: "Datei gesichert", detail: "Als Datei gesichert"))
                             completion(true)
                         case .failure(let error):
                             self.finishSaving(error: error.localizedDescription)
@@ -1767,7 +1928,7 @@ final class PreviewWindowController: NSWindowController,
     @objc private func showSaveSheet() {
         pdfView.commitText()
         guard !isSaving, let window = window, window.attachedSheet == nil,
-              let partCount = editorHistory?.current.arrangement.splitPartCount else { return }
+              sentVersion == nil, let partCount = editorHistory?.current.arrangement.splitPartCount else { return }
         let title = paperlessDocument.displayTitle
         let sheet = PDFEditorSaveSheetController(
             defaultTitle: partCount > 1 ? title : "\(title) (bearbeitet)",
@@ -1782,13 +1943,13 @@ final class PreviewWindowController: NSWindowController,
     }
 
     private func uploadNewDocuments(_ options: PDFEditorNewDocumentOptions) {
-        guard !isSaving, let worker = pageWorker, let snapshot = editorHistory?.current else { return }
+        guard !isSaving, sentVersion == nil, let worker = pageWorker, let snapshot = editorHistory?.current else { return }
         var finished: [String] = []
         if let interrupted = interruptedUpload, interrupted.snapshot == snapshot, interrupted.options == options {
             finished = interrupted.taskIds
         }
         interruptedUpload = nil
-        setSaving(true, message: "PDF wird erzeugt …")
+        setSaving(true, Self.isMakingPDF)
         worker.makeData(for: snapshot) { [weak self] files in
             guard let self = self, !self.isCleared else { return }
             guard let files = files else {
@@ -1808,7 +1969,7 @@ final class PreviewWindowController: NSWindowController,
             return
         }
         let isSplit = files.count > 1
-        setSaving(true, message: isSplit ? "Teil \(index + 1) von \(files.count) wird hochgeladen …" : "Wird hochgeladen …")
+        setSaving(true, Self.isUploading(part: index + 1, of: files.count))
 
         let title = isSplit ? "\(options.baseTitle) – Teil \(index + 1)" : options.baseTitle
         let name = FilenameBuilder.sanitize(title)
@@ -1851,7 +2012,7 @@ final class PreviewWindowController: NSWindowController,
         guard options.deleteOriginal else {
             // This window shows the original, and that one has not changed.
             startEditing(atPage: currentPageIndex)
-            finishSaving(message: done)
+            finishSaving(PDFEditorToolbarView.Status(text: count > 1 ? "\(count) neue Dokumente" : "Gesichert", detail: done))
             state.showToast("\(done).")
             return
         }
@@ -1873,22 +2034,18 @@ final class PreviewWindowController: NSWindowController,
         if !isCleared { close() }
     }
 
-    private func setSaving(_ saving: Bool, message: String = "") {
+    private func setSaving(_ saving: Bool, _ status: PDFEditorToolbarView.Status? = nil) {
         isSaving = saving
         editToggleButton.isEnabled = !saving && isEditablePDF
-        saveSpinner?.isHidden = !saving
-        if saving { saveSpinner?.startAnimation(nil) } else { saveSpinner?.stopAnimation(nil) }
-        saveStatusLabel?.setText(message)
-        saveStatusLabel?.setIsHidden(message.isEmpty)
-        versionLabelField.setIsHidden(!message.isEmpty)
+        saveStatus = status
         updateEditorToolbarStates()
     }
 
-    private func finishSaving(message: String = "", error: String? = nil) {
-        setSaving(false, message: message)
-        if !message.isEmpty {
+    private func finishSaving(_ status: PDFEditorToolbarView.Status? = nil, error: String? = nil) {
+        setSaving(false, status)
+        if let status = status {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                guard let self = self, !self.isSaving, self.saveStatusLabel?.stringValue == message else { return }
+                guard let self = self, !self.isSaving, self.saveStatus == status else { return }
                 self.setSaving(false)
             }
         }
@@ -2075,6 +2232,10 @@ final class PreviewWindowController: NSWindowController,
     @objc private func documentFileDidChange(_ notification: Notification) {
         guard !isCleared, notification.userInfo?["documentId"] as? Int == paperlessDocument.id,
               notification.userInfo?["origin"] as? UUID != origin else { return }
+        newFileArrived()
+    }
+
+    private func newFileArrived() {
         guard !isSaving, !hasUnsavedChanges else {
             hasNewerFile = true
             state.showToast(
@@ -2243,9 +2404,16 @@ final class PreviewWindowController: NSWindowController,
         // Nothing is left to be saved here. Whoever waits for it, such as quitting the app, may go on.
         isInEditMode = false
         isSaving = false
-        let waiting = afterSaving
+        let waiting = afterSaving, processed = afterProcessing + (nextSave?.completions ?? [])
         afterSaving = []
-        if !waiting.isEmpty { DispatchQueue.main.async { waiting.forEach { $0() } } }
+        afterProcessing = []
+        nextSave = nil
+        sentVersion = nil
+        guard !waiting.isEmpty || !processed.isEmpty else { return }
+        DispatchQueue.main.async {
+            waiting.forEach { $0() }
+            processed.forEach { $0(true) }
+        }
     }
 
     // MARK: - Search

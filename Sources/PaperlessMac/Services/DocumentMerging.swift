@@ -1,0 +1,144 @@
+import Foundation
+import PaperlessCore
+
+/// The server can merge too, but takes no name and does not say which document came out of it. So the
+/// file is made here and uploaded like any other; the answer to an upload leads to the new document.
+extension AppState {
+    /// - Parameters:
+    ///   - file: The documents of `merge`, put together.
+    ///   - completion: Called as soon as the server has accepted the upload. The rest goes on without the
+    ///     dialog; the originals only go once the server has made a document out of the file.
+    func uploadMerge(
+        _ merge: DocumentMerge, file: URL, pageCount: Int, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) {
+        guard let detailsID = merge.detailsID else {
+            return uploadCompleted(merge, file: file, pageCount: pageCount, completion: completion)
+        }
+        // The list leaves out own fields. They would be lost without a word, and for good with the originals.
+        fetchFullDocument(id: detailsID) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let document):
+                var completed = merge
+                completed.complete(with: document)
+                self.uploadCompleted(completed, file: file, pageCount: pageCount, completion: completion)
+            }
+        }
+    }
+
+    private func uploadCompleted(
+        _ merge: DocumentMerge, file: URL, pageCount: Int, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) {
+        // The demo has no server that keeps the file.
+        let demoData = isDemoMode ? try? Data(contentsOf: file) : nil
+        upload(
+            demoData.map { UploadSource.data($0) } ?? .file(file),
+            // Short enough for the file system of the server, whatever the letters.
+            fileName: FilenameBuilder.sanitize(String(merge.title.prefix(60))) + ".pdf",
+            mimeType: "application/pdf",
+            fields: merge.fields,
+            pageCount: pageCount
+        ) { [weak self] result in
+            completion(result.map { _ in () })
+            guard let self = self, case .success(let taskID) = result else { return }
+            self.endSelection()
+            self.refreshDocuments()
+            self.finishMerge(merge, taskID: taskID)
+        }
+    }
+
+    private func finishMerge(_ merge: DocumentMerge, taskID: String) {
+        let name = "„\(merge.title)“"
+        let originals = merge.deletesOriginals ? merge.documents.map { $0.id } : []
+        let epoch = sessionEpoch.current
+        func finish(_ message: String, isError: Bool = false) {
+            guard sessionEpoch.isCurrent(epoch) else { return }
+            pendingOriginalDeletions -= originals.count
+            showToast(message, isError: isError)
+        }
+        pendingOriginalDeletions += originals.count
+        showToast("\(name) wird verarbeitet." + (originals.isEmpty ? "" : " Danach kommen die Originale in den Papierkorb."))
+
+        waitForServerTasks([taskID]) { result in
+            if case .failure(let error) = result {
+                let kept = originals.isEmpty ? "" : " Die Originale bleiben erhalten."
+                return finish("Zusammenführen zu \(name) nicht bestätigt: \(error.userMessage)\(kept)", isError: true)
+            }
+            guard !originals.isEmpty else { return finish("Zu \(name) zusammengeführt.") }
+            self.handOverArchiveNumber(of: merge, taskID: taskID) { error in
+                if let error = error {
+                    return finish(
+                        "\(name) ist da. Die Originale bleiben erhalten, weil sich die Archivnummer nicht übertragen ließ: "
+                            + error.userMessage,
+                        isError: true
+                    )
+                }
+                self.deleteOriginals(originals[...]) { error in
+                    guard let error = error else {
+                        return finish("Zu \(name) zusammengeführt, Originale in den Papierkorb verschoben.")
+                    }
+                    finish("\(name) ist da, aber nicht alle Originale sind im Papierkorb: \(error.userMessage)", isError: true)
+                }
+            }
+        }
+    }
+
+    /// One after the other. Unlike the bulk action, the server answers only when the document is gone.
+    private func deleteOriginals(_ ids: ArraySlice<Int>, completion: @escaping (PaperlessAPIError?) -> Void) {
+        guard let next = ids.first else { return completion(nil) }
+        deleteDocument(id: next) { result in
+            if case .failure(let error) = result { return completion(error) }
+            self.deleteOriginals(ids.dropFirst(), completion: completion)
+        }
+    }
+
+    /// The server allows a number only once, even in the trash. So the original gives it up first, and
+    /// gets it back if the new document cannot have it.
+    private func handOverArchiveNumber(
+        of merge: DocumentMerge, taskID: String, completion: @escaping (PaperlessAPIError?) -> Void
+    ) {
+        guard let (number, originalID) = merge.archiveNumber else { return completion(nil) }
+        findNewDocument(of: taskID) { result in
+            switch result {
+            case .failure(let error):
+                completion(error)
+            case .success(let newID):
+                self.setArchiveNumber(nil, of: originalID) { error in
+                    if let error = error { return completion(error) }
+                    self.setArchiveNumber(number, of: newID) { error in
+                        guard let error = error else { return completion(nil) }
+                        self.setArchiveNumber(number, of: originalID) { _ in completion(error) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func setArchiveNumber(_ number: Int?, of documentID: Int, completion: @escaping (PaperlessAPIError?) -> Void) {
+        let patch = DocumentPatch(archiveSerialNumber: number.map { .value($0) } ?? .null)
+        patchDocument(id: documentID, patch: patch) { result in
+            if case .failure(let error) = result { completion(error) } else { completion(nil) }
+        }
+    }
+
+    /// What the server has made out of an upload it is through with.
+    private func findNewDocument(of taskID: String, completion: @escaping (Result<Int, PaperlessAPIError>) -> Void) {
+        func answer(_ tasks: [PaperlessTask]) {
+            var wait = ServerTaskWait(taskIds: [taskID])
+            wait.update(with: tasks)
+            completion(wait.newDocumentIDs.first.map { .success($0) }
+                ?? .failure(.http(status: 404, message: "Der Server nennt das neue Dokument nicht.")))
+        }
+        guard !isDemoMode else { return answer(demoStore.tasks) }
+        apiClient.fetchTasks(pageSize: 100, taskId: taskID) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let list): answer(list.results)
+                case .failure(let error): completion(.failure(error))
+                }
+            }
+        }
+    }
+}

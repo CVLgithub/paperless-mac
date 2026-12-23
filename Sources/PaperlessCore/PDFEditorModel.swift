@@ -163,7 +163,8 @@ public struct PDFAnnotationRecord: Hashable, Identifiable {
     }
 
     public func withText(
-        _ newText: String, bounds newBounds: PDFRect? = nil, color newColor: PDFAnnotationColor? = nil
+        _ newText: String, bounds newBounds: PDFRect? = nil, color newColor: PDFAnnotationColor? = nil,
+        fontSize newSize: Double? = nil
     ) -> PDFAnnotationRecord {
         guard case .freeText(_, let fontSize) = kind else { return self }
         return PDFAnnotationRecord(
@@ -171,8 +172,18 @@ public struct PDFAnnotationRecord: Hashable, Identifiable {
             pageID: pageID,
             bounds: newBounds ?? bounds,
             color: newColor ?? color,
-            kind: .freeText(text: newText, fontSize: fontSize)
+            kind: .freeText(text: newText, fontSize: newSize ?? fontSize)
         )
+    }
+
+    public func withColor(_ newColor: PDFAnnotationColor) -> PDFAnnotationRecord {
+        PDFAnnotationRecord(id: id, pageID: pageID, bounds: bounds, color: newColor, kind: kind)
+    }
+
+    /// Size of the letters of a text note.
+    public var fontSize: Double? {
+        if case .freeText(_, let size) = kind { return size }
+        return nil
     }
 }
 
@@ -269,6 +280,8 @@ public struct PDFEditorHistory: Equatable {
     public private(set) var current: PDFEditorSnapshot
     public private(set) var undoStack: [PDFEditorSnapshot] = []
     public private(set) var redoStack: [PDFEditorSnapshot] = []
+    /// Sent to the server, which may still turn it down.
+    public private(set) var sent: PDFEditorSnapshot?
     public let maxDepth: Int
 
     public init(initial: PDFEditorSnapshot, maxDepth: Int = 100) {
@@ -277,7 +290,10 @@ public struct PDFEditorHistory: Equatable {
         self.maxDepth = max(1, maxDepth)
     }
 
-    public var isDirty: Bool { current != baseline }
+    /// Something would be lost without this history.
+    public var isDirty: Bool { sent != nil || current != baseline }
+    /// Something is not even on its way to the server.
+    public var hasUnsentChanges: Bool { current != (sent ?? baseline) }
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
 
@@ -307,8 +323,15 @@ public struct PDFEditorHistory: Equatable {
         return current
     }
 
-    /// The current state is the saved one; undo and redo stay usable.
-    public mutating func markSaved() {
-        baseline = current
+    /// This state is on its way; editing goes on.
+    public mutating func markSent(_ snapshot: PDFEditorSnapshot) {
+        sent = snapshot
+    }
+
+    /// The server is done with what was sent. If it took that, it is the saved state from now on. Undo
+    /// and redo stay usable.
+    public mutating func finishSending(isSaved: Bool) {
+        if isSaved, let sent = sent { baseline = sent }
+        sent = nil
     }
 }

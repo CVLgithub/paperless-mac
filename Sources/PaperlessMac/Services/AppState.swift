@@ -168,7 +168,7 @@ final class AppState {
     private(set) var isSessionExpired = false
     /// Originals that go to the trash once the server is through with their parts. Only this app knows
     /// about it: they stay if it is quit or the account changes before.
-    private(set) var pendingOriginalDeletions = 0
+    var pendingOriginalDeletions = 0
     private(set) var isDemoMode: Bool = false
     private(set) var demoStore: DemoStore = DemoStore()
     private(set) var studiumDemoStore: StudiumDemoStore = StudiumDemoStore()
@@ -362,7 +362,7 @@ final class AppState {
     /// Incremented per list load; late responses of superseded loads are dropped.
     private var listGeneration = 0
     /// Incremented on every login/logout/demo switch; late responses of the previous session are dropped.
-    private let sessionEpoch = SessionEpoch()
+    let sessionEpoch = SessionEpoch()
     /// Incremented whenever Studium data may have changed; the Studium page in view then loads again.
     /// An answer to a request from before the change must not be shown any more.
     private(set) var studiumDataVersion = 0
@@ -1946,14 +1946,14 @@ final class AppState {
         }
     }
 
-    private enum UploadSource {
+    enum UploadSource {
         case data(Data)
         case file(URL)
     }
 
     /// Lists the upload at once and starts it when one of the two places is free.
     /// Call on the main thread; `completion` runs there exactly once.
-    private func upload(
+    func upload(
         _ source: UploadSource,
         fileName: String,
         mimeType: String?,
@@ -2259,6 +2259,10 @@ final class AppState {
         apiClient.fetchDocumentVersions(id: id, completion: deliver(to: completion))
     }
 
+    /// - Parameters:
+    ///   - onProcessed: Called once the server has made the current file out of it, or has turned it down.
+    ///     Returns whether a failure was shown, or else a message appears.
+    ///   - completion: Called as soon as the server has accepted the upload.
     func uploadDocumentVersion(
         documentId: Int,
         data: Data,
@@ -2268,10 +2272,11 @@ final class AppState {
         pageCount: Int? = nil,
         origin: UUID? = nil,
         onProgress: ((UploadProgress) -> Void)? = nil,
+        onProcessed: ((Result<Void, PaperlessAPIError>) -> Bool)? = nil,
         completion: @escaping (Result<String, PaperlessAPIError>) -> Void
     ) {
         if isDemoMode {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 guard let self = self else { return }
                 if !data.isEmpty {
                     DemoPDFGenerator.shared.setCustomPDFData(data, forDocumentID: documentId)
@@ -2282,6 +2287,7 @@ final class AppState {
                 }
                 self.documentFileDidChange(documentId, origin: origin)
                 completion(.success("demo-version-\(UUID().uuidString.prefix(8))"))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { _ = onProcessed?(.success(())) }
             }
             return
         }
@@ -2297,11 +2303,11 @@ final class AppState {
                 // The old file stays the current one until the server has processed the new one.
                 state.waitForServerTasks([taskId]) { [weak state] result in
                     guard let state = state else { return }
-                    if case .failure(let error) = result, error != .cancelled {
+                    if case .success = result { state.documentFileDidChange(documentId, origin: origin) }
+                    let isShown = onProcessed?(result) ?? false
+                    if case .failure(let error) = result, error != .cancelled, !isShown {
                         state.showToast("Neue Version wurde nicht übernommen: \(error.userMessage)", isError: true)
-                        return
                     }
-                    state.documentFileDidChange(documentId, origin: origin)
                 }
             }
         )
@@ -2641,35 +2647,8 @@ final class AppState {
     }
 
     /// The selected documents as they stand in the list, from top to bottom.
-    var selectedDocumentIDsInListOrder: [Int] {
-        DocumentSelection.ordered(selectedDocumentIDs, as: groupedDocuments.flatMap { $0.documents.map { $0.id } })
-    }
-
-    /// - Parameter order: The pages of the new document follow this order, as the user has seen it.
-    func performBulkMerge(
-        order: [Int],
-        request: MergeDocumentsRequest = MergeDocumentsRequest(),
-        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
-    ) {
-        let ids = DocumentSelection.ordered(selectedDocumentIDs, as: order)
-        guard ids.count >= 2 else {
-            completion(.failure(Self.selectionChanged))
-            return
-        }
-        if isDemoMode {
-            DispatchQueue.main.async {
-                let res = self.demoStore.bulkMerge(documentIds: ids, request: request)
-                self.selectedDocumentIDs.removeAll()
-                self.isSelectionMode = false
-                self.refreshDocuments()
-                completion(.success(res))
-            }
-            return
-        }
-        // The originals stay until the server has made the new document, also if they are to be deleted.
-        startBulk(.merge, ids: ids, completion: completion) {
-            self.apiClient.bulkMerge(documentIds: ids, request: request, completion: $0)
-        }
+    var selectedDocumentsInListOrder: [PaperlessDocument] {
+        groupedDocuments.flatMap { $0.documents }.filter { selectedDocumentIDs.contains($0.id) }
     }
 
     func performBulkMergeAsVersions(
@@ -2721,7 +2700,7 @@ final class AppState {
         let selection = selectedDocumentIDs
         let hidden = hiding.isEmpty ? nil : loadedDocuments.hide(Set(hiding), onlyIn: onlyHere ? destination : nil)
         switch action {
-        case .delete, .merge, .mergeAsVersions: endSelection()
+        case .delete, .mergeAsVersions: endSelection()
         case .edit, .rotate, .reprocess: break
         }
         showLoadedDocuments()
@@ -2761,9 +2740,7 @@ final class AppState {
             }
         }
         guard let taskId = answer.taskId, !taskId.isEmpty else { return finish(.done, done: done) }
-        waitForServerTasks(
-            [taskId], maximumQuestions: BulkAction.maximumQuestions, stopsIfForbidden: true
-        ) { result in
+        waitForServerTasks([taskId], maximumQuestions: BulkAction.maximumQuestions) { result in
             switch result {
             case .success: finish(.done, done: done)
             case .failure(.cancelled): break
@@ -2786,7 +2763,7 @@ final class AppState {
         if let message = action.message(for: outcome, done: done) { showToast(message.text, isError: message.isError) }
         if action.hasFollowUps, outcome == .done {
             // One more task for every file. Each of them shows as soon as it is through.
-            if action != .merge { changingFileIDs.formUnion(ids) }
+            changingFileIDs.formUnion(ids)
             trackServerTasks()
             return
         }
@@ -3197,13 +3174,12 @@ final class AppState {
 
     /// Calls back once the server has processed all these uploads, or as soon as one failed.
     /// An accepted upload may still be turned down, so nothing may be deleted before.
+    /// Ends with the error 403 at once if the user may not look at tasks.
     /// - Parameters:
     ///   - maximumQuestions: The default is about half an hour; text recognition of a long scan takes its time.
-    ///   - stopsIfForbidden: Ends with the error 403 if the user may not look at tasks.
     func waitForServerTasks(
         _ taskIds: [String],
         maximumQuestions: Int = 450,
-        stopsIfForbidden: Bool = false,
         completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
     ) {
         if isDemoMode {
@@ -3211,7 +3187,7 @@ final class AppState {
             return
         }
         pollServerTasks(
-            ServerTaskWait(taskIds: taskIds), attempt: 0, limit: maximumQuestions, stopsIfForbidden: stopsIfForbidden,
+            ServerTaskWait(taskIds: taskIds), attempt: 0, limit: maximumQuestions,
             epoch: sessionEpoch.current, completion: completion
         )
     }
@@ -3220,7 +3196,6 @@ final class AppState {
         _ wait: ServerTaskWait,
         attempt: Int,
         limit: Int,
-        stopsIfForbidden: Bool,
         epoch: SessionEpoch.Ticket,
         completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
     ) {
@@ -3254,18 +3229,16 @@ final class AppState {
                 }
                 var updated = wait
                 switch result {
-                case .success(let list):
-                    updated.update(with: list.results)
-                case .failure(.http(status: 403, message: let message)) where stopsIfForbidden:
-                    completion(.failure(.http(status: 403, message: message)))
+                case .success(let list): updated.update(with: list.results)
+                case .failure(.http(status: 403, _)):
+                    completion(.failure(.http(status: 403, message: "Dein Konto darf die Aufgaben des Servers nicht sehen.")))
                     return
-                case .failure:
-                    break
+                case .failure: break
                 }
                 // Go on at once with the next part if this one is through.
                 let isNext = updated.open.first != next
                 state.pollServerTasks(
-                    updated, attempt: isNext ? 0 : attempt + 1, limit: limit, stopsIfForbidden: stopsIfForbidden,
+                    updated, attempt: isNext ? 0 : attempt + 1, limit: limit,
                     epoch: epoch, completion: completion
                 )
             })
@@ -4202,7 +4175,7 @@ final class AppState {
         }
     }
 
-    private func endSelection() {
+    func endSelection() {
         selectedDocumentIDs.removeAll()
         isSelectionMode = false
     }

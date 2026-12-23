@@ -6,7 +6,6 @@ public enum BulkAction {
     case delete
     case rotate
     case reprocess
-    case merge
     case mergeAsVersions
 
     public enum Outcome: Equatable {
@@ -24,7 +23,7 @@ public enum BulkAction {
     public var hasFollowUps: Bool {
         switch self {
         case .edit, .delete, .mergeAsVersions: return false
-        case .rotate, .reprocess, .merge: return true
+        case .rotate, .reprocess: return true
         }
     }
 
@@ -47,7 +46,7 @@ public enum BulkAction {
         case .delete: return "Die Dokumente wurden nicht in den Papierkorb verschoben"
         case .rotate: return "Die Dokumente wurden nicht gedreht"
         case .reprocess: return "Die Dokumente wurden nicht neu verarbeitet"
-        case .merge, .mergeAsVersions: return "Die Dokumente wurden nicht zusammengeführt"
+        case .mergeAsVersions: return "Die Dokumente wurden nicht zusammengeführt"
         }
     }
 }

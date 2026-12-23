@@ -19,7 +19,7 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 ### Upload (Drag-In), Drag-Out & Massenaktionen (Bulk)
 - **Globales Drag-In & Upload-Dialog (`⌘U`):** PDFs, Bilder oder Textdateien direkt ins App-Fenster ziehen (mit schwebendem Glas-Overlay) oder über den „Hochladen“-Button mit optionalen Metadaten (Titel, Datum, Korrespondent, Typ, Speicherpfad, ASN, Tags) hochladen.
 - **Herausziehen (Drag-Out):** Echte lokale `file://`-Dateien für Finder, Mail und Browser-Upload-Felder (mit automatischem Hintergrund-Vorladen & `NSFilePromiseProvider`-Fallback).
-- **Auswahlmodus & schwebende Glas-Bulk-Leiste:** In Raster- & Listenansicht umschaltbar (*Auswählen / Fertig*); unterstützt Tags hinzufügen/entfernen, Korrespondent, Dokumenttyp, Speicherpfad, Drehen (90°/180°/270°), Neu verarbeiten (OCR), Zusammenführen, Als Versionen zusammenführen und in Papierkorb verschieben.
+- **Auswahlmodus & schwebende Glas-Bulk-Leiste:** In Raster- & Listenansicht umschaltbar (*Auswählen / Fertig*); unterstützt Tags hinzufügen/entfernen, Korrespondent, Dokumenttyp, Speicherpfad, Drehen (90°/180°/270°), Neu verarbeiten (OCR), Zusammenführen (mit Reihenfolge, Name und Vorschau), Als Versionen zusammenführen und in Papierkorb verschieben.
 
 ### Vollständige Dokument-Detailansicht, Versionen & PDF-Werkzeuge
 - **Native PDFKit-Ansicht:** Seitenübersicht, schwebende Glas-Leiste unten (Seite, Zoom, Archiv/Original-Umschalter, Drucken `⌘P` via `NSPrintOperation`, PDF-Seiten-Editor, Ähnliche Dokumente `more_like_id`), Banner für ältere Versionen sowie Entsperr-Dialog für passwortgeschützte PDFs.

@@ -89,6 +89,7 @@ public final class AppPreferences {
         static let glassEnabled = "paperless.glassEnabled"
         static let displayMode = "paperless.displayMode"
         static let appearance = "paperless.appearance"
+        static let pdfTextSize = "paperless.pdfTextSize"
     }
 
     private let defaults: UserDefaults
@@ -149,5 +150,14 @@ public final class AppPreferences {
     public var appearance: String {
         get { defaults.string(forKey: Keys.appearance) ?? "system" }
         set { defaults.set(newValue, forKey: Keys.appearance) }
+    }
+
+    /// Size of the last text note in the PDF editor.
+    public var pdfTextSize: Double {
+        get {
+            let stored = defaults.double(forKey: Keys.pdfTextSize)
+            return PDFTextNote.allowedSizes.contains(stored) ? stored : PDFTextNote.defaultSize
+        }
+        set { defaults.set(newValue, forKey: Keys.pdfTextSize) }
     }
 }

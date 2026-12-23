@@ -348,39 +348,13 @@ final class BulkActionBarView: PresentableView {
         return menu
     }
 
-    @objc private func mergeClicked() {
-        let docs = selectedDocuments(state.selectedDocumentIDsInListOrder)
-        guard docs.count >= 2 else { return }
+    @objc private func mergeClicked() { openMergeDialog() }
 
-        let source = ChoiceButton(style: .pill, placeholder: "Keine übernehmen", accessibilityLabel: "Metadaten übernehmen von")
-        source.show(docs.map { ChoiceEntry(id: $0.id, title: "\($0.title) (#\($0.id))") }, selectedID: nil)
-        let deletesOriginals = RoundCheckbox(title: "Originale nach dem Zusammenführen löschen")
-        ask(
-            ConfirmDialog.Question(
-                title: "\(docs.count) Dokumente zusammenführen",
-                message: "Die Dokumente werden in der Reihenfolge der Liste zu einem neuen PDF zusammengefügt:\n\n"
-                    + DocumentSelection.numbered(docs.map { $0.title }),
-                confirmTitle: "Zusammenführen"
-            ),
-            contents: ConfirmContents(rows: [DialogView.labeled("Metadaten übernehmen von", source), deletesOriginals])
-        ) { [weak self] in
-            guard let self = self else { return }
-            let request = MergeDocumentsRequest(
-                metadataDocumentId: source.selectedID,
-                deleteOriginals: deletesOriginals.isOn
-            )
-            self.setBusy(true)
-            self.state.performBulkMerge(order: docs.map { $0.id }, request: request) { [weak self] result in
-                guard let self = self else { return }
-                self.setBusy(false)
-                switch result {
-                case .success:
-                    self.state.showToast("Dokumente werden zusammengeführt.")
-                case .failure(let error):
-                    self.state.showToast(error.userMessage, isError: true)
-                }
-            }
-        }
+    @discardableResult
+    func openMergeDialog() -> MergeDialogController? {
+        let documents = state.selectedDocumentsInListOrder
+        guard documents.count >= 2 else { return nil }
+        return MergeDialogController.open(documents, state: state, in: hostWindowProvider() ?? window)
     }
 
     @objc private func moreClicked(_ sender: NSButton) {

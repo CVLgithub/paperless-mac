@@ -1454,7 +1454,9 @@ public final class DemoStore {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let title = (fields.title?.isEmpty == false) ? fields.title! : (fallbackTitle.isEmpty ? "Neues Dokument" : fallbackTitle)
 
-            let customFieldInstances: [CustomFieldInstance]? = fields.customFields?.map {
+            let customFieldInstances: [CustomFieldInstance]? = fields.customFieldValues?.map {
+                CustomFieldInstance(field: $0.field, value: $0.value, document: docId, created: nowISO)
+            } ?? fields.customFields?.map {
                 CustomFieldInstance(field: $0, value: .null, document: docId, created: nowISO)
             }
 
@@ -1799,65 +1801,6 @@ public final class DemoStore {
                 status: .success,
                 relatedDocumentIds: documentIds,
                 result: "OCR für \(documentIds.count) Dokument(e) aktualisiert."
-            )
-            return BulkOperationResponse(result: "OK", taskId: task.taskId)
-        }
-    }
-
-    @discardableResult
-    public func bulkMerge(
-        documentIds: [Int],
-        request: MergeDocumentsRequest = MergeDocumentsRequest()
-    ) -> BulkOperationResponse {
-        synced {
-            let selected = documentIds.compactMap { id in _documents.first(where: { $0.id == id }) }
-            guard !selected.isEmpty else {
-                return BulkOperationResponse(result: "No documents")
-            }
-            let base = selected.first(where: { $0.id == request.metadataDocumentId }) ?? selected[0]
-            let now = Date()
-            let nowISO = DateFormatting.formatISO8601(now)
-            let newId = nextDocumentId
-            nextDocumentId += 1
-
-            let mergedTags = Array(Set(selected.flatMap { $0.tags ?? [] })).sorted()
-            let mergedPages = selected.reduce(0) { $0 + ($1.pageCount ?? 1) }
-            let mergedContent = selected.compactMap { $0.content }.joined(separator: "\n\n---\n\n")
-            let mergedTitle = "\(base.displayTitle) (zusammengeführt)"
-
-            let mergedDoc = PaperlessDocument(
-                id: newId,
-                correspondent: base.correspondent,
-                documentType: base.documentType,
-                storagePath: base.storagePath,
-                title: mergedTitle,
-                content: mergedContent,
-                tags: mergedTags,
-                checksum: "demo-merged-\(newId)",
-                created: base.created ?? DateFormatting.formatISODateOnly(now),
-                modified: nowISO,
-                added: nowISO,
-                mimeType: "application/pdf",
-                originalFileName: "Zusammengefuehrt_\(newId).pdf",
-                pageCount: mergedPages,
-                userCanChange: true,
-                owner: 1
-            )
-            _documents.insert(mergedDoc, at: 0)
-            appendHistoryLocked(docId: newId, action: "create", changes: ["merged_from": .array(documentIds.map { .int($0) })])
-
-            if request.deleteOriginals == true {
-                _ = moveToTrashLocked(documentIds: documentIds)
-            } else {
-                recomputeCountsLocked()
-            }
-
-            let task = appendTaskLocked(
-                taskType: "bulk_update",
-                taskTypeDisplay: "Dokumente zusammenführen",
-                status: .success,
-                relatedDocumentIds: [newId],
-                result: "\(selected.count) Dokumente zu #\(newId) zusammengeführt."
             )
             return BulkOperationResponse(result: "OK", taskId: task.taskId)
         }
