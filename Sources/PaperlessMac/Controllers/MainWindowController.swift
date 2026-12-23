@@ -526,7 +526,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if let msg = state.toastMessage, !msg.isEmpty {
             toastBanner.show(message: msg, isError: state.toastIsError)
             toastPresenter.setVisible(true)
-            NSAccessibility.post(element: NSApp.keyWindow ?? toastBanner, notification: .announcementRequested, userInfo: [
+            let speaker: NSResponder = NSApp.keyWindow ?? toastBanner
+            NSAccessibility.post(element: speaker, notification: .announcementRequested, userInfo: [
                 .announcement: msg, .priority: NSAccessibilityPriorityLevel.high.rawValue
             ])
         } else {

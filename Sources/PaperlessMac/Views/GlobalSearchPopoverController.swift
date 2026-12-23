@@ -198,6 +198,8 @@ final class GlobalSearchPopoverController: NSViewController, NSTableViewDataSour
             DispatchQueue.main.async {
                 guard let self = self, self.requestSequence == sequence else { return }
                 self.isLoadingResults = false
+                // The marked row belongs to the results that go away now.
+                if self.isViewLoaded { self.tableView.deselectAll(nil) }
                 switch result {
                 case .success(let searchRes):
                     self.searchResult = searchRes
