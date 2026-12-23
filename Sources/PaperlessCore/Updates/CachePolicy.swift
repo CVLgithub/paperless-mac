@@ -18,6 +18,13 @@ public enum CacheKey {
         "\(server)_\(documentId)_\(digest(version))"
     }
 
+    /// The document a cached picture belongs to, or `nil` for another server.
+    public static func documentID(ofThumbnail name: String, server: String) -> Int? {
+        let parts = name.split(separator: "_")
+        guard parts.count == 3, parts[0] == server else { return nil }
+        return Int(parts[1])
+    }
+
     static func digest(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
     }

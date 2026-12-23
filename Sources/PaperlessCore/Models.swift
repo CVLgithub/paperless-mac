@@ -678,8 +678,10 @@ public struct PaperlessDocument: Codable, Equatable, Identifiable {
         created ?? createdDate
     }
 
+    /// Names the picture of the first page. The newest version comes first, and it only changes when the
+    /// file does, unlike `modified`. Text recognition may make a new picture for the same checksum.
     public var thumbnailCacheKey: String? {
-        checksum ?? modified
+        checksum ?? versions?.first?.checksum ?? modified
     }
 }
 

@@ -3125,6 +3125,7 @@ final class AppState {
         if !changingFileIDs.isEmpty {
             // The server may keep checksum and date, which name the cached preview.
             ThumbnailCache.shared.invalidate(documentIDs: Array(changingFileIDs))
+            DragFileManager.shared.invalidateCache(for: changingFileIDs)
         }
         documentsDidChange()
         refreshVersionInbox()
