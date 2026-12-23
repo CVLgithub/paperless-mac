@@ -38,8 +38,15 @@ final class DocumentViewerView: NSView {
     /// The document on screen, unless it is locked.
     var shownDocument: PDFDocument? { pdfView.document }
 
+    private static let pageMargins = NSEdgeInsets(top: 20, left: 28, bottom: 20, right: 28)
+
     private let pdfView = PDFView()
     private let strip = PageStripView()
+    /// The first page as the list has it, until the file is there.
+    private let placeholder = PagePlaceholderView()
+    private lazy var placeholderPresenter = FadingPresenter(placeholder, travel: 0)
+    private var placeholderPageCount = 1
+    private var isLoading = false
     private let pill: ViewerPillView
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
     private let retryButton = PillTextButton(title: "Erneut versuchen", style: .neutral, height: 28)
@@ -59,7 +66,7 @@ final class DocumentViewerView: NSView {
 
         pdfView.displayMode = .singlePageContinuous
         pdfView.displaysPageBreaks = true
-        pdfView.pageBreakMargins = NSEdgeInsets(top: 20, left: 28, bottom: 20, right: 28)
+        pdfView.pageBreakMargins = Self.pageMargins
         pdfView.pageShadowsEnabled = true
         pdfView.autoScales = true
         pdfView.backgroundColor = RedesignTheme.bgViewerCanvas
@@ -68,6 +75,8 @@ final class DocumentViewerView: NSView {
         strip.isHidden = true
         strip.onSelect = { [weak self] in self?.showPage($0) }
         addSubview(strip)
+        placeholder.isHidden = true
+        addSubview(placeholder)
 
         messageLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         messageLabel.textColor = RedesignTheme.textSecondary
@@ -130,6 +139,7 @@ final class DocumentViewerView: NSView {
             pages.size.width = max(0, area.width - PageStripView.width)
         }
         set(pdfView, pages)
+        if isLoading, placeholderPresenter.isVisible { set(placeholder, placeholderFrame(in: area)) }
         if let textView = textView { set(textView, area.insetBy(dx: 12, dy: 12)) }
 
         // What the floating inspector covers is out of reach for everything that floats here.
@@ -156,6 +166,43 @@ final class DocumentViewerView: NSView {
     }
 
     // MARK: - Contents
+
+    /// The file is on its way.
+    func showLoading() {
+        showMessage("Dokument wird geladen …")
+        isLoading = true
+    }
+
+    /// Shows the picture of the first page where the page itself will be. Does nothing if the file was faster.
+    func showPlaceholder(_ image: NSImage, pageCount: Int) {
+        guard isLoading else { return }
+        placeholder.show(image)
+        placeholderPageCount = pageCount
+        messageLabel.setIsHidden(true)
+        placeholderPresenter.setVisible(true)
+        needsLayout = true
+    }
+
+    private func placeholderFrame(in area: NSRect) -> NSRect {
+        var pages = area
+        if placeholderPageCount > 1 {
+            pages.origin.x += PageStripView.width
+            pages.size.width = max(0, area.width - PageStripView.width)
+        }
+        return FirstPage.frame(
+            picture: placeholder.pictureSize, isOnly: placeholderPageCount <= 1, in: pages,
+            margins: (side: Self.pageMargins.left, top: Self.pageMargins.top)
+        )
+    }
+
+    /// The page is below its picture now, which moves to exactly the same place and fades away.
+    private func fadeOutPlaceholder(over page: PDFPage?) {
+        if placeholderPresenter.isVisible, let page = page {
+            let frame = convert(pdfView.convert(page.bounds(for: pdfView.displayBox), from: page), from: pdfView)
+            if frame.width > 1, frame.height > 1, frame.intersects(bounds) { placeholder.frame = roundedToPixels(frame) }
+        }
+        placeholderPresenter.setVisible(false)
+    }
 
     /// Takes the former document away; the text says what is going on. With `retry` a button comes along.
     func showMessage(_ text: String, retry: (() -> Void)? = nil) {
@@ -191,6 +238,8 @@ final class DocumentViewerView: NSView {
 
     /// Shows only what belongs to the current contents.
     private func arrange(pages: Bool, message: Bool) {
+        isLoading = false
+        if !pages { placeholderPresenter.setVisible(false) }
         pdfView.setIsHidden(!pages)
         pill.setIsHidden(!pages)
         messageLabel.setIsHidden(!message)
@@ -220,6 +269,7 @@ final class DocumentViewerView: NSView {
         pdfView.autoScales = true
         useOverlayScrollers()
         scrollToTop()
+        fadeOutPlaceholder(over: document.page(at: 0))
         pageOrScaleChanged()
         onPagesShown?(document.pageCount)
     }
@@ -374,6 +424,35 @@ final class DocumentViewerView: NSView {
         // PDFView keeps the resolved colour, so it has to be set again.
         pdfView.backgroundColor = RedesignTheme.bgViewerCanvas
     }
+}
+
+// MARK: - Placeholder
+
+/// A page of paper with a shadow, as PDFKit draws it. Clicks go to what is below.
+private final class PagePlaceholderView: NSView {
+    private let paper = CardShadowView(cornerRadius: 0)
+    private let picture = AspectFillTopImageView(cornerRadius: 0)
+
+    var pictureSize: NSSize { picture.image?.size ?? .zero }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        paper.layer?.backgroundColor = NSColor.white.cgColor
+        for view in [paper, picture] as [NSView] {
+            view.autoresizingMask = [.width, .height]
+            addSubview(view)
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("Erste Seite, Dokument wird geladen")
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ image: NSImage) { picture.image = image }
 }
 
 // MARK: - Floating Pill

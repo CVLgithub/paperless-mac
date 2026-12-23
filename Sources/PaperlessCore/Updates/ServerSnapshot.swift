@@ -103,6 +103,12 @@ extension PaperlessDocument {
         return copy(title: title, content: content, userCanChange: right)
     }
 
+    /// The viewer shows its pages: a PDF, which every archive version is, or a picture. Everything else
+    /// is text or cannot be shown.
+    public var isShownAsPages: Bool {
+        archivedFileName != nil || mimeType == "application/pdf" || mimeType?.hasPrefix("image/") == true
+    }
+
     /// Servers that say nothing about it decide when the change is sent.
     public var isReadOnly: Bool { userCanChange == false }
 

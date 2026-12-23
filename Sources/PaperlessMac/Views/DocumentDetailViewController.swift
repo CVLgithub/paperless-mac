@@ -119,6 +119,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private var loading: LoadSteps?
     /// Counts the files shown, so a late one never replaces a newer one.
     private var viewerGeneration = 0
+    private var placeholderToken: ThumbnailToken?
 
     // What the inspector shows. It is rebuilt only where this differs from the draft.
     private var shownLookups: Lookups?
@@ -1004,11 +1005,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private func loadViewerFile(for document: PaperlessDocument, answered: @escaping () -> Void = {}) {
         loadedLocalFileURL = nil
         shownPageCount = nil
-        viewer.showMessage("Dokument wird geladen …")
+        viewer.showLoading()
         updateFileRow()
 
         viewerGeneration += 1
         let generation = viewerGeneration
+        showPlaceholder(for: document)
         DragFileManager.shared.ensureLocalFile(
             for: document,
             state: state,
@@ -1036,6 +1038,21 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                     self.loadViewerFile(for: doc)
                 }
             }
+        }
+    }
+
+    /// The list has a picture of the first page already. It is not worth a request that the file would
+    /// have to share the server with. Older versions may look different.
+    private func showPlaceholder(for document: PaperlessDocument) {
+        placeholderToken?.cancel()
+        placeholderToken = nil
+        guard !showOriginal, effectiveVersionParamForAPI() == nil, document.isShownAsPages else { return }
+        let generation = viewerGeneration
+        placeholderToken = state.loadThumbnail(
+            for: document, size: .card(scale: view.pixelsPerPoint), asksServer: false
+        ) { [weak self] image in
+            guard let self = self, self.viewerGeneration == generation, let image = image else { return }
+            self.viewer.showPlaceholder(image, pageCount: document.pageCount ?? 1)
         }
     }
 
