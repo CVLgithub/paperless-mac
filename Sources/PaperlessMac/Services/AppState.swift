@@ -425,7 +425,7 @@ final class AppState {
     private let taskPageSize = 50
     /// More finished tasks than this are only counted, not listed.
     static let maximumListedTasks = 500
-    private let versionInboxReadKey = "de.cvl.paperless-mac.versionInboxRead"
+    private let versionReadMarks = VersionReadMarks()
 
     init(
         preferences: AppPreferences = AppPreferences(),
@@ -704,11 +704,11 @@ final class AppState {
         session = newSession
         DragFileManager.shared.setCacheNamespace(newSession.serverURL)
         ThumbnailCache.shared.setServer(newSession.serverURL)
-        preferences.serverURL = newSession.serverURL
         if let user = newSession.username, !user.isEmpty {
-            preferences.username = user
-            displayUsername = user
+            preferences.rememberAccount(serverURL: newSession.serverURL, username: user)
+            displayUsername = preferences.displayName ?? user
         } else {
+            preferences.serverURL = newSession.serverURL
             displayUsername = "Angemeldet"
         }
         openDocument = nil
@@ -1470,7 +1470,8 @@ final class AppState {
                 state.savedViewSettings = SavedViewSettings(settings: settings.settings)
                 let name = settings.user.displayName
                 state.displayUsername = name
-                state.preferences.username = name
+                state.preferences.username = settings.user.username
+                state.preferences.displayName = name
                 state.scheduleSnapshotSave()
                 state.notifyChange()
             case .failure(.cancelled):
@@ -1936,7 +1937,8 @@ final class AppState {
             }
             return
         }
-        apiClient.fetchDocument(id: id, versionId: versionId, fullPerms: true, completion: deliver(to: completion))
+        // With `full_perms` the server leaves out whether the user may change the document.
+        apiClient.fetchDocument(id: id, versionId: versionId, fullPerms: false, completion: deliver(to: completion))
     }
 
     func patchDocument(
@@ -1957,14 +1959,18 @@ final class AppState {
             }
             return
         }
+        let known = openDocument?.id == id ? openDocument : documents.first { $0.id == id }
+        let completeAnswer: (Result<PaperlessDocument, PaperlessAPIError>) -> Result<PaperlessDocument, PaperlessAPIError> = {
+            $0.map { $0.keepingChangeRight(of: known) }
+        }
         apiClient.patchDocument(
             id: id,
             patch: patch,
             versionId: versionId,
-            completion: deliver(to: completion) { state, updated in
-                state.replaceDocumentInMemory(updated)
+            completion: deliver(to: { completion(completeAnswer($0)) }, onSuccess: { state, answer in
+                state.replaceDocumentInMemory(answer.keepingChangeRight(of: known))
                 state.documentsDidChange()
-            }
+            })
         )
     }
 
@@ -2315,12 +2321,19 @@ final class AppState {
         }.sorted { ($0.latestAdded ?? "") > ($1.latestAdded ?? "") }
     }
 
+    private var versionReadAccount: String {
+        guard !isDemoMode, let session = session else { return VersionReadMarks.demoAccount }
+        return VersionReadMarks.account(
+            serverURL: session.serverURL, username: preferences.username ?? session.username
+        )
+    }
+
     private func loadVersionInboxReadMap() -> [String: Int] {
-        return (UserDefaults.standard.dictionary(forKey: versionInboxReadKey) as? [String: Int]) ?? [:]
+        return versionReadMarks.marks(for: versionReadAccount)
     }
 
     private func saveVersionInboxReadMap(_ map: [String: Int]) {
-        UserDefaults.standard.set(map, forKey: versionInboxReadKey)
+        versionReadMarks.save(map, for: versionReadAccount)
     }
 
     // MARK: - Share Links

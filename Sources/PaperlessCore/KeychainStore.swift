@@ -78,13 +78,14 @@ public final class KeychainTokenStore: TokenStoreProtocol {
     }
 }
 
-/// Persists non-secret app preferences (server URL, display username, glass toggle, display mode).
+/// Persists non-secret app preferences (server URL, login name, display name, glass toggle, display mode).
 public final class AppPreferences {
     public static let defaultServerURL = "https://paperless.pi"
 
     private enum Keys {
         static let serverURL = "paperless.serverURL"
         static let username = "paperless.username"
+        static let displayName = "paperless.displayName"
         static let glassEnabled = "paperless.glassEnabled"
         static let displayMode = "paperless.displayMode"
         static let appearance = "paperless.appearance"
@@ -107,9 +108,25 @@ public final class AppPreferences {
         }
     }
 
+    /// The name to log in with.
     public var username: String? {
         get { defaults.string(forKey: Keys.username) }
         set { defaults.set(newValue, forKey: Keys.username) }
+    }
+
+    /// The name shown for the user, such as "Erika Mustermann". Not good for logging in.
+    public var displayName: String? {
+        get { defaults.string(forKey: Keys.displayName) }
+        set { defaults.set(newValue, forKey: Keys.displayName) }
+    }
+
+    /// Notes who is logged in. The shown name of another account does not stay.
+    public func rememberAccount(serverURL new: String, username newName: String) {
+        let isSame = PaperlessSession.normalizeServerURL(new) == serverURL
+            && username?.lowercased() == newName.lowercased()
+        serverURL = new
+        username = newName
+        if !isSame { displayName = nil }
     }
 
     public var glassEnabled: Bool {
