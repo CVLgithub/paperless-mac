@@ -2606,7 +2606,8 @@ private final class EscHandlingWindow: NSWindow {
     var ignoresScreenBounds = false
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Arrow keys always carry `.function` and `.numericPad` as well.
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if attachedSheet == nil, mods == .command, !(firstResponder is NSTextView) {
             if event.keyCode == 123 { // Left arrow
                 onNavigateBack?()

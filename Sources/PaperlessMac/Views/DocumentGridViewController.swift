@@ -79,6 +79,11 @@ final class DocumentGridViewController: NSViewController,
         collectionView.onEnterOrSpace = { [weak self] in
             self?.openSelectedDocument()
         }
+        // A click on a card that is marked already would not count as a new choice.
+        collectionView.onMouseDown = { [weak self] in
+            guard let self = self, self.state.isSelectionMode else { return }
+            self.collectionView.deselectItems(at: self.collectionView.selectionIndexPaths)
+        }
 
         scrollView.documentView = collectionView
         scrollView.drawsBackground = false
@@ -436,6 +441,8 @@ final class DocumentGridViewController: NSViewController,
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
         if let first = indexPaths.first, let doc = document(at: first) {
             if state.isSelectionMode {
+                // The arrow keys only move on; Space and Return pick the document.
+                if NSApp.currentEvent?.type == .keyDown { return }
                 collectionView.deselectItems(at: indexPaths)
                 state.toggleDocumentSelection(doc.id)
                 return
@@ -455,6 +462,12 @@ final class DocumentGridViewController: NSViewController,
 
 private final class KeyHandlingCollectionView: NSCollectionView {
     var onEnterOrSpace: (() -> Void)?
+    var onMouseDown: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDown?()
+        super.mouseDown(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 36 || event.keyCode == 49 {
