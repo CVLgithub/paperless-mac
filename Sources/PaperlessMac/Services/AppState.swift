@@ -2481,11 +2481,18 @@ final class AppState {
         })
     }
 
+    /// The selected documents as they stand in the list, from top to bottom.
+    var selectedDocumentIDsInListOrder: [Int] {
+        DocumentSelection.ordered(selectedDocumentIDs, as: groupedDocuments.flatMap { $0.documents.map { $0.id } })
+    }
+
+    /// - Parameter order: The pages of the new document follow this order, as the user has seen it.
     func performBulkMerge(
+        order: [Int],
         request: MergeDocumentsRequest = MergeDocumentsRequest(),
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
-        let ids = Array(selectedDocumentIDs).sorted()
+        let ids = DocumentSelection.ordered(selectedDocumentIDs, as: order)
         guard ids.count >= 2 else { return }
         if isDemoMode {
             DispatchQueue.main.async {

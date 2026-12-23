@@ -373,7 +373,7 @@ final class BulkActionBarView: NSView {
     }
 
     @objc private func mergeClicked() {
-        let docs = selectedDocumentsOrdered()
+        let docs = selectedDocuments(state.selectedDocumentIDsInListOrder)
         guard docs.count >= 2 else { return }
 
         let source = ChoiceButton(style: .pill, placeholder: "Keine übernehmen", accessibilityLabel: "Metadaten übernehmen von")
@@ -382,7 +382,8 @@ final class BulkActionBarView: NSView {
         ask(
             ConfirmDialog.Question(
                 title: "\(docs.count) Dokumente zusammenführen",
-                message: "Die ausgewählten Dokumente werden zu einem neuen PDF zusammengefügt.",
+                message: "Die Dokumente werden in der Reihenfolge der Liste zu einem neuen PDF zusammengefügt:\n\n"
+                    + DocumentSelection.numbered(docs.map { $0.title }),
                 confirmTitle: "Zusammenführen"
             ),
             contents: ConfirmContents(rows: [DialogView.labeled("Metadaten übernehmen von", source), deletesOriginals])
@@ -393,7 +394,7 @@ final class BulkActionBarView: NSView {
                 deleteOriginals: deletesOriginals.isOn
             )
             self.setBusy(true)
-            self.state.performBulkMerge(request: request) { [weak self] result in
+            self.state.performBulkMerge(order: docs.map { $0.id }, request: request) { [weak self] result in
                 guard let self = self else { return }
                 self.setBusy(false)
                 switch result {
@@ -573,12 +574,17 @@ final class BulkActionBarView: NSView {
         refresh()
     }
 
+    /// Oldest first, which is the order of versions.
     private func selectedDocumentsOrdered() -> [(id: Int, title: String)] {
+        selectedDocuments(state.selectedDocumentIDs.sorted())
+    }
+
+    private func selectedDocuments(_ ids: [Int]) -> [(id: Int, title: String)] {
         var docByID: [Int: PaperlessDocument] = [:]
         for doc in state.documents {
             docByID[doc.id] = doc
         }
-        return Array(state.selectedDocumentIDs).sorted().map { id in
+        return ids.map { id in
             (id: id, title: docByID[id]?.displayTitle ?? "Dokument #\(id)")
         }
     }

@@ -154,6 +154,21 @@ public enum DocumentSelection {
         return selected.intersection(documents.map { $0.id })
     }
 
+    /// The selected ones in the order of the list. What is not on it comes last, oldest first.
+    public static func ordered(_ selected: Set<Int>, as list: [Int]) -> [Int] {
+        var open = selected
+        return list.filter { open.remove($0) != nil } + open.sorted()
+    }
+
+    /// Titles one below the other, numbered, for a question. Long lists are cut off.
+    public static func numbered(_ titles: [String], limit: Int = 8) -> String {
+        // A last line that only stands for one title could just as well show it.
+        let shown = titles.count <= limit + 1 ? titles : Array(titles.prefix(limit))
+        var lines = shown.enumerated().map { "\($0.offset + 1). \($0.element)" }
+        if shown.count < titles.count { lines.append("… und \(titles.count - shown.count) weitere") }
+        return lines.joined(separator: "\n")
+    }
+
     /// Adds a page. The server moves documents between pages while they are loaded, so ids
     /// can arrive twice.
     public static func appending(_ page: [PaperlessDocument], to documents: [PaperlessDocument]) -> [PaperlessDocument] {
