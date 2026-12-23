@@ -176,6 +176,7 @@ final class PreviewWindowController: NSWindowController,
     private var toolButtons: [PDFEditorTool: PillGroupItemButton] = [:]
     private var deleteAnnotationButton: PillIconButton?
     private var colorSwatchButtons: [PDFEditorColorSwatchButton] = []
+    private var textSizeButton: ChoiceButton?
     private var undoButton: PillGroupItemButton?
     private var redoButton: PillGroupItemButton?
     private var saveSpinner: NSProgressIndicator?
@@ -949,6 +950,15 @@ final class PreviewWindowController: NSWindowController,
         }
         leftGroup.addArrangedSubview(colorStack)
 
+        let sizeButton = ChoiceButton(style: .pill, placeholder: "–", allowsEmpty: false, accessibilityLabel: "Textgröße")
+        sizeButton.onSelect = { [weak self] id in
+            if let id = id { self?.selectTextSize(PDFTextNote.size(forChoice: id)) }
+        }
+        sizeButton.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        sizeButton.isHidden = true
+        textSizeButton = sizeButton
+        leftGroup.addArrangedSubview(sizeButton)
+
         let undoPill = SurfacePillGroupView(height: 30)
         undoPill.setAccessibilityLabel("Widerrufen und Wiederholen")
         let undoBtn = PillGroupItemButton(icon: .undo, iconSize: 13)
@@ -997,7 +1007,7 @@ final class PreviewWindowController: NSWindowController,
         versionLabelField.cell?.isScrollable = true
         versionLabelField.toolTip = "Bezeichnung der neuen Version, z. B. „Seite 3 entfernt“"
         versionLabelField.setAccessibilityLabel("Versionsname")
-        versionLabelField.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        versionLabelField.widthAnchor.constraint(equalToConstant: 120).isActive = true
         rightGroup.addArrangedSubview(versionLabelField)
 
         let saveNewBtn = PillTextButton(title: "Als neues Dokument…", style: .neutral, height: 30)
@@ -1133,8 +1143,9 @@ final class PreviewWindowController: NSWindowController,
             thumbScroll.bottomAnchor.constraint(equalTo: editorSidebarView.bottomAnchor)
         ])
 
+        pdfView.activeColor = .blue
+        pdfView.activeTextSize = state.preferences.pdfTextSize
         selectTool(.select)
-        selectColor(.blue)
         applyColors()
     }
 
@@ -1468,17 +1479,19 @@ final class PreviewWindowController: NSWindowController,
         commitEdit(snapshot)
     }
 
+    /// The changed annotation stays selected, so that size and color can be tried one after the other.
     private func updateAnnotation(_ record: PDFAnnotationRecord) {
         guard var snapshot = editorHistory?.current else { return }
+        var changed = record
         if !snapshot.updateAnnotation(record) {
             // A note of the file: the changed one takes its place.
             guard let original = editorDocument?.original(withID: record.id) else { return }
+            changed = PDFAnnotationRecord(pageID: record.pageID, bounds: record.bounds, color: record.color, kind: record.kind)
             snapshot.removeOriginal(original)
-            snapshot.addAnnotation(PDFAnnotationRecord(
-                pageID: record.pageID, bounds: record.bounds, color: record.color, kind: record.kind
-            ))
+            snapshot.addAnnotation(changed)
         }
         commitEdit(snapshot)
+        if editorDocument?.annotation(withID: changed.id) != nil { pdfView.selectAnnotation(changed.id) }
     }
 
     private func deleteAnnotation(id: UUID) {
@@ -1493,18 +1506,42 @@ final class PreviewWindowController: NSWindowController,
     private func selectTool(_ tool: PDFEditorTool) {
         // The other color of the marker must not reach a text that is still being typed.
         pdfView.commitText()
-        if tool == .highlight, pdfView.activeColor == .black { selectColor(.yellow) }
+        if tool == .highlight, pdfView.activeColor == .black { pdfView.activeColor = .yellow }
         if tool == .highlight || tool == .underline { _ = pdfView.markCurrentSelection(with: tool) }
         pdfView.activeTool = tool
         for (candidate, button) in toolButtons {
             button.isActiveState = candidate == tool
             button.setAccessibilityValue(candidate == tool ? "ausgewählt" : "")
         }
+        updateStyleControls()
     }
 
     private func selectColor(_ color: PDFAnnotationColor) {
-        pdfView.activeColor = color
-        for swatch in colorSwatchButtons { swatch.isSelectedSwatch = swatch.annotationColor == color }
+        pdfView.pickColor(color)
+        updateStyleControls()
+    }
+
+    private func selectTextSize(_ size: Double) {
+        state.preferences.pdfTextSize = size
+        pdfView.pickTextSize(size)
+        updateStyleControls()
+    }
+
+    /// Color and size of the text being written, of the selected annotation, or of what comes next.
+    private var shownStyle: (color: PDFAnnotationColor, size: Double?) {
+        if let open = pdfView.openTextStyle { return (open.color, open.size) }
+        if let selected = pdfView.selectedRecord { return (selected.color, selected.fontSize) }
+        return (pdfView.activeColor, pdfView.activeTool == .freeText ? pdfView.activeTextSize : nil)
+    }
+
+    private func updateStyleControls() {
+        let style = shownStyle
+        for swatch in colorSwatchButtons { swatch.isSelectedSwatch = swatch.annotationColor == style.color }
+        textSizeButton?.setIsHidden(style.size == nil)
+        textSizeButton?.isEnabled = !isSaving
+        if let size = style.size {
+            textSizeButton?.show(PDFTextNote.choices(including: size), selectedID: PDFTextNote.choice(for: size))
+        }
     }
 
     @objc private func toolButtonClicked(_ sender: NSButton) {
@@ -1614,6 +1651,7 @@ final class PreviewWindowController: NSWindowController,
         pdfView.acceptsEdits = !isSaving
         for button in toolButtons.values { button.isEnabled = !isSaving }
         for swatch in colorSwatchButtons { swatch.isEnabled = !isSaving }
+        updateStyleControls()
         deleteAnnotationButton?.isEnabled = !isSaving && pdfView.selectedAnnotationID != nil
         undoButton?.isEnabled = canUndo
         redoButton?.isEnabled = canRedo

@@ -163,7 +163,8 @@ public struct PDFAnnotationRecord: Hashable, Identifiable {
     }
 
     public func withText(
-        _ newText: String, bounds newBounds: PDFRect? = nil, color newColor: PDFAnnotationColor? = nil
+        _ newText: String, bounds newBounds: PDFRect? = nil, color newColor: PDFAnnotationColor? = nil,
+        fontSize newSize: Double? = nil
     ) -> PDFAnnotationRecord {
         guard case .freeText(_, let fontSize) = kind else { return self }
         return PDFAnnotationRecord(
@@ -171,8 +172,18 @@ public struct PDFAnnotationRecord: Hashable, Identifiable {
             pageID: pageID,
             bounds: newBounds ?? bounds,
             color: newColor ?? color,
-            kind: .freeText(text: newText, fontSize: fontSize)
+            kind: .freeText(text: newText, fontSize: newSize ?? fontSize)
         )
+    }
+
+    public func withColor(_ newColor: PDFAnnotationColor) -> PDFAnnotationRecord {
+        PDFAnnotationRecord(id: id, pageID: pageID, bounds: bounds, color: newColor, kind: kind)
+    }
+
+    /// Size of the letters of a text note.
+    public var fontSize: Double? {
+        if case .freeText(_, let size) = kind { return size }
+        return nil
     }
 }
 

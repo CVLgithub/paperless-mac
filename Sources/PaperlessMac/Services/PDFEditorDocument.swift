@@ -65,6 +65,11 @@ final class PDFEditorDocument {
         originalIDs.first { $0.value == id }?.key
     }
 
+    /// What can be changed of an annotation: everything about new ones, and text notes of the file.
+    func record(withID id: UUID) -> PDFAnnotationRecord? {
+        added[id]?.record ?? textRecord(withID: id)
+    }
+
     /// The text note behind an annotation, if it is one.
     func textRecord(withID id: UUID) -> PDFAnnotationRecord? {
         if let record = added[id]?.record {

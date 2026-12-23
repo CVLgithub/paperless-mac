@@ -26,11 +26,23 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         }
     }
 
+    /// For the next annotation. An open text field follows at once.
     var activeColor: PDFAnnotationColor = .yellow {
         didSet {
             guard let field = textField else { return }
-            field.textColor = PDFAnnotationBuilder.nsColor(for: activeColor)
             pickedColor = activeColor
+            field.textColor = PDFAnnotationBuilder.nsColor(for: activeColor)
+            field.currentEditor()?.textColor = field.textColor
+            onTextInput?()
+        }
+    }
+
+    /// For the next text note, in points of the page. An open text field follows at once.
+    var activeTextSize = PDFTextNote.defaultSize {
+        didSet {
+            guard textField != nil else { return }
+            pickedSize = activeTextSize
+            placeTextField()
             onTextInput?()
         }
     }
@@ -50,12 +62,24 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
 
     private(set) var selectedAnnotationID: UUID?
 
-    /// Text or a color that is still in the field and not yet on the page.
+    /// Text, a color or a size that is still in the field and not yet on the page.
     var hasPendingText: Bool {
         guard let field = textField else { return false }
         let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let record = editedRecord else { return !text.isEmpty }
         return text != editedText || (pickedColor ?? record.color) != record.color
+            || (pickedSize ?? record.fontSize) != record.fontSize
+    }
+
+    /// How the text in the open field will look on the page.
+    var openTextStyle: (color: PDFAnnotationColor, size: Double)? {
+        guard textField != nil else { return nil }
+        return (pickedColor ?? editedRecord?.color ?? activeColor, pickedSize ?? editedRecord?.fontSize ?? activeTextSize)
+    }
+
+    /// The selected annotation, if it can be changed and not only deleted.
+    var selectedRecord: PDFAnnotationRecord? {
+        selectedAnnotationID.flatMap { editorDocument?.record(withID: $0) }
     }
 
     private var isEditing: Bool { editorDocument != nil }
@@ -82,11 +106,15 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
     }
     /// Chosen while the field was open.
     private var pickedColor: PDFAnnotationColor?
+    private var pickedSize: Double?
     private weak var followedClipView: NSClipView?
 
     private static let inkWidth = 2.5
     private static let frameWidth = 2.0
-    private static let textSize = 13.0
+    /// Letters in the field while the page is so small that nobody could read them, and so large that
+    /// the field would cover everything.
+    private static let shownTextSizes: ClosedRange<CGFloat> = 10...120
+    private static let fieldPadding: CGFloat = 28
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -154,6 +182,23 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
             selectionLayer.path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
             selectionLayer.isHidden = false
         }
+    }
+
+    /// Colors the text that is being written or the selected annotation, and what comes next.
+    func pickColor(_ color: PDFAnnotationColor) {
+        activeColor = color
+        guard textField == nil, acceptsEdits, let record = selectedRecord, record.color != color else { return }
+        onUpdateAnnotation?(record.withColor(color))
+    }
+
+    /// The same for the size of a text. The upper left corner of a note stays where it is.
+    func pickTextSize(_ size: Double) {
+        activeTextSize = size
+        guard textField == nil, acceptsEdits, let record = selectedRecord, case .freeText(let text, let old) = record.kind,
+              old != size else { return }
+        onUpdateAnnotation?(record.withText(text, bounds: frame(for: text, size: size, below: NSPoint(
+            x: record.bounds.minX, y: record.bounds.maxY
+        ), pageID: record.pageID), fontSize: size))
     }
 
     private func annotationID(at point: NSPoint, on page: PDFPage) -> UUID? {
@@ -383,13 +428,17 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
 
     private func openTextField(on page: PDFPage, pageID: Int, at point: NSPoint, editing record: PDFAnnotationRecord?) {
         closeTextField()
+        selectAnnotation(nil)
         textPageID = pageID
         textAnchor = point
         editedRecord = record
 
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 28))
-        field.placeholderString = "Text eingeben, dann Return"
-        field.font = NSFont.systemFont(ofSize: CGFloat(Self.textSize), weight: .medium)
+        // Only what is typed is shown as large as it will be.
+        field.placeholderAttributedString = NSAttributedString(string: "Text eingeben, dann Return", attributes: [
+            .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(white: 0, alpha: 0.4)
+        ])
+        field.cell?.isScrollable = true
         field.textColor = PDFAnnotationBuilder.nsColor(for: record?.color ?? activeColor)
         // The page is white in the dark appearance too.
         field.appearance = NSAppearance(named: .aqua)
@@ -407,12 +456,28 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         onTextInput?()
     }
 
-    /// The field stays at its place on the page, but always in sight.
+    /// The field stays at its place on the page, but always in sight. Its letters are as large as they
+    /// will be on the page, and it grows with the text.
     private func placeTextField() {
-        guard let field = textField, let pageID = textPageID,
+        guard let field = textField, let pageID = textPageID, let textSize = openTextStyle?.size,
               let page = editorDocument?.page(withID: pageID) else { return }
+        let shownSize = min(max(CGFloat(textSize) * scaleFactor, Self.shownTextSizes.lowerBound), Self.shownTextSizes.upperBound)
+        let font = NSFont.systemFont(ofSize: shownSize, weight: .medium)
+        if field.font != font {
+            field.font = font
+            field.currentEditor()?.font = font
+        }
+        let text = (field.stringValue as NSString).size(withAttributes: [.font: font])
+        let widest = CGFloat(PDFTextNote.lineWidth(
+            size: textSize, left: Double(textAnchor.x), pageRight: Double(page.bounds(for: .cropBox).maxX)
+        )) * scaleFactor
+        let size = NSSize(
+            width: min(max(230, min(ceil(text.width), widest) + Self.fieldPadding), max(230, bounds.width - 16)),
+            // A note can have several lines, but at least one.
+            height: min(max(28, ceil(max(text.height, font.ascender - font.descender)) + 10), max(28, bounds.height - 16))
+        )
+        if field.frame.size != size { field.setFrameSize(size) }
         let origin = convert(textAnchor, from: page)
-        let size = field.frame.size
         field.setFrameOrigin(NSPoint(
             x: max(8, min(origin.x, bounds.width - size.width - 8)),
             y: max(8, min(isFlipped ? origin.y : origin.y - size.height, bounds.height - size.height - 8))
@@ -451,7 +516,11 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         }
     }
 
-    func controlTextDidChange(_ obj: Notification) { onTextInput?() }
+    func controlTextDidChange(_ obj: Notification) {
+        placeTextField()
+        onTextInput?()
+    }
+
     func controlTextDidEndEditing(_ obj: Notification) { commitText() }
 
     /// Puts typed text on the page. Call before anything that saves or leaves the page.
@@ -462,37 +531,44 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         let record = editedRecord
         let hasSameText = text == editedText
         let color = pickedColor
+        let size = openTextStyle?.size ?? activeTextSize
         let anchor = textAnchor
         closeTextField()
         guard hasChanged else { return }
 
-        let size = Self.boxSize(for: text)
         if let record = record {
             guard !text.isEmpty else {
                 onDeleteAnnotation?(record.id)
                 return
             }
-            onUpdateAnnotation?(record.withText(text, bounds: hasSameText ? nil : PDFRect(
-                x: record.bounds.x, y: record.bounds.maxY - size.height, width: size.width, height: size.height
-            ), color: color))
+            let isSameSize = hasSameText && size == record.fontSize
+            onUpdateAnnotation?(record.withText(text, bounds: isSameSize ? nil : frame(for: text, size: size, below: NSPoint(
+                x: record.bounds.minX, y: record.bounds.maxY
+            ), pageID: pageID), color: color, fontSize: size))
         } else {
-            onAddAnnotations?([PDFAnnotationRecord(
-                pageID: pageID,
-                bounds: PDFRect(x: Double(anchor.x), y: Double(anchor.y) - size.height, width: size.width, height: size.height),
-                color: activeColor,
-                kind: .freeText(text: text, fontSize: Self.textSize)
-            )])
+            let new = PDFAnnotationRecord(
+                pageID: pageID, bounds: frame(for: text, size: size, below: anchor, pageID: pageID), color: activeColor,
+                kind: .freeText(text: text, fontSize: size)
+            )
+            onAddAnnotations?([new])
+            // Size and color can still be changed without looking for the note first.
+            if editorDocument?.annotation(withID: new.id) != nil { selectAnnotation(new.id) }
         }
     }
 
-    /// Wide enough for one line up to 320 pt, then as many lines as needed.
-    private static func boxSize(for text: String) -> (width: Double, height: Double) {
-        let used = (text as NSString).boundingRect(
-            with: NSSize(width: 300, height: CGFloat.greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: NSFont.systemFont(ofSize: CGFloat(textSize), weight: .medium)]
+    /// The room a text takes on the page: one line as long as it fits, then as many as needed.
+    private func frame(for text: String, size: Double, below corner: NSPoint, pageID: Int) -> PDFRect {
+        let page = editorDocument?.page(withID: pageID)
+        let lineWidth = PDFTextNote.lineWidth(
+            size: size, left: Double(corner.x), pageRight: Double(page?.bounds(for: .cropBox).maxX ?? .greatestFiniteMagnitude)
         )
-        return (max(48, Double(ceil(used.width)) + 20), max(24, Double(ceil(used.height)) + 10))
+        let used = (text as NSString).boundingRect(
+            with: NSSize(width: CGFloat(lineWidth), height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: NSFont.systemFont(ofSize: CGFloat(size), weight: .medium)]
+        )
+        let frame = PDFTextNote.frameSize(width: Double(used.width), height: Double(used.height), size: size)
+        return PDFRect(x: Double(corner.x), y: Double(corner.y) - frame.height, width: frame.width, height: frame.height)
     }
 
     private func closeTextField() {
@@ -501,6 +577,7 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         textPageID = nil
         editedRecord = nil
         pickedColor = nil
+        pickedSize = nil
         field.delegate = nil
         let hadFocus = field.currentEditor() != nil
         field.removeFromSuperview()
