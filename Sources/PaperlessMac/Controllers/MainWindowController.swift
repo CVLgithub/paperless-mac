@@ -568,6 +568,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return NSApp.modalWindow != nil || NSApp.windows.contains { $0.isDocumentEdited || $0.attachedSheet != nil }
     }
 
+    /// Uploads end with the app, and the files then are missing on the server.
+    func confirmAbortingUploads() -> Bool {
+        guard !state.isDemoMode, let text = RunningUploads.question(count: state.activeUploadCount) else { return true }
+        let question = ConfirmDialog.Question(
+            title: text.title, message: text.message,
+            confirmTitle: "Warten", cancelTitle: nil, sideTitle: "Trotzdem gehen", icon: .warning
+        )
+        if ConfirmDialog.askAndWait(question, in: window) == .side { return true }
+        // Closing the last window ends the app: whoever waits wants to see the uploads.
+        if window?.isVisible == false { window?.makeKeyAndOrderFront(nil) }
+        return false
+    }
+
     var canSaveCurrentDocument: Bool {
         state.openDocument != nil && pageViews[.detail] != nil && detailVC.canSaveCurrentDocument
     }

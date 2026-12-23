@@ -67,4 +67,12 @@ final class ReturnAndQuitTests: XCTestCase {
         plan.left(at: at(1))
         XCTAssertTrue(plan.returned(at: at(7), hasUnsavedInput: false))
     }
+
+    // MARK: - Leaving while uploads are running (D23)
+
+    func testAsksOnlyWhileUploadsAreRunning() {
+        XCTAssertNil(RunningUploads.question(count: 0))
+        XCTAssertEqual(RunningUploads.question(count: 1)?.title, "Ein Upload läuft noch")
+        XCTAssertEqual(RunningUploads.question(count: 20)?.title, "20 Uploads laufen noch")
+    }
 }

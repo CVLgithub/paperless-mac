@@ -102,7 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // The PDF windows come first: saving there takes a moment, and only the form of the main
         // window forgets its changes as soon as they are discarded.
         PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
-            let mayQuit = isResolved && (self?.mainWindowController?.confirmDiscardingChanges() ?? true)
+            let controller = self?.mainWindowController
+            let mayQuit = isResolved && (controller?.confirmAbortingUploads() ?? true)
+                && (controller?.confirmDiscardingChanges() ?? true)
             if isWaiting {
                 sender.reply(toApplicationShouldTerminate: mayQuit)
             } else {
