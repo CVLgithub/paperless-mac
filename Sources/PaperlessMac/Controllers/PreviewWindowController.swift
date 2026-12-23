@@ -17,6 +17,8 @@ final class PreviewWindowManager {
 
     var openWindowCount: Int { controllers.count }
 
+    var hasUnsavedChanges: Bool { controllers.values.contains { $0.hasUnsavedChanges } }
+
     func controller(for documentID: Int) -> PreviewWindowController? {
         controllers[documentID]
     }
@@ -372,16 +374,25 @@ final class PreviewWindowController: NSWindowController,
         }
 
         let hasSplits = editorHistory?.current.arrangement.hasSplits == true
-        let question = ConfirmDialog.Question(
+        // Without a login the server takes nothing; the work is not lost if it goes into a file.
+        let isExpired = state.isSessionExpired
+        var question = ConfirmDialog.Question(
             title: "Änderungen an „\(paperlessDocument.displayTitle)“ sichern?",
             message: hasSplits
                 ? "Das Dokument hat Trennstellen. Beim Teilen entsteht aus jedem Abschnitt ein eigenes Dokument."
                 : "Gesichert wird als neue Version, das Original bleibt erhalten.",
             confirmTitle: hasSplits ? "Teilen …" : "Sichern", sideTitle: "Verwerfen", icon: .save
         )
+        if isExpired {
+            question.message = "Die Anmeldung ist abgelaufen, auf dem Server lässt sich gerade nichts sichern."
+                + (hasSplits ? " In der Datei stehen alle Seiten zusammen, ohne die Trennstellen." : "")
+            question.confirmTitle = "Als Datei sichern …"
+        }
         switch ConfirmDialog.askAndWait(question, in: window) {
         case .confirm:
-            if hasSplits {
+            if isExpired {
+                saveAsFile(completion: completion)
+            } else if hasSplits {
                 completion(false)
                 showSaveSheet()
             } else {
@@ -1673,6 +1684,50 @@ final class PreviewWindowController: NSWindowController,
                     self.updateEditedState()
                 }
                 completion()
+            }
+        }
+    }
+
+    /// The way out while the server does not take the changes. The document itself stays as it is there.
+    private func saveAsFile(completion: @escaping (Bool) -> Void) {
+        guard !isSaving, let window = window, let worker = pageWorker, var snapshot = editorHistory?.current else {
+            completion(false)
+            return
+        }
+        snapshot.arrangement.clearSplits()
+        let name = FilenameBuilder.suggestedFilename(for: paperlessDocument) as NSString
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(name.deletingPathExtension) (bearbeitet).pdf"
+        panel.allowedFileTypes = ["pdf"]
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self = self, !self.isCleared, response == .OK, let target = panel.url else {
+                completion(false)
+                return
+            }
+            self.setSaving(true, message: "PDF wird erzeugt …")
+            worker.makeData(for: snapshot) { files in
+                // A network drive may take its time.
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let written = Result { () throws -> Void in
+                        guard let data = files?.first else { throw CocoaError(.fileWriteUnknown) }
+                        try data.write(to: target, options: .atomic)
+                    }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, !self.isCleared else {
+                            completion((try? written.get()) != nil)
+                            return
+                        }
+                        switch written {
+                        case .success:
+                            self.finishSaving(message: "Als Datei gesichert")
+                            completion(true)
+                        case .failure(let error):
+                            self.finishSaving(error: error.localizedDescription)
+                            completion(false)
+                        }
+                    }
+                }
             }
         }
     }

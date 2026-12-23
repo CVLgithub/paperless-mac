@@ -94,10 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         var reply: NSApplication.TerminateReply?
         var isWaiting = false
-        // The PDF windows come first: saving there takes a moment, and only the form of the main
-        // window forgets its changes as soon as they are discarded.
-        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
-            let mayQuit = isResolved && (self?.mainWindowController?.confirmDiscardingChanges() ?? true)
+        guard let controller = mainWindowController else { return .terminateNow }
+        controller.confirmLeaving { mayQuit in
             if isWaiting {
                 sender.reply(toApplicationShouldTerminate: mayQuit)
             } else {
@@ -332,11 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func openLogin() { mainWindowController?.presentLoginSheet(showsCancel: true) }
-    @objc private func openDemoMode() {
-        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
-            if isResolved { self?.state.activateDemoMode() }
-        }
-    }
+    @objc private func openDemoMode() { mainWindowController?.openDemo() }
     @objc private func logout() { mainWindowController?.handleLogout() }
     @objc private func uploadDocuments() { mainWindowController?.presentUploadDialog(initialURLs: []) }
     @objc private func saveCurrentDocument() {

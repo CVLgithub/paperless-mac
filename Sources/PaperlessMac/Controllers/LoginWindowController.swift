@@ -3,7 +3,8 @@ import PaperlessCore
 
 final class LoginWindowController: NSWindowController {
     private let state: AppState
-    private let onAuthenticated: (PaperlessSession) -> Void
+    /// Gets the new login and the token that was kept for this server before.
+    private let onAuthenticated: (PaperlessSession, String?) -> Void
     private let onOpenDemo: () -> Void
 
     private let serverField = NSTextField()
@@ -24,7 +25,7 @@ final class LoginWindowController: NSWindowController {
     init(
         state: AppState,
         showsCancel: Bool,
-        onAuthenticated: @escaping (PaperlessSession) -> Void,
+        onAuthenticated: @escaping (PaperlessSession, String?) -> Void,
         onOpenDemo: @escaping () -> Void
     ) {
         self.state = state
@@ -83,7 +84,9 @@ final class LoginWindowController: NSWindowController {
         root.addArrangedSubview(makeLabeledField(title: "Server-Adresse", field: serverField, width: 392))
 
         // Username
-        usernameField.stringValue = state.preferences.username ?? ""
+        // The name kept in the preferences may be the one shown in the app, which is no login.
+        let loginName = state.isDemoMode ? nil : state.uiSettings?.user.username
+        usernameField.stringValue = loginName ?? state.preferences.username ?? ""
         usernameField.placeholderString = "Benutzername"
         root.addArrangedSubview(makeLabeledField(title: "Benutzername", field: usernameField, width: 392))
 
@@ -150,6 +153,7 @@ final class LoginWindowController: NSWindowController {
         if showsCancel {
             cancelButton.target = self
             cancelButton.action = #selector(cancelClicked)
+            cancelButton.keyEquivalent = "\u{1b}"
             buttonRow.addArrangedSubview(cancelButton)
         }
 
@@ -224,6 +228,7 @@ final class LoginWindowController: NSWindowController {
 
                 switch result {
                 case .success(let token):
+                    let formerToken = self.state.tokenStore.loadToken(forServer: serverURL)
                     do {
                         try self.state.tokenStore.saveToken(token, forServer: serverURL)
                     } catch {
@@ -234,7 +239,10 @@ final class LoginWindowController: NSWindowController {
                     self.totpField.stringValue = ""
                     let session = PaperlessSession(serverURL: serverURL, token: token, username: username)
                     self.closeSheetOrWindow()
-                    self.onAuthenticated(session)
+                    let finish = self.onAuthenticated
+                    // Questions may follow that wait for the answer. In a block of the main queue nothing
+                    // else in that queue would get its turn until then.
+                    RunLoop.main.perform { finish(session, formerToken) }
 
                 case .failure(let loginError):
                     if loginError.kind == .mfaRequired || loginError.kind == .mfaInvalid {

@@ -77,6 +77,7 @@ final class SettingsViewController: NSViewController {
     private let state: AppState
     private let onConnectRequest: () -> Void
     private let onLogoutRequest: () -> Void
+    private let onDemoRequest: () -> Void
 
     private let scrollView = OverlayScrollView()
     private let sectionsStack = NSStackView()
@@ -105,11 +106,13 @@ final class SettingsViewController: NSViewController {
     init(
         state: AppState,
         onConnectRequest: @escaping () -> Void,
-        onLogoutRequest: @escaping () -> Void
+        onLogoutRequest: @escaping () -> Void,
+        onDemoRequest: @escaping () -> Void
     ) {
         self.state = state
         self.onConnectRequest = onConnectRequest
         self.onLogoutRequest = onLogoutRequest
+        self.onDemoRequest = onDemoRequest
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -132,7 +135,7 @@ final class SettingsViewController: NSViewController {
         ])
 
         accountRow.setAccessories([connectButton, logoutButton])
-        demoRow.onClick = { [weak self] in self?.state.activateDemoMode() }
+        demoRow.onClick = { [weak self] in self?.onDemoRequest() }
         webRow.onClick = { [weak self] in self?.openInBrowser(path: "/dashboard") }
         webRow.setIndicator(.openExternal)
         addSection("Konto & Server", rows: [accountRow, webRow, demoRow])

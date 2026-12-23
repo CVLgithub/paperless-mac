@@ -81,7 +81,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private lazy var settingsVC = SettingsViewController(
         state: state,
         onConnectRequest: { [weak self] in self?.presentLoginSheet(showsCancel: true) },
-        onLogoutRequest: { [weak self] in self?.handleLogout() }
+        onLogoutRequest: { [weak self] in self?.handleLogout() },
+        onDemoRequest: { [weak self] in self?.openDemo() }
     )
 
     private enum Page {
@@ -116,6 +117,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var activeLoginController: LoginWindowController?
 
     private var isShowingUnauthorizedAlert = false
+    /// The user wants to sign in again later, to go on with unsaved changes first.
+    private var postponedLogin: PaperlessSession?
     /// Studium page + data version currently on screen; avoids refetching on unrelated state changes.
     private var shownStudiumKey: String?
 
@@ -562,6 +565,40 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
 
+    /// Typed or drawn in any window but not on the server yet, or an original still to be deleted.
+    private var hasOpenWork: Bool {
+        PreviewWindowManager.shared.hasUnsavedChanges || state.pendingOriginalDeletions > 0
+            || (state.openDocument != nil && pageViews[.detail] != nil && detailVC.hasOpenInput)
+    }
+
+    /// The one question before everything closes: quitting, signing out, the demo, another server or a
+    /// new login. `completion` gets `true` if nothing is left to lose; it runs later if something has to
+    /// be saved first.
+    func confirmLeaving(completion: @escaping (Bool) -> Void) {
+        // The PDF windows come first: saving there takes a moment, and only the form of the main
+        // window forgets its changes as soon as they are discarded.
+        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
+            guard isResolved, let self = self else {
+                completion(isResolved)
+                return
+            }
+            completion(self.confirmKeepingOriginals() && self.confirmDiscardingChanges())
+        }
+    }
+
+    /// Split documents whose original waits for the server before it goes to the trash.
+    private func confirmKeepingOriginals() -> Bool {
+        let count = state.pendingOriginalDeletions
+        guard count > 0 else { return true }
+        let question = ConfirmDialog.Question(
+            title: count == 1 ? "Das Original wird noch nicht gelöscht" : "\(count) Originale werden noch nicht gelöscht",
+            message: "Der Server verarbeitet die geteilten Dokumente noch. Erst danach kommt das Original in den Papierkorb. "
+                + "Wenn du jetzt gehst, bleibt es erhalten und du musst es selbst löschen.",
+            confirmTitle: "Warten", cancelTitle: nil, sideTitle: "Trotzdem gehen", icon: .warning
+        )
+        return ConfirmDialog.askAndWait(question, in: window) == .side
+    }
+
     var canSaveCurrentDocument: Bool {
         state.openDocument != nil && pageViews[.detail] != nil && detailVC.canSaveCurrentDocument
     }
@@ -596,22 +633,47 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func sessionUnauthorized() {
         // Several parallel requests usually fail at once; ask only a single time.
-        guard !isShowingUnauthorizedAlert, state.session != nil else { return }
+        guard !isShowingUnauthorizedAlert, activeLoginController == nil, let expired = state.session else { return }
         guard let win = window else { return }
+        // Signing out would throw them away. They stay until there is a new login or the user gives them up.
+        let keepsWork = hasOpenWork
+        if keepsWork, postponedLogin == expired { return }
         isShowingUnauthorizedAlert = true
-        let question = ConfirmDialog.Question(
+        var question = ConfirmDialog.Question(
             title: "Anmeldung abgelaufen",
             message: "Das gespeicherte Token wurde vom Server abgelehnt. Bitte melde dich erneut an.",
             confirmTitle: "Neu anmelden", cancelTitle: "Demo-Ansicht", icon: .lock
         )
+        if keepsWork {
+            question.message = "Das gespeicherte Token wurde vom Server abgelehnt. Was du noch nicht gespeichert hast, bleibt "
+                + "erhalten, wenn du dich mit demselben Konto wieder anmeldest. Bearbeitete PDFs kannst du auch als Datei "
+                + "sichern, wenn du ihr Fenster schließt."
+            question.cancelTitle = "Später"
+        }
         ConfirmDialog.ask(question, in: win) { [weak self] answer in
             guard let self = self else { return }
             self.isShowingUnauthorizedAlert = false
-            self.state.logout()
-            if answer == .confirm {
-                self.presentLoginSheet(showsCancel: false)
+            guard self.state.session == expired else { return }
+            if keepsWork, answer != .confirm {
+                self.postponedLogin = expired
+                self.state.showToast("Zum Speichern musst du dich neu anmelden (⌘L).", isError: true)
+            } else if self.hasOpenWork, answer == .confirm {
+                self.presentLoginSheet(showsCancel: true)
             } else {
-                self.state.activateDemoMode()
+                // Without changes this goes through at once. They may have come up during the question.
+                self.confirmLeaving { [weak self] isResolved in
+                    guard let self = self else { return }
+                    guard isResolved else {
+                        self.postponedLogin = expired
+                        return
+                    }
+                    self.state.logout()
+                    if answer == .confirm {
+                        self.presentLoginSheet(showsCancel: false)
+                    } else {
+                        self.state.activateDemoMode()
+                    }
+                }
             }
         }
     }
@@ -727,6 +789,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func focusSearchField() {
         if state.openDocument != nil {
             state.closeDocumentDetail()
+            // It stays open if the user wants to go on with unsaved changes.
+            guard state.openDocument == nil else { return }
         }
         topBar.focusSearch()
     }
@@ -754,13 +818,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let loginWC = LoginWindowController(
             state: state,
             showsCancel: showsCancel,
-            onAuthenticated: { [weak self] session in
+            onAuthenticated: { [weak self] session, formerToken in
                 self?.activeLoginController = nil
-                self?.state.activateLiveSession(session)
+                self?.activate(session, formerToken: formerToken)
             },
             onOpenDemo: { [weak self] in
                 self?.activeLoginController = nil
-                self?.state.activateDemoMode()
+                self?.openDemo()
             }
         )
         activeLoginController = loginWC
@@ -771,9 +835,37 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// Shows the account that has just signed in. The same one as before finds its unsaved changes again;
+    /// for another one they have to be given up first, they must never be saved there.
+    private func activate(_ session: PaperlessSession, formerToken: String?) {
+        if hasOpenWork, state.renewSession(session) {
+            state.showToast("Wieder angemeldet. Alles Angefangene ist noch da.")
+            return
+        }
+        confirmLeaving { [weak self] isResolved in
+            guard let self = self else { return }
+            if isResolved {
+                self.state.activateLiveSession(session)
+                return
+            }
+            // The former account stays, also for the next start of the app.
+            if let token = formerToken {
+                try? self.state.tokenStore.saveToken(token, forServer: session.serverURL)
+            } else {
+                self.state.tokenStore.deleteToken(forServer: session.serverURL)
+            }
+            self.state.showToast("Das Konto wurde nicht gewechselt.")
+        }
+    }
+
+    func openDemo() {
+        confirmLeaving { [weak self] isResolved in
+            if isResolved { self?.state.activateDemoMode() }
+        }
+    }
+
     func handleLogout() {
-        // All PDF windows close with the session.
-        PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
+        confirmLeaving { [weak self] isResolved in
             guard isResolved, let self = self else { return }
             self.state.logout()
             self.presentLoginSheet(showsCancel: false)

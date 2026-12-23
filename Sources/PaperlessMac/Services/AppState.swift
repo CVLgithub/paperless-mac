@@ -182,6 +182,11 @@ final class AppState {
     }
     /// Requests start on several queues, the rest of the state belongs to the main thread.
     private let sessionBox = SessionBox()
+    /// The server turned the current login down. Nothing can be saved there until there is a new one.
+    private(set) var isSessionExpired = false
+    /// Originals that go to the trash once the server is through with their parts. Only this app knows
+    /// about it: they stay if it is quit or the account changes before.
+    private(set) var pendingOriginalDeletions = 0
     private(set) var isDemoMode: Bool = false
     private(set) var demoStore: DemoStore = DemoStore()
     private(set) var studiumDemoStore: StudiumDemoStore = StudiumDemoStore()
@@ -437,9 +442,11 @@ final class AppState {
         self.isGlassEnabled = preferences.glassEnabled
         self.appearanceMode = AppearanceMode(rawValue: preferences.appearance) ?? .system
 
-        let unauthorizedHandler: () -> Void = { [weak self] in
+        let unauthorizedHandler: () -> Void = { [weak self, sessionBox] in
+            let refused = sessionBox.session
             DispatchQueue.main.async {
-                guard let self = self, !self.isDemoMode else { return }
+                guard let self = self, !self.isDemoMode, self.session == refused else { return }
+                self.isSessionExpired = true
                 NotificationCenter.default.post(name: .paperlessUnauthorized, object: self)
             }
         }
@@ -730,6 +737,17 @@ final class AppState {
         loadInitialServerData()
     }
 
+    /// The same account signs in once more, for example because its login has expired: everything open
+    /// and typed stays as it is. Returns `false` if this is another account or nobody can tell.
+    func renewSession(_ newSession: PaperlessSession) -> Bool {
+        guard !isDemoMode, let current = session,
+              current.isRenewed(by: newSession, username: uiSettings?.user.username) else { return false }
+        session = newSession
+        isSessionExpired = false
+        refreshAll()
+        return true
+    }
+
     func activateDemoMode(dataset: DemoDataset? = nil) {
         activeListTask?.cancel()
         studiumClient.resetApiState()
@@ -782,6 +800,8 @@ final class AppState {
     /// Drops everything loaded for the previous session so no data leaks into the next one.
     private func clearLoadedData() {
         sessionEpoch.advance()
+        isSessionExpired = false
+        pendingOriginalDeletions = 0
         listGeneration += 1
         trashGeneration += 1
         listIdentity += 1
@@ -2942,8 +2962,11 @@ final class AppState {
 
     /// Moves the original to the trash, but only after the server has made documents out of all uploads.
     func deleteOriginal(id: Int, after taskIds: [String], completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
+        pendingOriginalDeletions += 1
+        let epoch = sessionEpoch.current
         waitForServerTasks(taskIds) { [weak self] result in
             guard let self = self else { return }
+            if self.sessionEpoch.isCurrent(epoch) { self.pendingOriginalDeletions -= 1 }
             switch result {
             case .success: self.deleteDocument(id: id, completion: completion)
             case .failure(let error): completion(.failure(error))
