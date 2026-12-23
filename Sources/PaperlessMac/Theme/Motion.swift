@@ -126,6 +126,11 @@ enum Motion {
         )
     }
 
+    /// For the check in CI that nothing goes on moving.
+    static func isMoving(_ layer: CALayer) -> Bool {
+        (layer.animationKeys() ?? []).contains { $0.hasPrefix("motion.") }
+    }
+
     /// Shows a layer at its place and in full, whatever was on its way.
     static func stop(_ layer: CALayer?) {
         layer?.removeAnimation(forKey: key(poseKeyPath))

@@ -254,7 +254,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         } else {
             Motion.arrive(viewer)
         }
-        if !inspector.isHidden { Motion.slide(inspector, fromX: 24) }
+        if inspectorPresenter.isVisible { Motion.slide(inspector, fromX: 24) }
     }
 
     /// Forgets the shown document once it is closed, so reopening it loads everything afresh.
@@ -2173,7 +2173,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     var demoViewer: DocumentViewerView { viewer }
     var demoFileText: String { fileRow.shownText }
     var demoPage: InspectorPage { activePage }
-    var demoInspectorFrame: NSRect { inspector.isHidden ? .zero : inspector.frame }
+    var demoInspectorFrame: NSRect { inspectorPresenter.isVisible ? inspector.frame : .zero }
     /// Which parts at the end of the page have contents.
     var demoBuiltSections: [Bool] { [!notesBody.arrangedSubviews.isEmpty, versionsView != nil] }
 

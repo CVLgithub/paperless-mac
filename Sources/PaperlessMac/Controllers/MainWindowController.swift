@@ -2189,6 +2189,141 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         run(0)
     }
 
+    /// The glass above real content, its opaque versions, how many see-through pieces there are at once,
+    /// and movements that are turned around on their way. Whatever moves, the new state counts right away.
+    private func checkGlass(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window else { return completion(false) }
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+        let environment = GlassEnvironment.shared
+        var failures: [String] = []
+
+        func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
+            if !isRight { failures.append("\(name) \(detail())") }
+        }
+        func checkPieces(_ name: String, _ expected: Int) {
+            state.flushPendingChanges()
+            window.layoutIfNeeded()
+            let count = Self.visibleMaterials(in: rootView)
+            check("pieces of glass \(name)", count == expected, "\(count) instead of \(expected)")
+        }
+        func composited(_ filename: String) {
+            state.flushPendingChanges()
+            window.layoutIfNeeded()
+            Self.capture(["-o", "-l", String(window.windowNumber)], to: outputDirectory.appendingPathComponent(filename))
+        }
+        func checkInspector(_ name: String, isOpen: Bool) {
+            state.isInspectorOpen = isOpen
+            state.flushPendingChanges()
+            check("inspector \(name)", (detailVC.demoInspectorFrame.width > 0) == isOpen, "\(detailVC.demoInspectorFrame)")
+        }
+
+        let steps: [() -> Void] = [
+            {
+                window.setContentSize(NSSize(width: 1320, height: 840))
+                window.appearance = light
+                // Runners may have another setting than the pictures are meant to show.
+                environment.forcedMode = .glass
+                self.state.isSidebarCollapsed = false
+                self.state.displayMode = .grid
+                self.state.selectDestination(.allDocuments)
+                self.state.setSelectionMode(true)
+                self.state.documents.prefix(2).forEach { self.state.toggleDocumentSelection($0.id) }
+                self.state.showToast("2 Dokumente wurden aktualisiert.")
+            },
+            {
+                self.gridVC.scrollToOffset(150)
+                checkPieces("above the grid", 4) // sidebar, top bar, bulk bar, toast
+                snap("41-glass-over-grid-light.png")
+                composited("41b-glass-over-grid-light-composited.png")
+                self.fileDropOverlay.showDropHighlight(fileCount: 2)
+                checkPieces("with dropped files", 5)
+                self.fileDropOverlay.hideDropHighlight()
+                window.appearance = dark
+            },
+            {
+                composited("41c-glass-over-grid-dark-composited.png")
+                environment.forcedMode = .solid
+                checkPieces("with reduced transparency", 0)
+                composited("41d-reduced-transparency-dark-composited.png")
+                window.appearance = light
+                environment.forcedMode = .highContrast
+            },
+            {
+                checkPieces("with more contrast", 0)
+                composited("41e-more-contrast-light-composited.png")
+                environment.forcedMode = nil
+                self.state.isGlassEnabled = false
+                checkPieces("switched off", 0)
+                self.state.isGlassEnabled = true
+                environment.forcedMode = .glass
+                self.state.dismissToast()
+                self.state.setSelectionMode(false)
+            },
+            {
+                checkPieces("above the grid alone", 2)
+                self.state.isInspectorOpen = true
+                if let document = self.state.documents.first(where: { $0.id == 1002 }) { self.state.openDocumentDetail(document) }
+                self.state.flushPendingChanges()
+                window.layoutIfNeeded()
+                check("document is there at once", self.shownPage == .detail && self.detailVC.demoViewer.frame.width > 400,
+                      "\(self.detailVC.demoViewer.frame)")
+                checkInspector("closes at once", isOpen: false)
+                checkInspector("comes back on its way out", isOpen: true)
+                for _ in 0..<2 {
+                    self.state.isSidebarCollapsed.toggle()
+                    self.state.flushPendingChanges()
+                }
+                check("sidebar is back", self.sidebarWidthConstraint?.constant == RedesignTheme.sidebarWidth)
+            },
+            {},
+            {
+                checkPieces("around a document", 3) // sidebar, viewer bar, inspector
+                check("inspector stays", self.detailVC.demoInspectorFrame.width == RedesignTheme.inspectorWidth)
+                check("nothing moves at rest", !Self.isMoving(self.rootView.layer))
+                composited("42-glass-around-document-light-composited.png")
+                self.state.closeDocumentDetail()
+                self.state.selectDestination(.dashboard)
+                self.state.flushPendingChanges()
+                self.dashboardVC.scroll(toEnd: true)
+            },
+            {
+                checkPieces("above the home page", 2)
+                snap("43-glass-over-home-light.png")
+                composited("43b-glass-over-home-light-composited.png")
+                self.dashboardVC.scroll(toEnd: false)
+                self.state.selectDestination(.settings)
+                checkPieces("beside the settings", 1)
+                environment.forcedMode = nil
+            }
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                failures.forEach { print("Glass failed: \($0)") }
+                print("Glass: \(failures.isEmpty ? "ok" : "WRONG")")
+                completion(failures.isEmpty)
+                return
+            }
+            steps[index]()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { run(index + 1) }
+        }
+        run(0)
+    }
+
+    private static func visibleMaterials(in view: NSView) -> Int {
+        guard !view.isHidden else { return 0 }
+        return view.subviews.reduce(view is NSVisualEffectView ? 1 : 0) { $0 + visibleMaterials(in: $1) }
+    }
+
+    /// Whether a movement of the app is still under way somewhere.
+    private static func isMoving(_ layer: CALayer?) -> Bool {
+        guard let layer = layer else { return false }
+        return Motion.isMoving(layer) || (layer.sublayers ?? []).contains { isMoving($0) }
+    }
+
     private static func focusable(in view: NSView) -> [NSView] {
         guard !view.isHidden else { return [] }
         let own = view.acceptsFirstResponder && (view is NSControl) ? [view] : []
@@ -2347,7 +2482,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                 let isRight = ok && fits && isCurrent && isHomeRight && areRight
                                                                                     && step2Right && step3Right && step5Right && step4Right
                                                                                 self.checkStep7(outputDirectory: outputDirectory, snap: snap) { step7Right in
-                                                                                    completion(isRight && step7Right)
+                                                                                    self.checkGlass(outputDirectory: outputDirectory, snap: snap) { glassRight in
+                                                                                        completion(isRight && step7Right && glassRight)
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
