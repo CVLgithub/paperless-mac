@@ -474,6 +474,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func setupGlobalDragIn() {
         rootView.registerForDraggedTypes([.fileURL])
+        rootView.mayDropFiles = { [weak self] in
+            guard let self = self else { return false }
+            return (self.state.isDemoMode || self.state.session != nil) && self.window?.attachedSheet == nil
+        }
         rootView.onDragEnteredFiles = { [weak self] urls in
             self?.fileDropOverlay.showDropHighlight(fileCount: urls.count)
         }
@@ -2463,6 +2467,10 @@ private final class CanvasRootView: NSView {
     var onDragEnteredFiles: (([URL]) -> Void)?
     var onDragExitedFiles: (() -> Void)?
     var onDroppedFiles: (([URL]) -> Void)?
+    /// Asked when files arrive over the window and once more when they are dropped.
+    var mayDropFiles: (() -> Bool)?
+    /// Read once per drag: the mouse moves a lot, and a network drive takes its time.
+    private var draggedFiles: [URL] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -2482,28 +2490,31 @@ private final class CanvasRootView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let urls = FileDropOverlayView.extractDroppableFileURLs(from: sender)
-        guard !urls.isEmpty else { return [] }
-        onDragEnteredFiles?(urls)
+        let isAllowed = mayDropFiles?() ?? true
+        draggedFiles = isAllowed ? FileDropOverlayView.extractDroppableFileURLs(from: sender) : []
+        guard !draggedFiles.isEmpty else { return [] }
+        onDragEnteredFiles?(draggedFiles)
         return .copy
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let urls = FileDropOverlayView.extractDroppableFileURLs(from: sender)
-        return urls.isEmpty ? [] : .copy
+        draggedFiles.isEmpty ? [] : .copy
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
+        draggedFiles = []
         onDragExitedFiles?()
     }
 
     override func draggingEnded(_ sender: NSDraggingInfo) {
+        draggedFiles = []
         onDragExitedFiles?()
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let urls = FileDropOverlayView.extractDroppableFileURLs(from: sender)
-        guard !urls.isEmpty else {
+        let urls = draggedFiles
+        draggedFiles = []
+        guard !urls.isEmpty, mayDropFiles?() ?? true else {
             onDragExitedFiles?()
             return false
         }

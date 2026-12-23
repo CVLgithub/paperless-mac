@@ -1142,8 +1142,9 @@ final class DocumentCardItem: NSCollectionViewItem {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } else {
             DragFileManager.shared.ensureLocalFile(for: doc, state: state) { result in
-                if case .success(let url) = result {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                switch result {
+                case .success: state.showToast("„\(doc.displayTitle)“ ist geladen und kann in den Browser gezogen werden.")
+                case .failure(let error): state.showToast(error.userMessage, isError: true)
                 }
             }
         }

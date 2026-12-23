@@ -1287,16 +1287,24 @@ final class AppState {
         notifyChange(.openDocument)
     }
 
+    /// Only the document asked for last is opened.
+    private var detailRequest = 0
+
     func openDocumentDetail(byID id: Int) {
         if let existing = documents.first(where: { $0.id == id }) {
             openDocumentDetail(existing)
             return
         }
+        detailRequest += 1
+        let request = detailRequest
+        let origin = (page: destination, documentID: openDocument?.id)
         fetchFullDocument(id: id) { [weak self] result in
-            if case .success(let doc) = result {
-                self?.openDocumentDetail(doc)
-            } else if case .failure(let err) = result {
-                self?.showToast(err.userMessage, isError: true)
+            // Whoever has gone elsewhere in the meantime must not be pulled away from there.
+            guard let self = self, request == self.detailRequest,
+                  self.destination == origin.page, self.openDocument?.id == origin.documentID else { return }
+            switch result {
+            case .success(let doc): self.openDocumentDetail(doc)
+            case .failure(let error): self.showToast(error.userMessage, isError: true)
             }
         }
     }

@@ -12,7 +12,7 @@ final class LoginWindowController: NSWindowController {
     private let passwordField = NSSecureTextField()
     private let totpCheckbox = NSButton(checkboxWithTitle: "Zwei-Faktor-Code (TOTP) eingeben", target: nil, action: nil)
     private let totpField = NSTextField()
-    private let errorBanner = NSView()
+    private let errorBanner = LoginErrorBannerView()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
     private let loginButton = PillTextButton(title: "Anmelden", primary: true)
@@ -113,8 +113,7 @@ final class LoginWindowController: NSWindowController {
         errorBanner.wantsLayer = true
         errorBanner.layer?.cornerRadius = 10
         errorBanner.layer?.borderWidth = 1
-        errorBanner.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: contentView.effectiveAppearance)
-        errorBanner.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: contentView.effectiveAppearance)
+        errorBanner.applyColors()
         errorBanner.isHidden = true
         errorBanner.translatesAutoresizingMaskIntoConstraints = false
         root.addArrangedSubview(errorBanner)
@@ -249,6 +248,8 @@ final class LoginWindowController: NSWindowController {
                         self.totpCheckbox.state = .on
                         self.totpField.isHidden = false
                         self.window?.makeFirstResponder(self.totpField)
+                    } else {
+                        self.window?.makeFirstResponder(self.passwordField)
                     }
                     self.showError(loginError.message)
                 }
@@ -283,5 +284,17 @@ final class LoginWindowController: NSWindowController {
         } else {
             window?.close()
         }
+    }
+}
+
+private final class LoginErrorBannerView: NSView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    func applyColors() {
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerSoft, for: effectiveAppearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.dangerBorder, for: effectiveAppearance)
     }
 }
