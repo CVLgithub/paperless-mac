@@ -17,11 +17,15 @@ enum DialogMetrics {
 final class DialogPanel: NSPanel {
     var onConfirm: (() -> Void)?
     var onCancel: (() -> Void)?
+    /// Whether the main action is possible now.
+    var canConfirm: () -> Bool = { true }
 
     override var canBecomeKey: Bool { true }
 
     /// Return in a field.
-    func confirm() { onConfirm?() }
+    func confirm() {
+        if canConfirm() { onConfirm?() } else { NSSound.beep() }
+    }
 
     /// Escape, wherever the keyboard is.
     override func cancelOperation(_ sender: Any?) { onCancel?() }
@@ -310,9 +314,8 @@ class DialogController: NSWindowController {
         panel.contentView = dialog
         super.init(window: panel)
 
-        panel.onConfirm = { [weak self] in
-            if self?.dialog.confirmButton.isEnabled == true { self?.confirm() }
-        }
+        panel.canConfirm = { [weak self] in self?.dialog.confirmButton.isEnabled == true }
+        panel.onConfirm = { [weak self] in self?.confirm() }
         panel.onCancel = { [weak self] in
             if self?.dialog.cancelButton.isEnabled == true { self?.cancel() }
         }

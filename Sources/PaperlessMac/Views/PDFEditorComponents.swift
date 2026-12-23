@@ -42,8 +42,8 @@ final class PDFEditorThumbnailItem: NSCollectionViewItem {
         rotationLabel.textColor = RedesignTheme.accentText
         rotationLabel.alignment = .right
         cardView.addSubview(rotationLabel)
-        splitLabel.font = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-        splitLabel.textColor = RedesignTheme.warning
+        splitLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        splitLabel.textColor = RedesignTheme.warningText
         splitLabel.alignment = .center
         splitMarker.addSubview(splitLabel)
         splitMarker.isHidden = true
@@ -62,7 +62,7 @@ final class PDFEditorThumbnailItem: NSCollectionViewItem {
         pageLabel.place(NSRect(x: 30, y: 5, width: card.width - 60, height: 14))
         rotationLabel.place(NSRect(x: card.width - 40, y: 5, width: 32, height: 14))
         splitMarker.frame = NSRect(x: 8, y: 3, width: bounds.width - 16, height: 15)
-        splitLabel.place(NSRect(x: 0, y: 1.5, width: splitMarker.bounds.width, height: 12))
+        splitLabel.place(NSRect(x: 0, y: 0.5, width: splitMarker.bounds.width, height: 14))
     }
 
     override var isSelected: Bool {
@@ -88,7 +88,9 @@ final class PDFEditorThumbnailItem: NSCollectionViewItem {
     }
 
     func show(_ image: NSImage) {
+        let isFirst = pageImageView.image == nil
         pageImageView.image = image
+        if isFirst { Motion.fadeIn(pageImageView) }
     }
 
     private func applyColors() {
@@ -133,6 +135,10 @@ final class PDFEditorColorSwatchButton: RingButton {
             applyColors()
             setAccessibilityValue(isSelectedSwatch ? "ausgewählt" : "")
         }
+    }
+
+    override var isEnabled: Bool {
+        didSet { alphaValue = isEnabled ? 1 : 0.35 }
     }
 
     init(color: PDFAnnotationColor) {
@@ -191,160 +197,64 @@ struct PDFEditorNewDocumentOptions: Equatable {
     let deleteOriginal: Bool
 }
 
-final class PDFEditorSaveSheetController: NSWindowController {
-    private let titleField = NSTextField()
+/// Asks for the title and what happens to the original. The parts of a split document share the title.
+final class PDFEditorSaveSheetController: DialogController {
+    private let titleField = TextValueView(placeholder: "Titel", accessibilityLabel: "Titel", style: .pill)
     private let copyMetadataCheckbox = RoundCheckbox(title: "Metadaten übernehmen (Korrespondent, Typ, Tags, eigene Felder …)")
     private let deleteOriginalCheckbox = RoundCheckbox(title: "Original löschen")
-    private let warningLabel = NSTextField(wrappingLabelWithString: "Das Original kommt erst in den Papierkorb, wenn der Server alle neuen Dokumente verarbeitet hat.")
-    private let cancelButton = PillTextButton(title: "Abbrechen", style: .neutral, height: 32)
-    private let confirmButton: PillTextButton
-
+    private let deletionHint: NSTextField
     private let onConfirm: (PDFEditorNewDocumentOptions) -> Void
-    private let onCancel: () -> Void
 
     init(
-        defaultTitle: String,
-        splitPartCount: Int,
-        previous: PDFEditorNewDocumentOptions? = nil,
-        onConfirm: @escaping (PDFEditorNewDocumentOptions) -> Void,
-        onCancel: @escaping () -> Void
+        defaultTitle: String, splitPartCount: Int, previous: PDFEditorNewDocumentOptions? = nil,
+        onConfirm: @escaping (PDFEditorNewDocumentOptions) -> Void
     ) {
         self.onConfirm = onConfirm
-        self.onCancel = onCancel
-        let confirmTitle = splitPartCount > 1 ? "In \(splitPartCount) Dokumente teilen" : "Als neues Dokument speichern"
-        self.confirmButton = PillTextButton(title: confirmTitle, style: .primary, height: 32)
-
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 248),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
+        let isSplit = splitPartCount > 1, width: CGFloat = 460
+        deletionHint = DialogView.hint(
+            "Das Original kommt erst in den Papierkorb, wenn der Server alle neuen Dokumente verarbeitet hat.",
+            width: width - 2 * DialogMetrics.wide
         )
-        panel.title = splitPartCount > 1 ? "Dokument teilen (\(splitPartCount) Teile)" : "Als neues Dokument speichern"
-        super.init(window: panel)
-
-        setupUI(defaultTitle: previous?.baseTitle ?? defaultTitle, splitPartCount: splitPartCount)
-        if let previous = previous {
-            copyMetadataCheckbox.state = previous.copyMetadata ? .on : .off
-            deleteOriginalCheckbox.state = previous.deleteOriginal ? .on : .off
-            deleteOriginalToggled()
-        }
+        super.init(
+            title: isSplit ? "In \(splitPartCount) Dokumente teilen" : "Als neues Dokument speichern",
+            message: isSplit
+                ? "Jeder Teil wird ein eigenes Dokument und bekommt „— Teil 1“ bis „— Teil \(splitPartCount)“ an den Titel."
+                : "Das bearbeitete PDF kommt als weiteres Dokument ins Archiv.",
+            confirmTitle: isSplit ? "Teilen" : "Speichern", width: width
+        )
+        titleField.show(previous?.baseTitle ?? defaultTitle)
+        copyMetadataCheckbox.isOn = previous?.copyMetadata ?? true
+        deleteOriginalCheckbox.isOn = previous?.deleteOriginal ?? false
+        deleteOriginalCheckbox.target = self
+        deleteOriginalCheckbox.action = #selector(deleteOriginalToggled)
+        deletionHint.isHidden = !deleteOriginalCheckbox.isOn
+        dialog.add(DialogView.labeled("Titel", titleField))
+        dialog.add(copyMetadataCheckbox)
+        dialog.add(deleteOriginalCheckbox, gap: 5)
+        dialog.add(deletionHint)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func setupUI(defaultTitle: String, splitPartCount: Int) {
-        guard let window = window else { return }
-        let root = EditorAppearanceView()
-        window.contentView = root
-
-        let heading = NSTextField(labelWithString: splitPartCount > 1
-            ? "Dokument in \(splitPartCount) neue Dokumente teilen"
-            : "Bearbeitetes PDF als neues Dokument speichern")
-        heading.font = NSFont.systemFont(ofSize: 15, weight: .bold)
-        heading.textColor = RedesignTheme.textPrimary
-        heading.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(heading)
-
-        let titlePrompt = NSTextField(labelWithString: splitPartCount > 1 ? "Basistitel (erhält „— Teil 1…\(splitPartCount)“):" : "Titel:")
-        titlePrompt.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        titlePrompt.textColor = RedesignTheme.textSecondary
-        titlePrompt.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(titlePrompt)
-
-        titleField.stringValue = defaultTitle
-        titleField.font = NSFont.systemFont(ofSize: 13)
-        titleField.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(titleField)
-
-        copyMetadataCheckbox.state = .on
-        copyMetadataCheckbox.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(copyMetadataCheckbox)
-
-        deleteOriginalCheckbox.state = .off
-        deleteOriginalCheckbox.target = self
-        deleteOriginalCheckbox.action = #selector(deleteOriginalToggled)
-        deleteOriginalCheckbox.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(deleteOriginalCheckbox)
-
-        warningLabel.font = NSFont.systemFont(ofSize: 11.5)
-        warningLabel.textColor = RedesignTheme.danger
-        warningLabel.isHidden = true
-        warningLabel.preferredMaxLayoutWidth = 416
-        warningLabel.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(warningLabel)
-
-        cancelButton.keyEquivalent = "\u{1b}"
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelClicked)
-        cancelButton.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(cancelButton)
-
-        confirmButton.keyEquivalent = "\r"
-        confirmButton.target = self
-        confirmButton.action = #selector(confirmClicked)
-        confirmButton.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(confirmButton)
-
-        NSLayoutConstraint.activate([
-            heading.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
-            heading.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            heading.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-
-            titlePrompt.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 14),
-            titlePrompt.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-
-            titleField.topAnchor.constraint(equalTo: titlePrompt.bottomAnchor, constant: 6),
-            titleField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            titleField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-
-            copyMetadataCheckbox.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 14),
-            copyMetadataCheckbox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            copyMetadataCheckbox.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
-
-            deleteOriginalCheckbox.topAnchor.constraint(equalTo: copyMetadataCheckbox.bottomAnchor, constant: 8),
-            deleteOriginalCheckbox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            deleteOriginalCheckbox.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
-
-            warningLabel.topAnchor.constraint(equalTo: deleteOriginalCheckbox.bottomAnchor, constant: 6),
-            warningLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 38),
-            warningLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-
-            confirmButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            confirmButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
-
-            cancelButton.trailingAnchor.constraint(equalTo: confirmButton.leadingAnchor, constant: -10),
-            cancelButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
-        ])
+    override func present(from host: NSWindow?, onClose: (() -> Void)? = nil) {
+        super.present(from: host, onClose: onClose)
+        titleField.focus()
     }
 
     @objc private func deleteOriginalToggled() {
-        warningLabel.isHidden = (deleteOriginalCheckbox.state != .on)
+        deletionHint.setIsHidden(!deleteOriginalCheckbox.isOn)
+        fitHeight()
     }
 
-    @objc private func cancelClicked() {
-        dismiss()
-        onCancel()
-    }
-
-    @objc private func confirmClicked() {
-        let trimmed = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    override func confirm() {
+        let trimmed = titleField.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let options = PDFEditorNewDocumentOptions(
             baseTitle: trimmed.isEmpty ? "Bearbeitetes Dokument" : trimmed,
-            copyMetadata: copyMetadataCheckbox.state == .on,
-            deleteOriginal: deleteOriginalCheckbox.state == .on
+            copyMetadata: copyMetadataCheckbox.isOn, deleteOriginal: deleteOriginalCheckbox.isOn
         )
-        dismiss()
+        let onConfirm = self.onConfirm
+        closeDialog()
         onConfirm(options)
-    }
-
-    private func dismiss() {
-        guard let win = window else { return }
-        if let parent = win.sheetParent {
-            parent.endSheet(win)
-        } else {
-            win.close()
-        }
     }
 }
 

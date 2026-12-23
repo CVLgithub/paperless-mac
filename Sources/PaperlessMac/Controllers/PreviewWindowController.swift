@@ -206,7 +206,7 @@ final class PreviewWindowController: NSWindowController,
 
     // Password overlay for encrypted PDFs
     private let passwordCard = NSView()
-    private let passwordField = NSSecureTextField()
+    private let passwordField = FocusReportingSecureField()
     private let passwordErrorLabel = NSTextField(wrappingLabelWithString: "")
     private let passwordUnlockButton = PillTextButton(title: "Entsperren", style: .primary, height: 32)
 
@@ -487,7 +487,7 @@ final class PreviewWindowController: NSWindowController,
     }
 
     func clearAndClose() {
-        if let sheet = activeSaveSheet?.window { window?.endSheet(sheet) }
+        activeSaveSheet?.closeDialog()
         clearResources()
         close()
     }
@@ -1197,13 +1197,11 @@ final class PreviewWindowController: NSWindowController,
         subtitle.preferredMaxLayoutWidth = 260
         stack.addArrangedSubview(subtitle)
 
-        passwordField.placeholderString = "Passwort eingeben"
-        passwordField.font = NSFont.systemFont(ofSize: 13)
+        let passwordRow = FormFieldView(passwordField, placeholder: "Passwort eingeben", accessibilityLabel: "Passwort des PDFs")
         passwordField.delegate = self
         passwordField.target = self
         passwordField.action = #selector(unlockClicked)
-        passwordField.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(passwordField)
+        stack.addArrangedSubview(passwordRow)
 
         passwordErrorLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         passwordErrorLabel.textColor = RedesignTheme.danger
@@ -1226,7 +1224,7 @@ final class PreviewWindowController: NSWindowController,
             stack.trailingAnchor.constraint(equalTo: passwordCard.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: passwordCard.bottomAnchor),
 
-            passwordField.widthAnchor.constraint(equalToConstant: 256)
+            passwordRow.widthAnchor.constraint(equalToConstant: 256)
         ])
     }
 
@@ -1409,6 +1407,8 @@ final class PreviewWindowController: NSWindowController,
         }
         updatePageAndZoomStatus()
         window?.recalculateKeyViewLoop()
+        // The tool that had the keyboard may be gone.
+        window?.makeFirstResponder(pdfView)
         forgetSentVersion(isSaved: true)
         if hasNewerFile, !isCleared { showNewerFile() }
     }
@@ -1934,12 +1934,10 @@ final class PreviewWindowController: NSWindowController,
             defaultTitle: partCount > 1 ? title : "\(title) (bearbeitet)",
             splitPartCount: partCount,
             previous: interruptedUpload?.snapshot == editorHistory?.current ? interruptedUpload?.options : nil,
-            onConfirm: { [weak self] options in self?.uploadNewDocuments(options) },
-            onCancel: {}
+            onConfirm: { [weak self] options in self?.uploadNewDocuments(options) }
         )
-        guard let sheetWindow = sheet.window else { return }
         activeSaveSheet = sheet
-        window.beginSheet(sheetWindow) { [weak self] _ in self?.activeSaveSheet = nil }
+        sheet.present(from: window) { [weak self] in self?.activeSaveSheet = nil }
     }
 
     private func uploadNewDocuments(_ options: PDFEditorNewDocumentOptions) {
@@ -2020,7 +2018,9 @@ final class PreviewWindowController: NSWindowController,
         guard options.deleteOriginal, !hasNewerFile else {
             // This window goes on with the original.
             startEditing(atPage: currentPageIndex)
-            finishSaving(PDFEditorToolbarView.Status(text: count > 1 ? "\(count) neue Dokumente" : "Gesichert", detail: done))
+            finishSaving(
+                PDFEditorToolbarView.Status(text: count > 1 ? "\(count) neue Dokumente" : "Gesichert", detail: done), announces: false
+            )
             state.showToast(options.deleteOriginal
                 ? "\(done). Das Original bleibt erhalten, weil es davon inzwischen eine neuere Version gibt." : "\(done).")
             if hasNewerFile, !isCleared, !isSaving, !hasUnsavedChanges { showNewerFile() }
@@ -2051,9 +2051,15 @@ final class PreviewWindowController: NSWindowController,
         updateEditorToolbarStates()
     }
 
-    private func finishSaving(_ status: PDFEditorToolbarView.Status? = nil, error: String? = nil) {
+    /// - Parameter announces: Without a message that is read out anyway, VoiceOver hears of the status.
+    private func finishSaving(_ status: PDFEditorToolbarView.Status? = nil, announces: Bool = true, error: String? = nil) {
         setSaving(false, status)
         if let status = status {
+            if announces {
+                NSAccessibility.post(element: window ?? rootView, notification: .announcementRequested, userInfo: [
+                    .announcement: status.detail, .priority: NSAccessibilityPriorityLevel.medium.rawValue
+                ])
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 guard let self = self, !self.isSaving, self.saveStatus == status else { return }
                 self.setSaving(false)

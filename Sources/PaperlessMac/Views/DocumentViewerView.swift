@@ -40,6 +40,11 @@ final class DocumentViewerView: NSView {
         didSet { pill.showsFullScreen = canGoFullScreen }
     }
 
+    /// The dialog around it is glass already; a second material on top of it costs time and shows nothing.
+    var isInDialog = false {
+        didSet { pill.isAlwaysSolid = isInDialog }
+    }
+
     /// The document on screen, unless it is locked.
     var shownDocument: PDFDocument? { pdfView.document }
 
@@ -51,6 +56,10 @@ final class DocumentViewerView: NSView {
     private let placeholder = PagePlaceholderView()
     private lazy var placeholderPresenter = FadingPresenter(placeholder, travel: .zero, scale: 1)
     private var placeholderPageCount = 1
+    /// Says over the picture of the first page that it is only a picture.
+    private let loadingHint = LoadingHintView()
+    private lazy var loadingHintPresenter = FadingPresenter(loadingHint, travel: CGPoint(x: 0, y: -8))
+    private var loadingHintTimer: DispatchWorkItem?
     private var isLoading = false
     private let pill = ViewerPillView()
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
@@ -61,10 +70,10 @@ final class DocumentViewerView: NSView {
     private var passwordCard: PasswordCardView?
     private var lockedDocument: (document: PDFDocument, file: URL)?
 
-    init() {
+    init(cornerRadius: CGFloat = GlassRadius.stage) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = GlassRadius.stage
+        layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = true
         layer?.borderWidth = 1
 
@@ -94,6 +103,8 @@ final class DocumentViewerView: NSView {
         pill.onFit = { [weak self] in self?.fitPage() }
         pill.onFullScreen = { [weak self] in self?.window?.toggleFullScreen(nil) }
         addSubview(pill)
+        loadingHint.isHidden = true
+        addSubview(loadingHint)
 
         for name in [Notification.Name.PDFViewPageChanged, .PDFViewScaleChanged] {
             NotificationCenter.default.addObserver(self, selector: #selector(pageOrScaleChanged), name: name, object: pdfView)
@@ -163,6 +174,11 @@ final class DocumentViewerView: NSView {
             x: free.midX - pillWidth / 2, y: area.maxY - 18 - ViewerPillView.height,
             width: pillWidth, height: ViewerPillView.height
         ))
+        let hintWidth = loadingHint.preferredWidth
+        set(loadingHint, NSRect(
+            x: free.midX - hintWidth / 2, y: area.maxY - 18 - LoadingHintView.height,
+            width: hintWidth, height: LoadingHintView.height
+        ))
     }
 
     // MARK: - Contents
@@ -181,6 +197,14 @@ final class DocumentViewerView: NSView {
         messageLabel.setIsHidden(true)
         placeholderPresenter.setVisible(true)
         needsLayout = true
+        guard loadingHintTimer == nil else { return }
+        // Most files are there sooner.
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isLoading else { return }
+            self.loadingHintPresenter.setVisible(true)
+        }
+        loadingHintTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: timer)
     }
 
     private func placeholderFrame(in area: NSRect) -> NSRect {
@@ -239,6 +263,9 @@ final class DocumentViewerView: NSView {
     /// Shows only what belongs to the current contents.
     private func arrange(pages: Bool, message: Bool) {
         isLoading = false
+        loadingHintTimer?.cancel()
+        loadingHintTimer = nil
+        loadingHintPresenter.setVisible(false)
         if !pages { placeholderPresenter.setVisible(false) }
         pdfView.setIsHidden(!pages)
         pill.setIsHidden(!pages)
@@ -477,6 +504,10 @@ private final class ViewerPillView: NSView {
         }
     }
 
+    var isAlwaysSolid = false {
+        didSet { surface.glass.isAlwaysSolid = isAlwaysSolid }
+    }
+
     private let surface = FloatingSurfaceView(kind: .bar, shadow: .floating, cornerRadius: ViewerPillView.height / 2)
     private let zoomOutButton = PillGroupItemButton(icon: .minus, iconSize: 13)
     private let zoomButton = NSButton()
@@ -653,10 +684,55 @@ private final class VersionBannerView: NSView {
     @objc private func clicked() { onShowLatest() }
 }
 
+// MARK: - Loading
+
+/// A small opaque capsule; it lies on a page and has no glass for the moment it is seen.
+private final class LoadingHintView: PresentableView {
+    static let height: CGFloat = 28
+    private static let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+    private let label = NSTextField(labelWithString: "Dokument wird geladen …")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = Self.height / 2
+        layer?.borderWidth = 1
+        label.font = Self.font
+        label.textColor = RedesignTheme.textSecondary
+        addSubview(label)
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    var preferredWidth: CGFloat { ValueStyle.width(of: label.stringValue, font: Self.font) + 28 }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
+
+    override func layout() {
+        super.layout()
+        let height = ValueStyle.lineHeight(of: Self.font)
+        label.place(NSRect(x: 14, y: (bounds.height - height) / 2, width: max(0, bounds.width - 28), height: height))
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: effectiveAppearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderMedium, for: effectiveAppearance)
+    }
+}
+
 // MARK: - Password
 
 private final class PasswordCardView: NSView, NSTextFieldDelegate {
-    let field = NSSecureTextField()
+    let field = FocusReportingSecureField()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let onUnlock: (String) -> Void
 
@@ -681,9 +757,7 @@ private final class PasswordCardView: NSView, NSTextFieldDelegate {
         subtitle.alignment = .center
         subtitle.preferredMaxLayoutWidth = 260
 
-        field.placeholderString = "Passwort eingeben"
-        field.font = NSFont.systemFont(ofSize: 13)
-        field.setAccessibilityLabel("Passwort des PDFs")
+        let fieldRow = FormFieldView(field, placeholder: "Passwort eingeben", accessibilityLabel: "Passwort des PDFs")
         field.delegate = self
         field.target = self
         field.action = #selector(unlockClicked)
@@ -698,7 +772,7 @@ private final class PasswordCardView: NSView, NSTextFieldDelegate {
         button.target = self
         button.action = #selector(unlockClicked)
 
-        let stack = NSStackView(views: [icon, title, subtitle, field, errorLabel, button])
+        let stack = NSStackView(views: [icon, title, subtitle, fieldRow, errorLabel, button])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 10
@@ -713,7 +787,7 @@ private final class PasswordCardView: NSView, NSTextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.widthAnchor.constraint(equalToConstant: 320),
             bottom,
-            field.widthAnchor.constraint(equalToConstant: 256)
+            fieldRow.widthAnchor.constraint(equalToConstant: 256)
         ])
         applyColors()
     }

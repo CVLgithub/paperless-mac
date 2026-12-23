@@ -773,7 +773,7 @@ private final class TaskRowCellView: NSTableCellView {
         case .revoked:
             bg = RedesignTheme.warningSoft
             border = RedesignTheme.warningBorder
-            fg = RedesignTheme.warning
+            fg = RedesignTheme.warningText
         }
 
         statusBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(bg, for: appearance)

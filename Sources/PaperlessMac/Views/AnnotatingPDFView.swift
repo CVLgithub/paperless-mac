@@ -99,6 +99,8 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
 
     // Text field on the page
     private var textField: NSTextField?
+    /// White ground and frame of the field.
+    private var textBox: NSView?
     private var textPageID: Int?
     private var textAnchor: NSPoint = .zero
     private var editedRecord: PDFAnnotationRecord?
@@ -435,23 +437,31 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         textAnchor = point
         editedRecord = record
 
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 230, height: 28))
+        let box = NoteBoxView(frame: NSRect(x: 0, y: 0, width: 230, height: 28))
+        // The page is white in the dark appearance too.
+        box.appearance = NSAppearance(named: .aqua)
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 7
+        box.layer?.borderWidth = ValueBackdropView.focusWidth
+        box.layer?.backgroundColor = NSColor.white.cgColor
+        box.layer?.borderColor = NSAppearance(named: .aqua).map { RedesignTheme.resolveCGColor(RedesignTheme.accent, for: $0) }
+        let field = NSTextField(frame: box.bounds)
         // Only what is typed is shown as large as it will be.
         field.placeholderAttributedString = NSAttributedString(string: "Text eingeben, dann Return", attributes: [
             .font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor(white: 0, alpha: 0.4)
         ])
         field.cell?.isScrollable = true
         field.textColor = PDFAnnotationBuilder.nsColor(for: record?.color ?? activeColor)
-        // The page is white in the dark appearance too.
-        field.appearance = NSAppearance(named: .aqua)
-        field.backgroundColor = .white
-        field.isBezeled = true
-        field.bezelStyle = .roundedBezel
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
         field.setAccessibilityLabel("Text der Anmerkung")
         field.stringValue = editedText ?? ""
         field.delegate = self
-        addSubview(field)
+        box.addSubview(field)
+        addSubview(box)
         textField = field
+        textBox = box
         placeTextField()
         followScrolling()
         window?.makeFirstResponder(field)
@@ -461,7 +471,7 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
     /// The field stays at its place on the page, but always in sight. Its letters are as large as they
     /// will be on the page, and it grows with the text.
     private func placeTextField() {
-        guard let field = textField, let pageID = textPageID, let textSize = openTextStyle?.size,
+        guard let field = textField, let box = textBox, let pageID = textPageID, let textSize = openTextStyle?.size,
               let page = editorDocument?.page(withID: pageID) else { return }
         let shownSize = min(max(CGFloat(textSize) * scaleFactor, Self.shownTextSizes.lowerBound), Self.shownTextSizes.upperBound)
         let font = NSFont.systemFont(ofSize: shownSize, weight: .medium)
@@ -478,9 +488,11 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
             // A note can have several lines, but at least one.
             height: min(max(28, ceil(max(text.height, font.ascender - font.descender)) + 10), max(28, bounds.height - 16))
         )
-        if field.frame.size != size { field.setFrameSize(size) }
+        if box.frame.size != size { box.setFrameSize(size) }
+        let area = box.bounds.insetBy(dx: Self.fieldPadding / 2 - 4, dy: 4)
+        if field.frame != area { field.frame = area }
         let origin = convert(textAnchor, from: page)
-        field.setFrameOrigin(NSPoint(
+        box.setFrameOrigin(NSPoint(
             x: max(8, min(origin.x, bounds.width - size.width - 8)),
             y: max(8, min(isFlipped ? origin.y : origin.y - size.height, bounds.height - size.height - 8))
         ))
@@ -511,7 +523,12 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
             commitText()
             return true
         case #selector(NSResponder.cancelOperation(_:)):
-            closeTextField()
+            // Typed text is not thrown away; it can be undone on the page. An empty field removes nothing.
+            if textField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+                closeTextField()
+            } else {
+                commitText()
+            }
             return true
         default:
             return false
@@ -582,7 +599,8 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         pickedSize = nil
         field.delegate = nil
         let hadFocus = field.currentEditor() != nil
-        field.removeFromSuperview()
+        textBox?.removeFromSuperview()
+        textBox = nil
         if hadFocus { window?.makeFirstResponder(self) }
         onTextInput?()
     }
@@ -644,5 +662,12 @@ final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
         inkPath = ink
         // The layer has to get an own path, or it does not see the change.
         return ink.path.copy()
+    }
+}
+
+/// Ground of the text field on the page. A click beside the letters stays in the field.
+private final class NoteBoxView: NSView {
+    override func mouseDown(with event: NSEvent) {
+        if let field = subviews.first as? NSTextField, field.currentEditor() == nil { window?.makeFirstResponder(field) }
     }
 }

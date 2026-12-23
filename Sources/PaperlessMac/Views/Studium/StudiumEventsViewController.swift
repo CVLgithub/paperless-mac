@@ -710,7 +710,7 @@ private final class EventsSeriesSummaryCardView: RingView {
         }
         statsLabel.stringValue = parts.joined(separator: " · ")
         statsLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
-        statsLabel.textColor = summary.gaps > 0 ? RedesignTheme.warning : RedesignTheme.textSecondary
+        statsLabel.textColor = summary.gaps > 0 ? RedesignTheme.warningText : RedesignTheme.textSecondary
         statsLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(statsLabel)
 

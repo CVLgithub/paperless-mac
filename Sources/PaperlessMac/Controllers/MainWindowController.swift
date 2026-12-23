@@ -114,7 +114,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // Overlays & Banners
     private let fileDropOverlay = FileDropOverlayView()
     private let toastBanner = ToastBannerView()
-    private lazy var toastPresenter = FadingPresenter(toastBanner, travel: CGPoint(x: 0, y: 14))
+    private lazy var toastPresenter = FadingPresenter(toastBanner, travel: CGPoint(x: 0, y: -14))
 
     // Active Modal Sheet Controllers
     private var activeLoginController: LoginWindowController?
@@ -214,7 +214,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         fileDropOverlay.translatesAutoresizingMaskIntoConstraints = false
         rootView.addSubview(fileDropOverlay)
 
-        // Toast Banner (top-center of workspace)
+        // Toast banner, above the bulk bar and the bar of the viewer, where it covers no control.
         toastBanner.isHidden = true
         toastBanner.onDismiss = { [weak self] in self?.state.dismissToast() }
         toastBanner.translatesAutoresizingMaskIntoConstraints = false
@@ -246,7 +246,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
             toastBanner.centerXAnchor.constraint(equalTo: workspaceContainer.centerXAnchor),
             toastBanner.leadingAnchor.constraint(greaterThanOrEqualTo: workspaceContainer.leadingAnchor, constant: 16),
-            toastBanner.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 10)
+            toastBanner.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor, constant: -84)
         ])
     }
 
@@ -2231,6 +2231,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             {
                 check("Escape closes the assignment", window.attachedSheet == nil)
+                self.presentLoginSheet(showsCancel: true)
+            },
+            {
+                capture(window.attachedSheet, "37e-login-light.png")
+                window.attachedSheet?.appearance = dark
+            },
+            {
+                capture(window.attachedSheet, "37f-login-dark.png")
+                press(53, "\u{1b}", in: window.attachedSheet)
+            },
+            {
+                check("Escape closes the login", window.attachedSheet == nil)
+                PDFEditorSaveSheetController(defaultTitle: "LA2 Mitschrift", splitPartCount: 3, onConfirm: { _ in }).present(from: window)
+            },
+            {
+                capture(window.attachedSheet, "37g-split-light.png")
+                press(53, "\u{1b}", in: window.attachedSheet)
+            },
+            {
+                check("Escape closes splitting", window.attachedSheet == nil)
                 ask(deletion)
             },
             {
@@ -2918,6 +2938,8 @@ final class ToastBannerView: PresentableView {
     func show(message: String, isError: Bool) {
         self.isError = isError
         label.stringValue = message
+        // A long one is cut off at its end.
+        toolTip = message
         applyColors()
     }
 

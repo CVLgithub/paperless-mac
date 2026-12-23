@@ -1451,7 +1451,7 @@ private final class ManagementBadgeView: NSView {
         case .warning:
             layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.warningSoft, for: appearance)
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.warningBorder, for: appearance)
-            label.textColor = RedesignTheme.warning
+            label.textColor = RedesignTheme.warningText
         }
     }
 }

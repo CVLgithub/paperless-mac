@@ -649,7 +649,7 @@ private final class FilterChoiceCell: NSView {
         switch state {
         case .normal: mark.layer?.backgroundColor = NSColor.clear.cgColor
         case .active: mark.layer?.backgroundColor = color(RedesignTheme.accent)
-        case .excluded: mark.layer?.backgroundColor = color(RedesignTheme.danger)
+        case .excluded: mark.layer?.backgroundColor = color(RedesignTheme.dangerFill)
         }
         markIcon.isHidden = state == .normal
         markIcon.image = VectorIcons.icon(isExcluded ? .minus : .check, size: 9, template: true)

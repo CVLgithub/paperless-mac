@@ -292,7 +292,7 @@ final class StudiumChipView: NSView {
         case .warning:
             bg = RedesignTheme.warningSoft
             border = RedesignTheme.warningBorder
-            fg = RedesignTheme.warning
+            fg = RedesignTheme.warningText
         case .danger:
             bg = RedesignTheme.dangerSoft
             border = RedesignTheme.dangerBorder
@@ -468,7 +468,7 @@ final class StudiumActionPillButton: RingButton {
         case .warning:
             bg = isHovered ? RedesignTheme.warning.faded(0.22) : RedesignTheme.warningSoft
             border = RedesignTheme.warningBorder
-            fg = isOnGlass ? RedesignTheme.warningOnGlass : RedesignTheme.warning
+            fg = isOnGlass ? RedesignTheme.warningOnGlass : RedesignTheme.warningText
             weight = .semibold
         case .danger:
             bg = isHovered ? RedesignTheme.danger.faded(0.20) : RedesignTheme.dangerSoft

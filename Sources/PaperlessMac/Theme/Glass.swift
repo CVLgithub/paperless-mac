@@ -229,6 +229,10 @@ final class GlassSurfaceView: NSView {
     private let kind: GlassKind
     private var observer: GlassObserver?
     private var glides = 0
+    /// Looks the same without transparency everywhere, for a surface on top of glass.
+    var isAlwaysSolid = false {
+        didSet { if isAlwaysSolid != oldValue { applyAppearance() } }
+    }
 
     /// Whether the desktop or the content of the window shines through.
     var blending: NSVisualEffectView.BlendingMode {
@@ -323,7 +327,7 @@ final class GlassSurfaceView: NSView {
     }
 
     private func applyAppearance() {
-        let mode = GlassEnvironment.shared.mode
+        let mode = isAlwaysSolid && GlassEnvironment.shared.mode == .glass ? .solid : GlassEnvironment.shared.mode
         let ground = kind.ground(isDark: RedesignTheme.isDark(effectiveAppearance), mode: mode).cgColor
         effectView.setIsHidden(!mode.isTranslucent)
         CATransaction.begin()

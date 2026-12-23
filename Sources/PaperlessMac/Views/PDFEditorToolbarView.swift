@@ -220,6 +220,7 @@ final class PDFEditorToolbarView: NSView {
             button.setAccessibilityValue(isActive ? "ausgewählt" : "")
             if isActive { toolsPill.selectedItem = button }
         }
+        toolsPill.isEnabled = new.canEdit
 
         colorStack.setIsHidden(new.color == nil)
         for swatch in swatches {

@@ -293,7 +293,8 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
         // In a dialog both keys mean the dialog, not the field.
         if style == .pill, let panel = window as? DialogPanel {
             if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                panel.makeFirstResponder(nil)
+                // Typing goes on if there is nothing to confirm yet.
+                if panel.canConfirm() { panel.makeFirstResponder(nil) }
                 panel.confirm()
                 return true
             }
@@ -315,6 +316,92 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
             return true
         default:
             return false
+        }
+    }
+}
+
+// MARK: - Field in a Form
+
+/// A field that says when the keyboard gets there.
+protocol FocusReporting: AnyObject {
+    var onFocusChange: ((Bool) -> Void)? { get set }
+}
+
+extension FocusReportingTextField: FocusReporting {}
+
+final class FocusReportingSecureField: NSSecureTextField, FocusReporting {
+    var onFocusChange: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let isFirst = super.becomeFirstResponder()
+        if isFirst { onFocusChange?(true) }
+        return isFirst
+    }
+}
+
+/// The pill of `TextValueView` around a field that keeps its own target and delegate, such as one for a password.
+final class FormFieldView: NSView {
+    private let field: NSTextField
+    private let backdrop = ValueBackdropView(cornerRadius: ChoiceButton.pillHeight / 2, isAlwaysFilled: true)
+    private var hover: HoverTracker?
+    private static let padding: CGFloat = 12
+
+    init(_ field: NSTextField & FocusReporting, placeholder: String, accessibilityLabel: String) {
+        self.field = field
+        super.init(frame: .zero)
+        wantsLayer = true
+        addSubview(backdrop)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = ValueStyle.valueFont
+        field.textColor = RedesignTheme.textPrimary
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+            .font: ValueStyle.labelFont, .foregroundColor: RedesignTheme.secondaryOnGlass
+        ])
+        field.setAccessibilityLabel(accessibilityLabel)
+        addSubview(field)
+        field.onFocusChange = { [weak self] _ in self?.updateFocus() }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(editingEnded), name: NSControl.textDidEndEditingNotification, object: field
+        )
+        hover = HoverTracker(self) { [weak self] in self?.backdrop.isHovered = $0 }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: ChoiceButton.pillHeight) }
+
+    override func mouseDown(with event: NSEvent) {
+        if field.isEnabled { window?.makeFirstResponder(field) }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
+
+    override func layout() {
+        super.layout()
+        backdrop.frame = bounds
+        let height = ValueStyle.lineHeight(of: field.font ?? ValueStyle.valueFont)
+        field.place(NSRect(
+            x: Self.padding, y: (bounds.height - height) / 2, width: max(0, bounds.width - 2 * Self.padding), height: height
+        ))
+    }
+
+    /// Return ends the editing too, but often it goes on right after that.
+    @objc private func editingEnded() { updateFocus() }
+
+    private func updateFocus() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let editor = self.window?.firstResponder as? NSTextView
+            self.backdrop.isFocused = editor?.isFieldEditor == true && editor?.delegate === self.field
         }
     }
 }

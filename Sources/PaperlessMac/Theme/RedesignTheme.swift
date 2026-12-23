@@ -62,7 +62,7 @@ enum RedesignTheme {
 
     static let textPrimary = dynamic(light: hex(0x1C1C1E), dark: hex(0xF5F5F7))
     static let textSecondary = dynamic(light: hex(0x68686E), dark: hex(0xA1A1A8))
-    static let textTertiary = dynamic(light: hex(0x8E8E95), dark: hex(0x75757D))
+    static let textTertiary = dynamic(light: hex(0x6E6E75), dark: hex(0x909098))
 
     // What lies on glass. More contrast than on an opaque ground, see `GlassInk` for the numbers.
     static let secondaryOnGlass = onGlass { $0.secondary }
@@ -80,17 +80,17 @@ enum RedesignTheme {
     static let hoverOnGlass = onGlass { $0.hover }
 
     static let accent = dynamic(light: hex(0x0671E3), dark: hex(0x1076EB))
-    /// Text and icons in the accent colour. In the dark `accent` itself is too dim for them;
-    /// it stays the colour of surfaces, borders and insertion points.
-    static let accentText = dynamic(light: hex(0x0671E3), dark: hex(0x4AA3FF))
-    /// Text of the badges for study events, as in the web interface.
-    static let studiumBadgeText = dynamic(light: hex(0x0671E3), dark: hex(0x70ADF3))
+    /// Text and icons in the accent colour, readable on `accentSoft` too. `accent` itself has too little
+    /// contrast for them; it stays the colour of surfaces, borders and insertion points.
+    static let accentText = dynamic(light: hex(0x0560C4), dark: hex(0x5CADFF))
+    /// Text of the badges for study events: the colour of the web interface, a little darker in the light.
+    static let studiumBadgeText = dynamic(light: hex(0x0560C4), dark: hex(0x70ADF3))
     static let accentHover = dynamic(light: hex(0x0560C4), dark: hex(0x2D8AF5))
     static let accentSoft = dynamic(light: hex(0x0671E3, alpha: 0.14), dark: hex(0x1076EB, alpha: 0.24))
     static let accentSoftHover = dynamic(light: hex(0x0671E3, alpha: 0.20), dark: hex(0x1076EB, alpha: 0.34))
     static let accentRing = dynamic(light: hex(0x0671E3, alpha: 0.30), dark: hex(0x1076EB, alpha: 0.42))
 
-    static let danger = dynamic(light: hex(0xD93025), dark: hex(0xFF5A5F))
+    static let danger = dynamic(light: hex(0xBF2A20), dark: hex(0xFF7B7F))
     static let dangerSoft = dynamic(light: hex(0xD93025, alpha: 0.10), dark: hex(0xFF5A5F, alpha: 0.15))
     static let dangerBorder = dynamic(light: hex(0xD93025, alpha: 0.24), dark: hex(0xFF5A5F, alpha: 0.30))
     /// Ground of a red button: dark enough for white text in both appearances.
@@ -100,6 +100,8 @@ enum RedesignTheme {
     static let successSoft = dynamic(light: hex(0x16A34A, alpha: 0.12), dark: hex(0x22C55E, alpha: 0.18))
     static let successBorder = dynamic(light: hex(0x16A34A, alpha: 0.26), dark: hex(0x22C55E, alpha: 0.32))
     static let warning = dynamic(light: hex(0xD97706), dark: hex(0xF59E0B))
+    /// Text on a light ground or on `warningSoft`, where `warning` is too bright to be read.
+    static let warningText = dynamic(light: hex(0x8F4E04), dark: hex(0xF59E0B))
     static let warningSoft = dynamic(light: hex(0xD97706, alpha: 0.12), dark: hex(0xF59E0B, alpha: 0.18))
     static let warningBorder = dynamic(light: hex(0xD97706, alpha: 0.28), dark: hex(0xF59E0B, alpha: 0.34))
 

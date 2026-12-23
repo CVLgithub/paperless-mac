@@ -480,6 +480,11 @@ final class SurfacePillGroupView: NSView, GlassControl {
         }
     }
 
+    /// The marker fades with the entries while none of them can be chosen.
+    var isEnabled = true {
+        didSet { if isEnabled != oldValue { marker?.layer.opacity = isEnabled ? 1 : 0.35 } }
+    }
+
     init(height: CGFloat = RedesignTheme.topbarControlHeight, spacing: CGFloat = 2) {
         self.pillHeight = height
         super.init(frame: .zero)
@@ -1320,7 +1325,7 @@ private final class PillSegmentItemButton: PlainButton {
         countPill?.layer?.backgroundColor = RedesignTheme.resolveCGColor(
             config.isWarningCount ? RedesignTheme.warningSoft : RedesignTheme.textSecondary.faded(0.14), for: appearance
         )
-        countLabel?.textColor = config.isWarningCount ? RedesignTheme.warning : RedesignTheme.textSecondary
+        countLabel?.textColor = config.isWarningCount ? RedesignTheme.warningText : RedesignTheme.textSecondary
     }
 }
 

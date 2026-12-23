@@ -7,11 +7,14 @@ final class LoginWindowController: NSWindowController {
     private let onAuthenticated: (PaperlessSession, String?) -> Void
     private let onOpenDemo: () -> Void
 
-    private let serverField = NSTextField()
-    private let usernameField = NSTextField()
-    private let passwordField = NSSecureTextField()
-    private let totpCheckbox = NSButton(checkboxWithTitle: "Zwei-Faktor-Code (TOTP) eingeben", target: nil, action: nil)
-    private let totpField = NSTextField()
+    private let serverField = FocusReportingTextField()
+    private let usernameField = FocusReportingTextField()
+    private let passwordField = FocusReportingSecureField()
+    private let totpCheckbox = RoundCheckbox(title: "Zwei-Faktor-Code (TOTP) eingeben")
+    private let totpField = FocusReportingTextField()
+    private lazy var totpRow = FormFieldView(
+        totpField, placeholder: "6-stelliger Authenticator-Code", accessibilityLabel: "Authenticator-Code"
+    )
     private let errorBanner = LoginErrorBannerView()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
@@ -34,7 +37,7 @@ final class LoginWindowController: NSWindowController {
         self.onOpenDemo = onOpenDemo
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 490),
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 520),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -80,34 +83,29 @@ final class LoginWindowController: NSWindowController {
 
         // Server URL
         serverField.stringValue = state.preferences.serverURL
-        serverField.placeholderString = "https://paperless.pi"
-        root.addArrangedSubview(makeLabeledField(title: "Server-Adresse", field: serverField, width: 392))
+        root.addArrangedSubview(makeLabeledField(title: "Server-Adresse", field: serverField, placeholder: "https://paperless.pi"))
 
         // Username
         // The name kept in the preferences may be the one shown in the app, which is no login.
         let loginName = state.isDemoMode ? nil : state.uiSettings?.user.username
         usernameField.stringValue = loginName ?? state.preferences.username ?? ""
-        usernameField.placeholderString = "Benutzername"
-        root.addArrangedSubview(makeLabeledField(title: "Benutzername", field: usernameField, width: 392))
+        root.addArrangedSubview(makeLabeledField(title: "Benutzername", field: usernameField, placeholder: "Benutzername"))
 
         // Password
-        passwordField.placeholderString = "Passwort"
         passwordField.target = self
         passwordField.action = #selector(loginClicked)
-        root.addArrangedSubview(makeLabeledField(title: "Passwort", field: passwordField, width: 392))
+        root.addArrangedSubview(makeLabeledField(title: "Passwort", field: passwordField, placeholder: "Passwort"))
 
         // TOTP Toggle & Field
         totpCheckbox.target = self
         totpCheckbox.action = #selector(totpToggleChanged)
         root.addArrangedSubview(totpCheckbox)
 
-        totpField.placeholderString = "6-stelliger Authenticator-Code"
-        totpField.isHidden = true
+        totpRow.isHidden = true
         totpField.target = self
         totpField.action = #selector(loginClicked)
-        totpField.translatesAutoresizingMaskIntoConstraints = false
-        totpField.widthAnchor.constraint(equalToConstant: 392).isActive = true
-        root.addArrangedSubview(totpField)
+        totpRow.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
+        root.addArrangedSubview(totpRow)
 
         // Error box
         errorBanner.wantsLayer = true
@@ -165,7 +163,9 @@ final class LoginWindowController: NSWindowController {
         buttonRow.widthAnchor.constraint(equalToConstant: 392).isActive = true
     }
 
-    private func makeLabeledField(title: String, field: NSTextField, width: CGFloat) -> NSStackView {
+    private static let fieldWidth: CGFloat = 392
+
+    private func makeLabeledField(title: String, field: NSTextField & FocusReporting, placeholder: String) -> NSStackView {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -176,15 +176,15 @@ final class LoginWindowController: NSWindowController {
         label.textColor = RedesignTheme.textSecondary
         stack.addArrangedSubview(label)
 
-        field.translatesAutoresizingMaskIntoConstraints = false
-        field.widthAnchor.constraint(equalToConstant: width).isActive = true
-        stack.addArrangedSubview(field)
+        let row = FormFieldView(field, placeholder: placeholder, accessibilityLabel: title)
+        row.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
+        stack.addArrangedSubview(row)
         return stack
     }
 
     @objc private func totpToggleChanged() {
-        totpField.isHidden = (totpCheckbox.state != .on)
-        if !totpField.isHidden {
+        totpRow.isHidden = (totpCheckbox.state != .on)
+        if !totpRow.isHidden {
             window?.makeFirstResponder(totpField)
         }
     }
@@ -204,7 +204,7 @@ final class LoginWindowController: NSWindowController {
         let serverURL = PaperlessSession.normalizeServerURL(serverField.stringValue)
         let username = usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let password = passwordField.stringValue
-        let code = totpField.isHidden ? nil : totpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = totpRow.isHidden ? nil : totpField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !serverURL.isEmpty, !username.isEmpty, !password.isEmpty else {
             showError("Bitte Server-Adresse, Benutzername und Passwort eingeben.")
@@ -246,7 +246,7 @@ final class LoginWindowController: NSWindowController {
                 case .failure(let loginError):
                     if loginError.kind == .mfaRequired || loginError.kind == .mfaInvalid {
                         self.totpCheckbox.state = .on
-                        self.totpField.isHidden = false
+                        self.totpRow.isHidden = false
                         self.window?.makeFirstResponder(self.totpField)
                     } else {
                         self.window?.makeFirstResponder(self.passwordField)

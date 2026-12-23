@@ -74,6 +74,41 @@ private final class UploadTaskIDBox {
     var taskIdentifier: Int = -1
 }
 
+/// Ends one upload, also before it has begun. Can be used from any thread.
+public final class UploadCancellation {
+    private let lock = NSLock()
+    private var isEnded = false
+    private var action: (() -> Void)?
+
+    public init() {}
+
+    public var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isEnded
+    }
+
+    public func cancel() {
+        lock.lock()
+        let action = isEnded ? nil : self.action
+        isEnded = true
+        self.action = nil
+        lock.unlock()
+        action?()
+    }
+
+    /// Says what is to end from now on, in place of what was said before.
+    /// Returns `false` if everything is over already; then `action` never runs.
+    @discardableResult
+    public func onCancel(_ action: (() -> Void)?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isEnded else { return false }
+        self.action = action
+        return true
+    }
+}
+
 /// One download, told step by step what happens to it.
 final class RunningDownload {
     typealias Outcome = Result<PaperlessAPIClient.Download, PaperlessAPIError>
@@ -1411,11 +1446,13 @@ public final class PaperlessAPIClient {
     }
 
     /// Uploads straight from disk: the file is never held in memory as a whole.
+    /// - Parameter cancellation: Ends the upload, which then answers with `cancelled`.
     public func uploadDocument(
         fileURL: URL,
         fileName: String,
         mimeType: String? = nil,
         fields: PostDocumentFields = PostDocumentFields(),
+        cancellation: UploadCancellation? = nil,
         onProgress: ((UploadProgress) -> Void)? = nil,
         completion: @escaping (Result<String, PaperlessAPIError>) -> Void
     ) {
@@ -1449,6 +1486,11 @@ public final class PaperlessAPIClient {
                 completion(.failure(.network("„\(fileName)“ konnte nicht gelesen werden.")))
                 return
             }
+            guard cancellation?.isCancelled != true else {
+                removeBody()
+                completion(.failure(.cancelled))
+                return
+            }
             let idBox = UploadTaskIDBox()
             let task = self.session.uploadTask(with: request, fromFile: bodyURL) { [weak self] data, response, error in
                 removeBody()
@@ -1461,6 +1503,7 @@ public final class PaperlessAPIClient {
             if let onProgress = onProgress {
                 self.transferDelegate?.register(taskIdentifier: task.taskIdentifier, handler: onProgress)
             }
+            if cancellation?.onCancel({ task.cancel() }) == false { task.cancel() }
             task.resume()
         }
     }

@@ -9,27 +9,32 @@ extension AppState {
     ///   - completion: Called as soon as the server has accepted the upload. The rest goes on without the
     ///     dialog; the originals only go once the server has made a document out of the file.
     func uploadMerge(
-        _ merge: DocumentMerge, file: URL, pageCount: Int, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+        _ merge: DocumentMerge, file: URL, pageCount: Int, cancellation: UploadCancellation,
+        onProgress: @escaping (Double) -> Void, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
     ) {
-        guard let detailsID = merge.detailsID else {
-            return uploadCompleted(merge, file: file, pageCount: pageCount, completion: completion)
+        func upload(_ merge: DocumentMerge) {
+            uploadCompleted(
+                merge, file: file, pageCount: pageCount, cancellation: cancellation, onProgress: onProgress, completion: completion
+            )
         }
+        guard let detailsID = merge.detailsID else { return upload(merge) }
         // The list leaves out own fields. They would be lost without a word, and for good with the originals.
-        fetchFullDocument(id: detailsID) { [weak self] result in
-            guard let self = self else { return }
+        fetchFullDocument(id: detailsID) { result in
+            guard !cancellation.isCancelled else { return completion(.failure(.cancelled)) }
             switch result {
             case .failure(let error):
                 completion(.failure(error))
             case .success(let document):
                 var completed = merge
                 completed.complete(with: document)
-                self.uploadCompleted(completed, file: file, pageCount: pageCount, completion: completion)
+                upload(completed)
             }
         }
     }
 
     private func uploadCompleted(
-        _ merge: DocumentMerge, file: URL, pageCount: Int, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+        _ merge: DocumentMerge, file: URL, pageCount: Int, cancellation: UploadCancellation,
+        onProgress: @escaping (Double) -> Void, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
     ) {
         // The demo has no server that keeps the file.
         let demoData = isDemoMode ? try? Data(contentsOf: file) : nil
@@ -39,7 +44,9 @@ extension AppState {
             fileName: FilenameBuilder.sanitize(String(merge.title.prefix(60))) + ".pdf",
             mimeType: "application/pdf",
             fields: merge.fields,
-            pageCount: pageCount
+            pageCount: pageCount,
+            cancellation: cancellation,
+            onProgress: onProgress
         ) { [weak self] result in
             completion(result.map { _ in () })
             guard let self = self, case .success(let taskID) = result else { return }

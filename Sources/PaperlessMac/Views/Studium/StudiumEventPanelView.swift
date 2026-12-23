@@ -261,7 +261,7 @@ final class StudiumEventPanelView: NSView {
         pendingBanner.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
 
         pendingTitleLabel.font = RedesignTheme.fontCardTitle
-        pendingTitleLabel.textColor = RedesignTheme.warning
+        pendingTitleLabel.textColor = RedesignTheme.warningText
         pendingTitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         pendingDescLabel.font = RedesignTheme.fontMeta

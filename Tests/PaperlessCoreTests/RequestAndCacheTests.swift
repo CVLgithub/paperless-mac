@@ -192,6 +192,36 @@ final class SessionChangeTests: XCTestCase {
         wait(for: [done], timeout: 5)
         XCTAssertEqual(CountingMockURLProtocol.requestCount, 0)
     }
+
+    func testCancelledUploadSendsNothing() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID().uuidString).txt")
+        try Data("Erfundener Inhalt".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let session = PaperlessSession(serverURL: "https://mock.invalid", token: "erfunden")
+        let client = PaperlessAPIClient(urlSession: urlSession, sessionProvider: { session })
+        let cancellation = UploadCancellation()
+        cancellation.cancel()
+        let done = expectation(description: "Abbruch")
+        client.uploadDocument(fileURL: file, fileName: "test.txt", cancellation: cancellation) { result in
+            if case .failure(.cancelled) = result {} else { XCTFail("Nicht abgebrochen: \(result)") }
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(CountingMockURLProtocol.requestCount, 0)
+    }
+
+    func testCancellationRunsOnlyTheLatestActionAndOnlyOnce() {
+        let cancellation = UploadCancellation()
+        var calls: [String] = []
+        XCTAssertTrue(cancellation.onCancel { calls.append("wartet") })
+        XCTAssertTrue(cancellation.onCancel { calls.append("läuft") })
+        XCTAssertFalse(cancellation.isCancelled)
+        cancellation.cancel()
+        cancellation.cancel()
+        XCTAssertTrue(cancellation.isCancelled)
+        XCTAssertFalse(cancellation.onCancel { calls.append("zu spät") })
+        XCTAssertEqual(calls, ["läuft"])
+    }
 }
 
 final class CacheTests: XCTestCase {

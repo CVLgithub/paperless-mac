@@ -688,7 +688,8 @@ final class AppState {
                 NotificationCenter.default.post(name: .paperlessToastDidChange, object: self)
             }
             self.toastClearWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
+            // What went wrong takes longer to read, and nobody waits for it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + (isError ? 8 : 3.5), execute: work)
         }
     }
 
@@ -1972,12 +1973,17 @@ final class AppState {
 
     /// Lists the upload at once and starts it when one of the two places is free.
     /// Call on the main thread; `completion` runs there exactly once.
+    /// - Parameters:
+    ///   - cancellation: Ends an upload from a file. To be cancelled on the main thread.
+    ///   - onProgress: How much of the file is on the server, from 0 to 1.
     func upload(
         _ source: UploadSource,
         fileName: String,
         mimeType: String?,
         fields: PostDocumentFields,
         pageCount: Int? = nil,
+        cancellation: UploadCancellation? = nil,
+        onProgress: ((Double) -> Void)? = nil,
         completion: @escaping (Result<String, PaperlessAPIError>) -> Void
     ) {
         let uploadId = UUID()
@@ -2012,7 +2018,13 @@ final class AppState {
         }
 
         let epoch = sessionEpoch.current
+        // Nobody who changes their mind waits until a place is free.
+        cancellation?.onCancel { [weak self] in
+            self?.removeUploadItem(id: uploadId)
+            completion(.failure(.cancelled))
+        }
         uploadLimiter.add { [weak self] done in
+            if let cancellation = cancellation, !cancellation.onCancel(nil) { return done() }
             guard let self = self, self.sessionEpoch.isCurrent(epoch) else {
                 done()
                 completion(.failure(.cancelled))
@@ -2020,7 +2032,9 @@ final class AppState {
             }
             let finish = self.deliver(to: { [weak self] (result: Result<String, PaperlessAPIError>) in
                 done()
-                if case .failure(let error) = result {
+                if case .failure(.cancelled) = result, cancellation?.isCancelled == true {
+                    self?.removeUploadItem(id: uploadId)
+                } else if case .failure(let error) = result {
                     self?.updateUploadItem(id: uploadId, progress: 0, status: .failed(error.userMessage), taskId: nil)
                 }
                 completion(result)
@@ -2029,8 +2043,9 @@ final class AppState {
                 state.refreshShownTasks()
                 state.trackServerTasks()
             })
-            let onProgress: (UploadProgress) -> Void = { [weak self] progress in
+            let showProgress: (UploadProgress) -> Void = { [weak self] progress in
                 DispatchQueue.main.async {
+                    onProgress?(progress.fraction)
                     self?.updateUploadItem(
                         id: uploadId,
                         progress: max(0.05, progress.fraction),
@@ -2046,7 +2061,7 @@ final class AppState {
                     fileName: fileName,
                     mimeType: mimeType,
                     fields: fields,
-                    onProgress: onProgress,
+                    onProgress: showProgress,
                     completion: finish
                 )
             case .file(let url):
@@ -2055,7 +2070,8 @@ final class AppState {
                     fileName: fileName,
                     mimeType: mimeType,
                     fields: fields,
-                    onProgress: onProgress,
+                    cancellation: cancellation,
+                    onProgress: showProgress,
                     completion: finish
                 )
             }
@@ -2069,6 +2085,11 @@ final class AppState {
             case .uploading, .processing: return false
             }
         }
+        notifyChange(.uploads)
+    }
+
+    private func removeUploadItem(id: UUID) {
+        activeUploads.removeAll { $0.id == id }
         notifyChange(.uploads)
     }
 
