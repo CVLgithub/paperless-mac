@@ -182,16 +182,19 @@ public struct CustomFieldChange: Equatable {
         return DocumentText.joined([change, DocumentText.leftOut(readOnly: readOnly)])
     }
 
-    /// Said before it happens.
-    public static func hint(replacing count: Int) -> String? {
-        switch count {
-        case ..<1: return nil
-        case 1: return "1 Dokument hat das Feld schon. Sein Wert wird ersetzt."
-        default: return "\(count) Dokumente haben das Feld schon. Ihr Wert wird ersetzt."
+    /// What happens to the values that are there. Said before it happens.
+    /// - Parameter counts: How many of the documents have a field, or nothing if that is not known.
+    public func warnings(present counts: [Int: Int]?) -> [String] {
+        func affected(_ fields: [CustomField]) -> String? {
+            guard let counts = counts else { return fields.isEmpty ? nil : fields.map { "„\($0.name)“" }.joined(separator: ", ") }
+            let named = fields.compactMap { field in
+                counts[field.id].flatMap { $0 > 0 ? "„\(field.name)“ (\(DocumentText.count($0)))" : nil }
+            }
+            return named.isEmpty ? nil : named.joined(separator: ", ")
         }
-    }
-
-    public static func hint(removing count: Int) -> String {
-        count == 1 ? "Das Feld und sein Wert verschwinden bei 1 Dokument." : "Das Feld und sein Wert verschwinden bei \(count) Dokumenten."
+        return [
+            affected(given.map { $0.field }).map { "Vorhandene Werte werden ersetzt: \($0)." },
+            affected(removed).map { "Felder verschwinden mit ihrem Wert: \($0)." }
+        ].compactMap { $0 }
     }
 }

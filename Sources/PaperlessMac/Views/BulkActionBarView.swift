@@ -21,6 +21,7 @@ final class BulkActionBarView: PresentableView {
     private let correspondentButton = BulkActionButton(style: .ghost, icon: .person, title: "Korrespondent")
     private let documentTypeButton = BulkActionButton(style: .ghost, icon: .document, title: "Dokumenttyp")
     private let mergeButton = BulkActionButton(style: .primary, icon: .merge, title: "Zusammenführen")
+    private let downloadButton = BulkActionButton(style: .ghost, icon: .exportFile, title: "Herunterladen")
     private let trashButton = BulkActionButton(style: .danger, icon: .trash, title: "Papierkorb")
     private let moreButton = BulkActionButton(style: .iconCircle, icon: .more, title: nil)
     private let closeButton = BulkActionButton(style: .iconCircle, icon: .close, title: nil)
@@ -43,7 +44,7 @@ final class BulkActionBarView: PresentableView {
 
     /// Narrow windows show the taxonomy actions as icons (their tooltips keep the names).
     func updateCompactMode(availableWidth: CGFloat) {
-        let compact = availableWidth < 920
+        let compact = availableWidth < 960
         for button in [tagsButton, correspondentButton, documentTypeButton] {
             button.showsIconOnly = compact
         }
@@ -55,7 +56,7 @@ final class BulkActionBarView: PresentableView {
 
         let hasSelection = count > 0 && !isBusy
         for button in [
-            tagsButton, correspondentButton, documentTypeButton, moreButton, trashButton
+            tagsButton, correspondentButton, documentTypeButton, moreButton, downloadButton, trashButton
         ] {
             setEnabled(button, hasSelection)
         }
@@ -136,12 +137,18 @@ final class BulkActionBarView: PresentableView {
         mergeButton.action = #selector(mergeClicked)
         contentStack.addArrangedSubview(mergeButton)
 
+        downloadButton.showsIconOnly = true
+        downloadButton.toolTip = "Herunterladen…"
+        downloadButton.target = self
+        downloadButton.action = #selector(downloadClicked)
+        contentStack.addArrangedSubview(downloadButton)
+
         trashButton.toolTip = "In den Papierkorb verschieben"
         trashButton.target = self
         trashButton.action = #selector(trashClicked)
         contentStack.addArrangedSubview(trashButton)
 
-        moreButton.toolTip = "Weitere Aktionen (Posteingang, Speicherpfad, Drehen, OCR, Versionen)"
+        moreButton.toolTip = "Weitere Aktionen (Eigene Felder, Posteingang, Speicherpfad, Drehen, OCR, Versionen)"
         moreButton.setAccessibilityLabel("Weitere Aktionen")
         moreButton.target = self
         moreButton.action = #selector(moreClicked(_:))
@@ -357,6 +364,16 @@ final class BulkActionBarView: PresentableView {
         return MergeDialogController.open(documents, state: state, in: hostWindowProvider() ?? window)
     }
 
+    private var documentActions: DocumentActions { state.documentActions }
+
+    @objc private func downloadClicked() {
+        documentActions.download(documentActions.selection, in: hostWindowProvider() ?? window)
+    }
+
+    private func editCustomFields() {
+        documentActions.editCustomFields(of: documentActions.selection, in: hostWindowProvider() ?? window)
+    }
+
     @objc private func moreClicked(_ sender: NSButton) {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -370,11 +387,19 @@ final class BulkActionBarView: PresentableView {
             menu.addItem(NSMenuItem.separator())
         }
 
+        let fieldsIcon = VectorIcons.icon(.edit, size: 13, template: true)
+        menu.addItem(makeActionMenuItem(title: "Eigene Felder…", image: fieldsIcon) { [weak self] in self?.editCustomFields() })
+
         // L8: Storage Path moved into the overflow menu.
         let storageRoot = NSMenuItem(title: "Speicherpfad", action: nil, keyEquivalent: "")
         storageRoot.image = VectorIcons.icon(.folder, size: 13, template: true)
         storageRoot.submenu = buildStoragePathSubmenu()
         menu.addItem(storageRoot)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let downloadIcon = VectorIcons.icon(.exportFile, size: 13, template: true)
+        menu.addItem(makeActionMenuItem(title: "Herunterladen…", image: downloadIcon) { [weak self] in self?.downloadClicked() })
 
         menu.addItem(NSMenuItem.separator())
 

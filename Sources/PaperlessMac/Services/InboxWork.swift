@@ -204,12 +204,3 @@ final class InboxWork {
         }
     }
 }
-
-extension NSMenuItem {
-    /// For the menu of a card or a row, only if `InboxWork.canTakeOut` says so.
-    static func takeOutOfInbox(target: AnyObject, action: Selector) -> NSMenuItem {
-        let item = NSMenuItem(title: "Aus dem Posteingang nehmen", action: action, keyEquivalent: "")
-        item.target = target
-        return item
-    }
-}

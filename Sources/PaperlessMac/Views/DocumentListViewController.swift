@@ -423,6 +423,20 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         guard row >= 0, row < rows.count, case .document(let doc, _) = rows[row] else { return nil }
         return DragFileManager.shared.makePasteboardWriter(for: doc, state: state)
     }
+
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+        forRowIndexes rowIndexes: IndexSet
+    ) {
+        guard let row = rowIndexes.first, row < rows.count, case .document(let doc, _) = rows[row] else { return }
+        state.documentActions.beginDragging(doc)
+    }
+
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
+    ) {
+        state.documentActions.endDragging()
+    }
 }
 
 extension DocumentListViewController: NSMenuDelegate {
@@ -430,20 +444,21 @@ extension DocumentListViewController: NSMenuDelegate {
         menu.removeAllItems()
         let clicked = tableView.clickedRow
         guard clicked >= 0, clicked < rows.count, case .document(let doc, _) = rows[clicked] else { return }
+        var items: [NSMenuItem] = []
 
         let openItem = NSMenuItem(title: "PDF öffnen", action: #selector(menuOpen(_:)), keyEquivalent: "")
         openItem.target = self
         openItem.representedObject = doc
-        menu.addItem(openItem)
+        items.append(openItem)
 
         let quickLookItem = NSMenuItem.quickLook(target: self, action: #selector(menuQuickLook(_:)))
         quickLookItem.representedObject = doc
-        menu.addItem(quickLookItem)
+        items.append(quickLookItem)
 
         let previewItem = NSMenuItem(title: "In eigenem Fenster öffnen", action: #selector(menuPreview(_:)), keyEquivalent: "")
         previewItem.target = self
         previewItem.representedObject = doc
-        menu.addItem(previewItem)
+        items.append(previewItem)
 
         let checked = state.selectedDocumentIDs.contains(doc.id)
         let selectItem = NSMenuItem(
@@ -453,14 +468,12 @@ extension DocumentListViewController: NSMenuDelegate {
         )
         selectItem.target = self
         selectItem.representedObject = doc
-        menu.addItem(selectItem)
+        items.append(selectItem)
 
         let exportItem = NSMenuItem(title: "Datei exportieren…", action: #selector(menuExport(_:)), keyEquivalent: "")
         exportItem.target = self
         exportItem.representedObject = doc
-        menu.addItem(exportItem)
-
-        menu.addItem(.separator())
+        items.append(exportItem)
 
         let title = DragFileManager.shared.isCached(doc)
             ? "Im Finder zeigen"
@@ -468,20 +481,10 @@ extension DocumentListViewController: NSMenuDelegate {
         let revealItem = NSMenuItem(title: title, action: #selector(menuReveal(_:)), keyEquivalent: "")
         revealItem.target = self
         revealItem.representedObject = doc
-        menu.addItem(revealItem)
+        items.append(revealItem)
 
-        menu.addItem(.separator())
-
-        if state.inbox.canTakeOut(doc) {
-            let inboxItem = NSMenuItem.takeOutOfInbox(target: self, action: #selector(menuTakeOutOfInbox(_:)))
-            inboxItem.representedObject = doc
-            menu.addItem(inboxItem)
-        }
-
-        let trashItem = NSMenuItem(title: "In Papierkorb verschieben", action: #selector(menuMoveToTrash(_:)), keyEquivalent: "")
-        trashItem.target = self
-        trashItem.representedObject = doc
-        menu.addItem(trashItem)
+        let row = tableView.rowView(atRow: clicked, makeIfNecessary: false)
+        DocumentMenu.fill(menu, for: doc, own: items, state: state, anchor: row ?? tableView)
     }
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
@@ -502,21 +505,6 @@ extension DocumentListViewController: NSMenuDelegate {
 
     @objc private func menuExport(_ sender: NSMenuItem) {
         if let doc = sender.representedObject as? PaperlessDocument { onExportDocument(doc) }
-    }
-
-    @objc private func menuTakeOutOfInbox(_ sender: NSMenuItem) {
-        if let doc = sender.representedObject as? PaperlessDocument { state.inbox.takeOut(doc) }
-    }
-
-    @objc private func menuMoveToTrash(_ sender: NSMenuItem) {
-        guard let doc = sender.representedObject as? PaperlessDocument else { return }
-        state.deleteDocument(id: doc.id) { [weak self] result in
-            if case .success = result {
-                self?.state.showToast("„\(doc.displayTitle)“ in den Papierkorb verschoben.")
-            } else if case .failure(let err) = result {
-                self?.state.showToast(err.userMessage, isError: true)
-            }
-        }
     }
 
     @objc private func menuReveal(_ sender: NSMenuItem) {

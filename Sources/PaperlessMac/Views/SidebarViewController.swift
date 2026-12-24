@@ -48,6 +48,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// Rows only the wide sidebar has. They stay below the others until they have faded out.
     private var leavingRows: [RowItem] = []
     private var widthTurn = 0
+    /// While documents are dragged over the sidebar.
+    private var drag: DragVisit?
 
     /// Nothing of the window lies below the sidebar, so the desktop shines through.
     private let surface = FloatingSurfaceView(
@@ -724,6 +726,127 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 }
 
+// MARK: - Documents Dragged onto a Row
+
+/// What a row does with documents that are dropped on it.
+enum SidebarDrop: Equatable {
+    case assign(DocumentAssignment)
+    case trash
+
+    init?(_ destination: SidebarDestination) {
+        switch destination {
+        case .tag(let id): self = .assign(.addTag(id))
+        case .correspondent(let id): self = .assign(.correspondent(id))
+        case .documentType(let id): self = .assign(.documentType(id))
+        case .trash: self = .trash
+        default: return nil
+        }
+    }
+}
+
+extension SidebarViewController {
+    private struct DragVisit {
+        /// Lit up, because the documents can be dropped there.
+        var target: SidebarDestination?
+        /// What the mouse rests on, and since when.
+        var place: Place?
+        var since: TimeInterval = 0
+        var lastMove: TimeInterval = 0
+        /// The narrow sidebar has no tags. It opens for the drag and closes again.
+        var hasOpenedSidebar = false
+
+        enum Place: Equatable {
+            case narrowSidebar
+            case header(SectionKind)
+        }
+    }
+
+    /// The mouse has to rest this long before something opens below it.
+    private static let openingDelay: TimeInterval = 0.6
+    /// Near its upper and lower end the list moves on.
+    private static let scrollEdge: CGFloat = 26
+    private static let scrollSpeed: CGFloat = 420
+
+    /// Called again and again as long as documents are over the window, also while the mouse rests.
+    /// - Parameter point: In the window.
+    /// - Returns: What would happen if they were dropped now.
+    func dragMoves(to point: NSPoint) -> SidebarDrop? {
+        var visit = drag ?? DragVisit()
+        let now = ProcessInfo.processInfo.systemUptime
+        let isInside = view.bounds.contains(view.convert(point, from: nil))
+        if isInside, !state.isSidebarCollapsed { scrollForDrag(at: point, after: min(0.1, now - visit.lastMove)) }
+        visit.lastMove = now
+
+        let row = isInside ? self.row(atWindowPoint: point) : nil
+        var place: DragVisit.Place?
+        visit.target = nil
+        if isInside, state.isSidebarCollapsed {
+            place = .narrowSidebar
+        } else if case .collapsibleHeader(let kind, _, false)? = row {
+            place = .header(kind)
+        } else if case .nav(let nav)? = row, SidebarDrop(nav.destination) != nil {
+            visit.target = nav.destination
+        }
+        if place != visit.place { (visit.place, visit.since) = (place, now) }
+        if let place = place, now - visit.since >= Self.openingDelay {
+            visit.place = nil
+            switch place {
+            case .narrowSidebar:
+                visit.hasOpenedSidebar = true
+                state.isSidebarCollapsed = false
+            case .header(let kind): toggleSection(kind)
+            }
+        }
+        drag = visit
+        showDropTarget(visit.target)
+        return visit.target.flatMap { SidebarDrop($0) }
+    }
+
+    func dragEnds() {
+        guard let visit = drag else { return }
+        drag = nil
+        showDropTarget(nil)
+        if visit.hasOpenedSidebar { state.isSidebarCollapsed = true }
+    }
+
+    private func row(atWindowPoint point: NSPoint) -> RowItem? {
+        let place = tableView.convert(point, from: nil)
+        guard tableView.visibleRect.contains(place) else { return nil }
+        let index = tableView.row(at: place)
+        return rows.indices.contains(index) ? rows[index] : nil
+    }
+
+    private func scrollForDrag(at point: NSPoint, after time: TimeInterval) {
+        let clip = scrollView.contentView
+        let y = clip.convert(point, from: nil).y - clip.bounds.minY
+        let direction: CGFloat = y < Self.scrollEdge ? -1 : y > clip.bounds.height - Self.scrollEdge ? 1 : 0
+        guard direction != 0, tableView.frame.height > clip.bounds.height else { return }
+        let target = clip.bounds.minY + direction * Self.scrollSpeed * CGFloat(max(0, time))
+        let limited = min(max(0, target), tableView.frame.height - clip.bounds.height)
+        guard limited != clip.bounds.minY else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: limited))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    private func showDropTarget(_ destination: SidebarDestination?) {
+        for index in visibleRows where index < rows.count {
+            guard case .nav(let row) = rows[index],
+                  let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarNavCellView else { continue }
+            cell.isDropTarget = row.destination == destination
+        }
+    }
+
+    /// For the check of the demo: the middle of a row in the window, scrolled into sight.
+    func demoPlace(of destination: SidebarDestination) -> NSPoint? {
+        guard let index = rows.firstIndex(where: { $0.key == .nav(destination) }) else { return nil }
+        tableView.scrollRowToVisible(index)
+        let frame = tableView.rect(ofRow: index)
+        return tableView.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
+    }
+
+    var demoDropTarget: SidebarDestination? { drag?.target }
+}
+
 private final class SidebarRootView: NSView {
     var onAppearanceChanged: (() -> Void)?
 
@@ -1051,6 +1174,10 @@ private final class SidebarNavCellView: NSTableCellView, SidebarTextCell {
     private var row: NavRow?
     private var isActive = false
     private var isHovered = false
+    /// Documents are held over it and can be dropped.
+    var isDropTarget = false {
+        didSet { if isDropTarget != oldValue { updateColors() } }
+    }
     private var isWarningBadge = false
     private var tracking: NSTrackingArea?
 
@@ -1185,6 +1312,7 @@ private final class SidebarNavCellView: NSTableCellView, SidebarTextCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         isHovered = false
+        isDropTarget = false
     }
 
     func shows(_ other: NavRow) -> Bool { row == other }
@@ -1267,9 +1395,11 @@ private final class SidebarNavCellView: NSTableCellView, SidebarTextCell {
         )
         initialsView?.isActive = isActive
         // The ground of the open page is the marker below all rows.
-        bgView.layer?.backgroundColor = isHovered
-            ? RedesignTheme.resolveCGColor(RedesignTheme.hoverOnGlass, for: appearance)
-            : NSColor.clear.cgColor
+        bgView.layer?.backgroundColor = isDropTarget
+            ? RedesignTheme.resolveCGColor(RedesignTheme.accentSoftHover, for: appearance)
+            : isHovered ? RedesignTheme.resolveCGColor(RedesignTheme.hoverOnGlass, for: appearance) : NSColor.clear.cgColor
+        bgView.layer?.borderWidth = isDropTarget ? 2 : 0
+        bgView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
         label.textColor = isActive ? RedesignTheme.accentOnGlass : RedesignTheme.textPrimary
         iconView.contentTintColor = isActive ? RedesignTheme.accentOnGlass : RedesignTheme.secondaryOnGlass
         countLabel.textColor = isWarningBadge

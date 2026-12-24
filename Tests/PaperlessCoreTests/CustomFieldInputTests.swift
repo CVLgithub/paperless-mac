@@ -96,6 +96,21 @@ final class CustomFieldInputTests: XCTestCase {
         XCTAssertEqual(change.doneMessage(count: 4), "Eigene Felder bei 4 Dokumenten geändert.")
     }
 
+    func testSaysBeforehandWhatGetsLost() {
+        let amount = CustomField(id: 1, name: "Betrag", dataType: .monetary)
+        let note = CustomField(id: 2, name: "Notiz", dataType: .longtext)
+        let paid = CustomField(id: 3, name: "Bezahlt", dataType: .boolean)
+        let change = CustomFieldChange(given: [(amount, .string("EUR5")), (paid, .bool(true))], removed: [note])
+        XCTAssertEqual(change.warnings(present: [1: 3, 2: 1]), [
+            "Vorhandene Werte werden ersetzt: „Betrag“ (3 Dokumente).", "Felder verschwinden mit ihrem Wert: „Notiz“ (1 Dokument)."
+        ])
+        XCTAssertEqual(change.warnings(present: [1: 0]), [])
+        XCTAssertEqual(change.warnings(present: nil), [
+            "Vorhandene Werte werden ersetzt: „Betrag“, „Bezahlt“.", "Felder verschwinden mit ihrem Wert: „Notiz“."
+        ])
+        XCTAssertEqual(CustomFieldChange().warnings(present: nil), [])
+    }
+
     func testTheListKnowsWhatChangingFieldsMeans() {
         let document = PaperlessDocument(id: 1, customFields: [
             CustomFieldInstance(field: 3, value: .string("alt")), CustomFieldInstance(field: 5, value: .int(1))
