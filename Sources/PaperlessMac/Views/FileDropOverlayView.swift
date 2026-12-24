@@ -5,11 +5,6 @@ import QuartzCore
 /// Global drag-in overlay shown over the main window when droppable files are dragged into PaperlessMac.
 /// Mirrors `file-drop.component.html` from the Paperless redesign while staying 100% AppKit / macOS 10.15 compatible.
 final class FileDropOverlayView: NSView {
-    static let supportedExtensions: Set<String> = [
-        "pdf", "png", "jpg", "jpeg", "tif", "tiff", "webp", "gif",
-        "txt", "md", "docx", "xlsx", "odt"
-    ]
-
     private let backdropLayer = CALayer()
     private let dashedBorderLayer = CAShapeLayer()
 
@@ -64,7 +59,7 @@ final class FileDropOverlayView: NSView {
             let path = standardized.path
 
             // Prevent self-drops from PaperlessMac's own drag-out cache.
-            if path.contains("de.cvl.paperless-mac/DragCache") {
+            if path.contains(FileFacts.dragFolder) {
                 continue
             }
 
@@ -73,8 +68,7 @@ final class FileDropOverlayView: NSView {
                 continue
             }
 
-            let ext = standardized.pathExtension.lowercased()
-            guard supportedExtensions.contains(ext) else {
+            guard UploadFileType.isSupported(fileExtension: standardized.pathExtension) else {
                 continue
             }
 

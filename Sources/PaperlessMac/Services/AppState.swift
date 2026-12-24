@@ -1918,6 +1918,7 @@ final class AppState {
     func uploadFiles(
         _ urls: [URL],
         fields: PostDocumentFields = PostDocumentFields(),
+        onResult: ((URL, Result<String, PaperlessAPIError>) -> Void)? = nil,
         completion: ((Int, Int) -> Void)? = nil
     ) {
         guard !urls.isEmpty else {
@@ -1937,6 +1938,7 @@ final class AppState {
                 fields: fields
             ) { result in
                 if case .success = result { succeeded += 1 } else { failed += 1 }
+                onResult?(url, result)
                 group.leave()
             }
         }

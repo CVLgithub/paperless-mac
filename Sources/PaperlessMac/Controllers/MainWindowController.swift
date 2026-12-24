@@ -119,6 +119,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // Active Modal Sheet Controllers
     private var activeLoginController: LoginWindowController?
 
+    var isSigningIn: Bool { activeLoginController != nil }
+
+    private(set) lazy var importer = FileImporter(state: state, host: self)
+    private var openDecisions = 0
+    /// The account may change or the app may end in a moment.
+    var isLeaving: Bool { openDecisions > 0 }
+
     private var isShowingUnauthorizedAlert = false
     /// The user wants to sign in again later, to go on with unsaved changes first.
     private var postponedLogin: PaperlessSession?
@@ -172,6 +179,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             return false
         }
+        window.requestor = { [weak self] in self?.importer.requestor(forSendType: $0, returnType: $1) }
         window.onNavigateBack = { [weak self] in self?.state.goBack() }
         window.onNavigateForward = { [weak self] in self?.state.goForward() }
 
@@ -583,6 +591,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// new login. `completion` gets `true` if nothing is left to lose; it runs later if something has to
     /// be saved first.
     func confirmLeaving(completion: @escaping (Bool) -> Void) {
+        openDecisions += 1
+        let completion: (Bool) -> Void = { [weak self] mayLeave in
+            completion(mayLeave)
+            guard let self = self else { return }
+            self.openDecisions -= 1
+            self.importer.offerSoon()
+        }
         // The PDF windows come first: saving there takes a moment, and only the form of the main
         // window forgets its changes as soon as they are discarded.
         PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
@@ -849,8 +864,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func presentUploadDialog(initialURLs: [URL] = []) {
-        guard let window = window else { return }
-        UploadDialogController(state: state, initialURLs: initialURLs).present(from: window)
+        importer.show(ImportDelivery(files: initialURLs.map { ImportFile(url: $0) }))
     }
 
     func presentSaveViewDialog() {
@@ -2420,6 +2434,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 check("nothing left to delete", self.state.pendingOriginalDeletions == 0 && !self.state.isSelectionMode)
             }
         ]
+        steps += importer.demoSteps(
+            in: window, showLogin: { self.presentLoginSheet(showsCancel: true) },
+            check: { check($0, $1, $2) }, capture: capture, press: press
+        )
 
         func run(_ index: Int) {
             guard index < steps.count else {
@@ -2979,6 +2997,8 @@ private final class EscHandlingWindow: NSWindow {
     var onEscapeKey: (() -> Bool)?
     var onNavigateBack: (() -> Void)?
     var onNavigateForward: (() -> Void)?
+    /// Who takes what an iPhone or iPad scans or photographs.
+    var requestor: ((NSPasteboard.PasteboardType?, NSPasteboard.PasteboardType?) -> Any?)?
     /// CI runners have small displays; screenshots still need the real window size.
     var ignoresScreenBounds = false
 
@@ -2996,6 +3016,17 @@ private final class EscHandlingWindow: NSWindow {
             }
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func validRequestor(
+        forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?
+    ) -> Any? {
+        // The menu of the menu bar is meant, not the context menus of documents: those get devices, too, if they can.
+        let event = NSApp.currentEvent
+        let isContextMenu = event?.type == .rightMouseDown
+            || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)
+        return (isContextMenu ? nil : requestor?(sendType, returnType))
+            ?? super.validRequestor(forSendType: sendType, returnType: returnType)
     }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
