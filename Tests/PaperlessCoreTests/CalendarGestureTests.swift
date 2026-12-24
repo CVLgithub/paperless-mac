@@ -102,11 +102,13 @@ final class CalendarGestureTests: XCTestCase {
         XCTAssertEqual(turn(width: 1600), .settle)
     }
 
-    func testPageFollowsEverMoreSlowly() {
-        XCTAssertEqual(PageSwipe.resisted(0), 0)
-        XCTAssertEqual(PageSwipe.resisted(5), 5, accuracy: 0.3)
-        XCTAssertEqual(PageSwipe.resisted(-140), -70, accuracy: 0.001)
-        XCTAssertLessThan(PageSwipe.resisted(100_000), 140)
+    func testPageGoesOnWithTheSpeedOfTheFingers() {
+        XCTAssertEqual(finish(-16, times: 20, pause: 0.016), .turn(1))
+        XCTAssertEqual(swipe.speed, -16 / 0.016, accuracy: 200)
+        XCTAssertEqual(finish(20, times: 12, pause: 0.5), .turn(-1))
+        XCTAssertEqual(swipe.speed, 0, accuracy: 0.001, "Die Finger lagen vor dem Loslassen still.")
+        _ = step(.began)
+        XCTAssertEqual(swipe.speed, 0)
     }
 
     // MARK: - Week and month

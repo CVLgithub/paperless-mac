@@ -63,6 +63,32 @@ final class SpringTests: XCTestCase {
         XCTAssertGreaterThan(onwards.speed, 0)
     }
 
+    func testPageThatIsLetGoKeepsTheSpeedOfTheFingers() {
+        let page = SpringRun.thrown([-1200], visible: [600], to: [0], at: 5, spring: .shell)
+        XCTAssertEqual(page.velocity(at: 5)[0], -1200, accuracy: 0.001)
+        XCTAssertEqual(page.value(at: 5), [600])
+        // The page beside it goes the same way at the same time, so both stay next to each other.
+        let former = SpringRun.thrown([-1200], visible: [-300], to: [-900], at: 5, spring: .shell)
+        for time in stride(from: 5.0, to: 5.6, by: 0.05) {
+            XCTAssertEqual(page.value(at: time)[0] - former.value(at: time)[0], 900, accuracy: 0.001)
+        }
+        XCTAssertEqual(SpringRun.thrown([-500], visible: [0], to: [0], at: 5, spring: .shell).speed, 0)
+    }
+
+    func testFastFingersDoNotCarryThePageTooFar() {
+        let run = SpringRun.thrown([-9000], visible: [200], to: [0], at: 0, spring: .shell)
+        let furthest = stride(from: 0.0, to: 1.0, by: 0.002).map { run.value(at: $0)[0] }.min() ?? -999
+        XCTAssertGreaterThan(furthest, -2)
+    }
+
+    func testAPageBuiltAgainOnItsWayGoesOnTheSameWay() {
+        let first = SpringRun.thrown([-1200], visible: [600], to: [0], at: 0, spring: .shell)
+        let second = SpringRun.next(after: first, visible: first.value(at: 0.1), to: [0], at: 0.1, spring: .shell)
+        for time in stride(from: 0.1, to: 0.6, by: 0.05) {
+            XCTAssertEqual(second.value(at: time)[0], first.value(at: time)[0], accuracy: 0.001)
+        }
+    }
+
     func testRestAndJumpsGiveNoWildSpeed() {
         let done = SpringRun(from: [0], to: [100], start: 0, spring: .marker)
         XCTAssertEqual(SpringRun.next(after: done, visible: [100], to: [0], at: 5, spring: .marker).speed, 0)

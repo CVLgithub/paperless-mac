@@ -2508,8 +2508,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             {
                 snap("32e-calendar-month-light.png")
+                let pages = self.studiumCalendarVC.demoPages
+                check("calendar pages are built ahead", pages == (3, 1), "\(pages)")
                 let failedGestures = self.studiumCalendarVC.failedGestures()
                 check("calendar gestures", failedGestures.isEmpty, "\(failedGestures)")
+            },
+            {
+                self.studiumCalendarVC.startDemoTurn()
+                let pages = self.studiumCalendarVC.demoPages
+                check("both calendar pages are seen while they move", pages.visible == (Motion.isReduced ? 1 : 2), "\(pages)")
+            },
+            {},
+            {
+                let pages = self.studiumCalendarVC.demoPages
+                check("one calendar page is left", pages.visible == 1, "\(pages)")
+                snap("32f-calendar-after-gestures-light.png")
+                for view in StudiumCalendarView.allCases {
+                    let times = self.studiumCalendarVC.demoTurnTimes(view)
+                    print(String(format: "Calendar turn, %@: %.1f ms, %.1f ms without the page ahead", view.rawValue, times.ready, times.built))
+                }
                 check("problem counts agree", self.state.studiumProblemCount == 3, "\(self.state.studiumProblemCount)")
                 self.state.selectDestination(.studiumEvents)
             },

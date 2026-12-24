@@ -102,9 +102,11 @@ enum Motion {
     ///   - isSeen: `start` is what the screen shows at the moment, also if the layer is on its way.
     ///   - shift: How far its place itself has just moved; the picture stays where it is.
     ///   - stays: Keeps the last picture until another movement begins.
+    ///   - speed: Of the fingers that let go, in points per second to the right.
+    ///   - other: Goes on with the movement of this layer, which is replaced.
     static func spring(
         _ layer: CALayer, from start: SpringPose, isSeen: Bool = false, to end: SpringPose = .atRest,
-        shift: CGPoint = .zero, stays: Bool = false,
+        shift: CGPoint = .zero, stays: Bool = false, speed: Double? = nil, following other: CALayer? = nil,
         with spring: Spring, completion: (() -> Void)? = nil
     ) {
         guard !isReduced else {
@@ -112,9 +114,9 @@ enum Motion {
             completion?()
             return
         }
-        let former = run(of: layer, poseKeyPath)
+        let former = run(of: other ?? layer, poseKeyPath)
         var visible = start
-        if former != nil, !isSeen, let shown = layer.presentation()?.transform {
+        if former != nil, !isSeen, let shown = (other ?? layer).presentation()?.transform {
             visible = SpringPose(scale: Double(shown.m11), x: Double(shown.m41), y: Double(shown.m42))
         }
         visible = SpringPose(scale: visible.scale, x: visible.x + Double(shift.x), y: visible.y + Double(shift.y))
@@ -123,9 +125,10 @@ enum Motion {
             completion?()
             return
         }
-        let next = SpringRun.next(
-            after: former, visible: visible.numbers, to: end.numbers, at: CACurrentMediaTime(), spring: spring
-        )
+        let now = CACurrentMediaTime()
+        let next = speed.map {
+            SpringRun.thrown([0, $0, 0], visible: visible.numbers, to: end.numbers, at: now, spring: spring)
+        } ?? SpringRun.next(after: former, visible: visible.numbers, to: end.numbers, at: now, spring: spring)
         add(
             next, to: layer, poseKeyPath, from: NSValue(caTransform3D: visible.transform),
             to: NSValue(caTransform3D: end.transform), stays: stays, completion: completion
@@ -152,6 +155,9 @@ enum Motion {
         }
         return SpringPose(scale: Double(shown.m11), x: Double(shown.m41), y: Double(shown.m42))
     }
+
+    /// For the check in CI: where a movement began, compared to the place of the layer.
+    static func startOfRun(of layer: CALayer) -> Double? { run(of: layer, poseKeyPath)?.from[1] }
 
     /// For the check in CI that nothing goes on moving.
     static func isMoving(_ layer: CALayer) -> Bool {
