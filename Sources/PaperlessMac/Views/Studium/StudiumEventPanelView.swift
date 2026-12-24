@@ -950,7 +950,6 @@ private final class PanelClosurePillButton: RingButton {
     private let style: StudiumActionPillButton.Style
     private let handler: () -> Void
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     var pillHeight: CGFloat = 24
     var horizontalPadding: CGFloat = 10
@@ -965,6 +964,7 @@ private final class PanelClosurePillButton: RingButton {
         self.target = self
         self.action = #selector(clicked)
         applyAppearance()
+        followMouse()
     }
 
     required init?(coder: NSCoder) {
@@ -974,11 +974,6 @@ private final class PanelClosurePillButton: RingButton {
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
         return NSSize(width: base.width + horizontalPadding * 2, height: pillHeight)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {

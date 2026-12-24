@@ -355,7 +355,6 @@ private final class VersionInboxRowView: RingView {
     private let markReadButton = RingButton()
 
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     init(
         item: VersionInboxItem,
@@ -367,6 +366,7 @@ private final class VersionInboxRowView: RingView {
         self.onMarkRead = onMarkRead
         super.init(frame: .zero)
         setup()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -505,11 +505,6 @@ private final class VersionInboxRowView: RingView {
     override func accessibilityPerformPress() -> Bool {
         onOpen()
         return true
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {

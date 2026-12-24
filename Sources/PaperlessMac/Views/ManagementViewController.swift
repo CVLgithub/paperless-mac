@@ -1270,7 +1270,6 @@ private final class ManagementSectionPill: RingButton {
     }
     private let onTap: () -> Void
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     init(title: String, onTap: @escaping () -> Void) {
         self.labelText = title
@@ -1284,6 +1283,7 @@ private final class ManagementSectionPill: RingButton {
         target = self
         action = #selector(clicked)
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1291,11 +1291,6 @@ private final class ManagementSectionPill: RingButton {
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
         return NSSize(width: base.width + 22, height: 30)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
@@ -1611,11 +1606,6 @@ private final class ManagementRowCellView: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        hover.update()
-    }
 
     /// A row that is used again starts without the mouse over it.
     override func prepareForReuse() {

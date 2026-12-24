@@ -123,11 +123,6 @@ private final class OutlineRowView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        hover?.update()
-    }
-
     override var isFlipped: Bool { true }
 
     func show(_ new: OutlineEntry) {

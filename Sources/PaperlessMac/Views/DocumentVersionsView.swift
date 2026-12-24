@@ -470,7 +470,6 @@ private final class VersionRowView: NSView {
     private let deleteButton = NSButton()
 
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     init(
         version: DocumentVersionInfo,
@@ -491,6 +490,7 @@ private final class VersionRowView: NSView {
         self.onDelete = onDelete
         super.init(frame: .zero)
         setup(versionNumber: versionNumber)
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -637,11 +637,6 @@ private final class VersionRowView: NSView {
             label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -5),
             label.centerYAnchor.constraint(equalTo: container.centerYAnchor)
         ])
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {

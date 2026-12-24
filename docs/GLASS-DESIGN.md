@@ -78,9 +78,9 @@ gebaut, und `ShadowCheck` meldet jede abgeschnittene Stelle. Hinter Dialoge legt
 kleineren Ecken; `DialogPanel` blendet sie aus.
 
 Wer nicht mehr abschneidet, gilt für das System als sichtbar bis zum Rand der Scroll-Ansicht: `visibleRect` ist dann
-größer als die Ansicht selbst. Eine Mausfläche mit `.inVisibleRect` läge über allen Karten zugleich. Deshalb gibt es für
-die Maus `followMouse(insteadOf:)` und statt `visibleRect` `visibleBounds`. `HoverCheck` meldet in der CI jede zu große
-Fläche und stellt die Maus auf eine Karte.
+größer als die Ansicht selbst. Eine Mausfläche mit `.inVisibleRect` läge über allen Karten zugleich. Für die Maus legt
+`followMouse()` deshalb eine unsichtbare Ansicht hinein, die an ihrem Rand abschneidet, und statt `visibleRect` gibt es
+`visibleBounds`. `HoverCheck` meldet in der CI jede zu große Fläche und stellt die Maus auf Karten.
 
 Die Lichtkante liegt über dem Inhalt eines Knopfs. Was über seinen Rand ragt, etwa die Zahl an der Glocke, braucht eine
 `zPosition` über 1, sonst läuft die Kante hindurch.

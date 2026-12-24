@@ -1361,7 +1361,6 @@ private final class SettingsClosureButton: RingButton {
     private let style: StudiumActionPillButton.Style
     private let handler: () -> Void
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     init(title: String, style: StudiumActionPillButton.Style, handler: @escaping () -> Void) {
         self.style = style
@@ -1373,6 +1372,7 @@ private final class SettingsClosureButton: RingButton {
         target = self
         action = #selector(clicked)
         applyAppearance()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1380,11 +1380,6 @@ private final class SettingsClosureButton: RingButton {
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
         return NSSize(width: base.width + 18, height: 25)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyAppearance() }

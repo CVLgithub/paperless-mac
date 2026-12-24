@@ -420,7 +420,6 @@ final class SettingsRowView: RingView {
     private let accessoryStack = NSStackView()
     private let separator = NSView()
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     init(icon: VectorIcons.Name, title: String, subtitle: String = "", accessories: [NSView] = []) {
         super.init(frame: .zero)
@@ -484,6 +483,7 @@ final class SettingsRowView: RingView {
         update(title: title, subtitle: subtitle)
         setAccessories(accessories)
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -504,11 +504,6 @@ final class SettingsRowView: RingView {
         let indicator = NSImageView(image: VectorIcons.icon(icon, size: 12, template: true))
         indicator.contentTintColor = RedesignTheme.textTertiary
         setAccessories([indicator])
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }

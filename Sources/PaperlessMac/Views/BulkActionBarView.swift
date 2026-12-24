@@ -595,7 +595,6 @@ private final class BulkActionButton: RingButton {
     private let style: Style
     private let rawTitle: String?
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     var showsIconOnly = false {
         didSet {
@@ -649,6 +648,7 @@ private final class BulkActionButton: RingButton {
         }
 
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -665,11 +665,6 @@ private final class BulkActionButton: RingButton {
         case .primary, .danger:
             return NSSize(width: base.width + 24, height: 34)
         }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }

@@ -33,7 +33,6 @@ class PlainButton: RingButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        hover?.update()
         syncHoverWithMouse()
     }
 

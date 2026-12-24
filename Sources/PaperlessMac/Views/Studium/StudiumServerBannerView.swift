@@ -342,7 +342,6 @@ final class StudiumActionPillButton: RingButton {
 
     private var isHovered = false
     private var isApplyingAppearance = false
-    private var tracking: NSTrackingArea?
 
     init(title: String, style: Style = .neutral, icon: VectorIcons.Name? = nil) {
         self.pillStyle = style
@@ -361,6 +360,7 @@ final class StudiumActionPillButton: RingButton {
             imageHugsTitle = true
         }
         applyAppearance()
+        followMouse()
     }
 
     required init?(coder: NSCoder) {
@@ -406,11 +406,6 @@ final class StudiumActionPillButton: RingButton {
             width = base.width + horizontalPadding * 2
         }
         return NSSize(width: width, height: pillHeight)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {

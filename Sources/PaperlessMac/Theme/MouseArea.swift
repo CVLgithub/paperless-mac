@@ -14,24 +14,38 @@ extension NSView {
         return visibleBounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
-    /// Tells the owner when the mouse comes and goes. It belongs into `updateTrackingAreas()`, which AppKit calls whenever
-    /// the view moves. The option `.inVisibleRect` would save that, but it goes by `visibleRect`: one mouse would then be
-    /// over every card at once.
-    /// - Parameters:
-    ///   - old: The area of the last call, which is replaced.
-    ///   - owner: Gets the events, the view itself if there is none.
-    func followMouse(
-        insteadOf old: NSTrackingArea?, owner: Any? = nil, when activity: NSTrackingArea.Options = .activeInKeyWindow
-    ) -> NSTrackingArea {
-        if let old = old { removeTrackingArea(old) }
-        // Cards are made before they scroll into sight, and pages are hidden. An empty area would leave them without the
-        // mouse if nobody asks again once they are seen.
-        let seen = visibleBounds
-        let area = NSTrackingArea(
-            rect: seen.isEmpty ? bounds : seen, options: [.mouseEnteredAndExited, activity],
-            owner: owner ?? self, userInfo: nil
-        )
-        addTrackingArea(area)
-        return area
+    /// From now on `mouseEntered` and `mouseExited` tell when the mouse comes and goes. Call it once, in `init`.
+    /// - Parameter owner: Gets the events, the view itself if there is none.
+    func followMouse(for owner: NSObject? = nil, when activity: NSTrackingArea.Options = .activeInKeyWindow) {
+        addSubview(MouseAreaView(owner: owner ?? self, activity: activity), positioned: .below, relativeTo: nil)
+    }
+}
+
+/// Follows the mouse for the view it lies in. That view may let its shadow be seen outside, and then the system takes it
+/// for visible up to the edge of the scroll area: one mouse would be over every card at once. This one shows nothing and
+/// always ends at its bounds, so the system can go on keeping the area up to date.
+final class MouseAreaView: NSView {
+    fileprivate init(owner: NSObject, activity: NSTrackingArea.Options) {
+        super.init(frame: .zero)
+        autoresizingMask = [.width, .height]
+        clipsToBounds = true
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, activity, .inVisibleRect], owner: owner, userInfo: nil
+        ))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        fill()
+    }
+
+    override func resize(withOldSuperviewSize oldSize: NSSize) { fill() }
+
+    private func fill() {
+        if let place = superview?.bounds, place != frame { frame = place }
     }
 }

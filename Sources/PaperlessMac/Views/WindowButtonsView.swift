@@ -7,7 +7,6 @@ final class WindowButtonsView: NSView {
     static let size = NSSize(width: 52, height: 14)
 
     private let buttons = TrafficLightButton.Kind.allCases.map { TrafficLightButton(kind: $0) }
-    private var tracking: NSTrackingArea?
     /// A dot in the close button, as in every window with unsaved changes.
     var isDocumentEdited = false {
         didSet { if isDocumentEdited != oldValue { redrawButtons() } }
@@ -19,6 +18,7 @@ final class WindowButtonsView: NSView {
             button.frame = NSRect(x: CGFloat(index) * 20, y: 1, width: 12, height: 12)
             addSubview(button)
         }
+        followMouse(when: .activeAlways)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -36,11 +36,6 @@ final class WindowButtonsView: NSView {
                      NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification] {
             center.addObserver(self, selector: #selector(redrawButtons), name: name, object: window)
         }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking, when: .activeAlways)
     }
 
     override func mouseEntered(with event: NSEvent) { buttons.forEach { $0.showsSymbol = true } }

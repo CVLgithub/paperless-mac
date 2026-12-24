@@ -676,7 +676,6 @@ private final class EventsSeriesSummaryCardView: RingView {
     private let barTrack = NSView()
     private let barFill = NSView()
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     init(summary: StudiumSeriesSummary, onSelect: @escaping (Int) -> Void) {
         self.summary = summary
@@ -757,14 +756,10 @@ private final class EventsSeriesSummaryCardView: RingView {
 
         toolTip = "Anwesenheitsquote \(summary.label): \(StudiumLogic.formatQuota(summary.quota)) (\(summary.attended) anwesend, \(summary.absent) abwesend, \(summary.open) offen)"
         applyAppearance()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
-    }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyAppearance() }
     override func mouseExited(with event: NSEvent) { isHovered = false; applyAppearance() }

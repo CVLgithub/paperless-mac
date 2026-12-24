@@ -139,7 +139,6 @@ final class PillIconButton: RingButton, GlassControl {
     private let buttonHeight: CGFloat
     private let textFont: NSFont
     private var isHovered = false
-    private var tracking: NSTrackingArea?
     private var lastShadowSize: NSSize = .zero
     private var rawTitle: String
     private let isIconTrailing: Bool
@@ -172,6 +171,7 @@ final class PillIconButton: RingButton, GlassControl {
         font = textFont
         applyTitleLayout()
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -239,7 +239,6 @@ final class PillIconButton: RingButton, GlassControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -306,7 +305,6 @@ final class PillTextButton: RingButton, GlassControl {
 
     private let buttonHeight: CGFloat
     private var isHovered = false
-    private var tracking: NSTrackingArea?
     private var lastShadowSize: NSSize = .zero
     private var rawTitle: String
     /// Small grey words behind the title.
@@ -332,6 +330,7 @@ final class PillTextButton: RingButton, GlassControl {
         layer?.cornerRadius = height / 2
         font = NSFont.systemFont(ofSize: 12.5, weight: style == .primary ? .semibold : .medium)
         applyColors()
+        followMouse()
     }
 
     convenience init(title: String, primary: Bool, height: CGFloat = 32) {
@@ -396,7 +395,6 @@ final class PillTextButton: RingButton, GlassControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -596,7 +594,6 @@ final class PillGroupItemButton: RingButton {
     private let itemSize: CGFloat
     private let tint: NSColor?
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     /// - Parameter tint: Colour of the icon if it is to stand out, such as red for the trash.
     init(icon: VectorIcons.Name, iconSize: CGFloat = 14, size: CGFloat = 28, tint: NSColor? = nil) {
@@ -609,6 +606,7 @@ final class PillGroupItemButton: RingButton {
         image = VectorIcons.icon(icon, size: iconSize, template: true)
         imagePosition = .imageOnly
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -619,7 +617,6 @@ final class PillGroupItemButton: RingButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -1391,7 +1388,6 @@ final class BadgeIconButton: RingButton, GlassControl {
     private let baseAccessibilityLabel: String
     private var badgeCount: Int = 0
     private var isHovered = false
-    private var tracking: NSTrackingArea?
     private var lastShadowSize: NSSize = .zero
 
     private let badge = CountBadgeView()
@@ -1419,6 +1415,7 @@ final class BadgeIconButton: RingButton, GlassControl {
 
         setAccessibilityLabel(accessibilityLabel)
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1467,7 +1464,6 @@ final class BadgeIconButton: RingButton, GlassControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -1537,7 +1533,6 @@ final class UploadRingPillButton: RingButton, GlassControl {
     private let ringView = UploadProgressRingView()
     private let label = NSTextField(labelWithString: "")
     private var isHovered = false
-    private var tracking: NSTrackingArea?
     private var shownState: (count: Int, percent: Int)?
 
     override init(frame frameRect: NSRect) {
@@ -1573,6 +1568,7 @@ final class UploadRingPillButton: RingButton, GlassControl {
         setAccessibilityRole(.button)
         setAccessibilityLabel("Upload-Status")
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1610,7 +1606,6 @@ final class UploadRingPillButton: RingButton, GlassControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -1715,7 +1710,6 @@ final class CircularCheckboxButton: RingButton {
     private let circleView = NSView()
     private let checkIcon = NSImageView()
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     var isChecked: Bool = false {
         didSet {
@@ -1754,6 +1748,7 @@ final class CircularCheckboxButton: RingButton {
         setAccessibilityLabel("Dokument auswählen")
         toolTip = "Dokument auswählen"
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1793,11 +1788,6 @@ final class CircularCheckboxButton: RingButton {
         ))
         if checkIcon.frame != iconFrame { checkIcon.frame = iconFrame }
         if surfaceStyle == .onDocumentSheet { circleView.letOverflow() }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -1870,7 +1860,6 @@ final class CircularEyeButton: RingButton {
     private let iconView = NSImageView()
     private var isHovered = false
     private var isParentHovered = false
-    private var tracking: NSTrackingArea?
     private var lastShadowSize: NSSize = .zero
 
     init(style: Style) {
@@ -1896,6 +1885,7 @@ final class CircularEyeButton: RingButton {
         toolTip = "In eigenem Fenster öffnen"
         setAccessibilityLabel("PDF in eigenem Fenster öffnen")
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1945,11 +1935,6 @@ final class CircularEyeButton: RingButton {
             let r = discView.bounds.width / 2
             discView.layer?.shadowPath = CGPath(roundedRect: discView.bounds, cornerWidth: r, cornerHeight: r, transform: nil)
         }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {

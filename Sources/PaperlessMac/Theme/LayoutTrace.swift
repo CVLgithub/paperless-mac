@@ -62,14 +62,14 @@ struct LayoutTrace {
             index += 1
             guard !(view is MovesAsOne), !(view is GlidesByItself), !(view is PDFView), !isText(view) else { continue }
             views += view.subviews.filter {
-                !$0.isHidden && $0.layer != nil && !($0 is NSVisualEffectView) && !($0 is NSScroller)
+                !$0.isHidden && $0.layer != nil && !($0 is NSVisualEffectView) && !($0 is NSScroller) && !($0 is MouseAreaView)
             }
         }
         return views
     }
 
     private static func isText(_ view: NSView) -> Bool {
-        view is NSTextField || view is NSText || (view is NSButton && view.subviews.isEmpty)
+        view is NSTextField || view is NSText || (view is NSButton && view.subviews.allSatisfy { $0 is MouseAreaView })
     }
 
     /// Scale and offset at which the view is drawn right now.

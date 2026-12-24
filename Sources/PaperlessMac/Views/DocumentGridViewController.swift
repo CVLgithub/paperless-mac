@@ -1247,20 +1247,15 @@ private final class CardRootView: NSView, MovesAsOne {
     var onScaleChanged: ((CGFloat) -> Void)?
 
     private var laidOutScale: CGFloat = 0
-    private var tracking: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = false
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
-    }
 
     override func mouseEntered(with event: NSEvent) {
         onHoverChanged?(true)

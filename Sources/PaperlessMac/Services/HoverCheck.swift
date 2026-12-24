@@ -1,29 +1,30 @@
 import AppKit
 
 /// For the demo in CI: the mouse may only be over what it points at. Finds views that follow it beyond their own bounds,
-/// and puts the real mouse on a card to see which cards answer.
+/// and puts the real mouse on some cards to see which of them answer.
 enum HoverCheck {
-    private static var wide: [String: String] = [:]
-    private static var stale: [String: String] = [:]
-    private static var mouse: String?
+    private static var wrong: [String: String] = [:]
+    private static var mouse: [String] = []
     private static var isMouseRight = true
 
-    static var isFine: Bool { wide.isEmpty && isMouseRight }
+    static var isFine: Bool { wrong.isEmpty && isMouseRight }
 
     /// - Parameter place: Where it was seen, for the report.
     static func look(at view: NSView?, place: String) {
         guard let view = view, !view.isHidden else { return }
-        for area in view.trackingAreas where isOurs(area.owner) {
-            let name = "\(type(of: view)) in \(view.superview.map { "\(type(of: $0))" } ?? "nothing")"
-            let rect = area.options.contains(.inVisibleRect) ? view.visibleRect : area.rect
-            let own = view.visibleBounds
-            if !rect.isEmpty, !view.bounds.insetBy(dx: -1, dy: -1).contains(rect) {
-                if wide[name] == nil { wide[name] = "\(place), \(rect) instead of \(own)" }
-            } else if !own.isEmpty, !isSame(rect, own) {
-                if stale[name] == nil { stale[name] = "\(place), \(rect) instead of \(own)" }
-            }
+        if let host = view.superview, view is MouseAreaView, !isSame(view.frame, host.bounds) {
+            report(host, "\(place), \(view.frame) instead of \(host.bounds)")
+        }
+        let follows = view.trackingAreas.contains { $0.options.contains(.inVisibleRect) && isOurs($0.owner) }
+        if follows, !view.bounds.insetBy(dx: -1, dy: -1).contains(view.visibleRect) {
+            report(view, "\(place), \(view.visibleRect) instead of \(view.visibleBounds)")
         }
         view.subviews.forEach { look(at: $0, place: place) }
+    }
+
+    private static func report(_ view: NSView, _ detail: String) {
+        let name = "\(type(of: view)) in \(view.superview.map { "\(type(of: $0))" } ?? "nothing")"
+        if wrong[name] == nil { wrong[name] = detail }
     }
 
     /// Only the system can say where the mouse is, so this one is moved for real.
@@ -31,7 +32,7 @@ enum HoverCheck {
         let screenHeight = NSScreen.screens.first?.frame.height ?? 0
         var target = CGPoint(x: 1, y: screenHeight - 1)
         if let view = view, let window = view.window {
-            let middle = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+            let seen = view.visibleBounds, middle = NSPoint(x: seen.midX, y: seen.midY)
             let place = window.convertPoint(toScreen: view.convert(middle, to: nil))
             target = CGPoint(x: place.x, y: screenHeight - place.y)
         }
@@ -43,19 +44,21 @@ enum HoverCheck {
     }
 
     /// Call it a moment after `moveMouse`.
-    static func mouseRests(on view: NSView, isHovered: Bool, othersHovered: Int, of count: Int) {
-        let size = view.visibleRect.size
-        mouse = "\(isHovered ? 1 : 0) card below the mouse and \(othersHovered) of \(count - 1) others are hovered, "
-            + "mouse there: \(view.isUnderMouse), window is key: \(view.window?.isKeyWindow == true), "
-            + "card \(Int(view.bounds.width))×\(Int(view.bounds.height)), visibleRect \(Int(size.width))×\(Int(size.height))"
-        // Without the right to move the mouse nothing is hovered, which says nothing about the cards.
-        isMouseRight = othersHovered == 0
+    /// - Parameter place: What the card has been through, for the report.
+    static func mouseRests(on view: NSView, isHovered: Bool, othersHovered: Int, of count: Int, place: String) {
+        let size = view.visibleRect.size, isKey = view.window?.isKeyWindow == true, isThere = view.isUnderMouse
+        mouse.append(
+            "\(place): \(isHovered ? "card" : "nothing") below the mouse and \(othersHovered) of \(count - 1) others, "
+                + "mouse there: \(isThere), window is key: \(isKey), card \(Int(view.bounds.width))×\(Int(view.bounds.height)), "
+                + "visibleRect \(Int(size.width))×\(Int(size.height))"
+        )
+        // The mouse only counts in the key window, which a runner may refuse.
+        if othersHovered > 0 || (isKey && isThere && !isHovered) { isMouseRight = false }
     }
 
     static func report() {
-        for (name, detail) in wide.sorted(by: { $0.key < $1.key }) { print("Follows the mouse too far: \(name) (\(detail))") }
-        for (name, detail) in stale.sorted(by: { $0.key < $1.key }) { print("Mouse area is not up to date: \(name) (\(detail))") }
-        print("Mouse on a card: \(mouse ?? "not tried")")
+        for (name, detail) in wrong.sorted(by: { $0.key < $1.key }) { print("Mouse area: \(name) (\(detail))") }
+        mouse.forEach { print("Mouse on a card, \($0)") }
         print("Hover: \(isFine ? "ok" : "WRONG")")
     }
 

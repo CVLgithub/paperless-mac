@@ -747,7 +747,6 @@ private final class SuggestionChipButton: RingButton {
     private let term: String
     private let onSelect: (String) -> Void
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     init(term: String, onSelect: @escaping (String) -> Void) {
         self.term = term
@@ -762,6 +761,7 @@ private final class SuggestionChipButton: RingButton {
         target = self
         action = #selector(clicked)
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -769,11 +769,6 @@ private final class SuggestionChipButton: RingButton {
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
         return NSSize(width: base.width + 18, height: 24)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
@@ -851,7 +846,6 @@ private final class GlobalSearchRowCell: NSTableCellView {
     private var isHovered = false
     private var isRowSelected = false
     private var dotColor: NSColor?
-    private var tracking: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -929,14 +923,10 @@ private final class GlobalSearchRowCell: NSTableCellView {
             badgeLabel.trailingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: -7),
             badgeLabel.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor)
         ])
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
-    }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
     override func mouseExited(with event: NSEvent) { isHovered = false; applyColors() }

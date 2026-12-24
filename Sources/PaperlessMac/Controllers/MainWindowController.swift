@@ -1626,6 +1626,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         var listMinTitleOk = false
         var previewWindowOk = false
         var previewCtrl: PreviewWindowController?
+        var mouseCard: DocumentCardItem?
+
+        func checkMouse(_ place: String) {
+            guard let below = mouseCard else { return }
+            let cards = self.gridVC.demoCards
+            HoverCheck.mouseRests(
+                on: below.view, isHovered: below.isHovered,
+                othersHovered: cards.filter { $0 !== below && $0.isHovered }.count, of: cards.count, place: place
+            )
+        }
 
         func snapWindowComposited(_ targetWindow: NSWindow, filename: String) {
             let process = Process()
@@ -1672,23 +1682,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 snap("17b-grid-hover-selected-dark.png")
                 self.gridVC.setDemoHover(documentID: nil)
 
-                // The real mouse on card 2: no other card may answer.
+                // The real mouse on a card: no other card may answer. It only counts in the key window.
                 self.window?.appearance = light
                 self.state.setSelectionMode(false)
+                NSApp.activate(ignoringOtherApps: true)
                 self.window?.makeKeyAndOrderFront(nil)
                 self.refreshAllUI()
-                HoverCheck.moveMouse(to: self.gridVC.demoCards.dropFirst().first?.view)
             },
+            { mouseCard = self.gridVC.demoCards.dropFirst().first; HoverCheck.moveMouse(to: mouseCard?.view) },
             {
-                let cards = self.gridVC.demoCards
+                checkMouse("at rest")
                 if let window = self.window { snapWindowComposited(window, filename: "17c-grid-mouse-light-composited.png") }
-                if let below = cards.dropFirst().first {
-                    HoverCheck.mouseRests(
-                        on: below.view, isHovered: below.isHovered,
-                        othersHovered: cards.filter { $0 !== below && $0.isHovered }.count, of: cards.count
-                    )
-                }
                 HoverCheck.moveMouse(to: nil)
+                self.window?.setContentSize(NSSize(width: 1100, height: 760))
+                self.gridVC.scrollToOffset(300)
+            },
+            { mouseCard = self.gridVC.demoCards.last; HoverCheck.moveMouse(to: mouseCard?.view) },
+            {
+                checkMouse("scrolled in a smaller window")
+                HoverCheck.moveMouse(to: nil)
+                self.window?.setContentSize(NSSize(width: 1320, height: 840))
+                self.gridVC.scrollToTop()
                 self.window?.appearance = dark
                 if let firstDoc = self.state.documents.first { self.state.toggleDocumentSelection(firstDoc.id) }
 
@@ -3534,11 +3548,6 @@ private final class ToastUndoButton: RingButton {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        hover?.update()
-    }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: ceil(attributedTitle.size().width) + 20, height: 26)

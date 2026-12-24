@@ -695,7 +695,6 @@ private final class CorrespondentsExpandButton: RingButton {
     private var isExpandedState = false
     private var hasHiddenActiveState = false
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -705,6 +704,7 @@ private final class CorrespondentsExpandButton: RingButton {
         layer?.borderWidth = 1
         imagePosition = .imageOnly
         configure(isExpanded: false, hasHiddenActive: false)
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -722,7 +722,6 @@ private final class CorrespondentsExpandButton: RingButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -855,7 +854,6 @@ private final class FilterPillButton: RingView {
     private let label = NSTextField(labelWithString: "")
     private var pill: FilterPill?
     private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     static func width(of pill: FilterPill) -> CGFloat {
         textX(of: pill) + textWidth(of: pill) + 11
@@ -899,6 +897,7 @@ private final class FilterPillButton: RingView {
 
         label.lineBreakMode = .byTruncatingTail
         addSubview(label)
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -950,7 +949,6 @@ private final class FilterPillButton: RingView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
         // Pills move under the resting mouse, which sends no event for it.
         if isHovered, !isUnderMouse { isHovered = false; applyColors() }
     }

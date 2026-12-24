@@ -1187,7 +1187,6 @@ private final class SidebarNavCellView: NSTableCellView, SidebarTextCell {
         didSet { if isDropTarget != oldValue { updateColors() } }
     }
     private var isWarningBadge = false
-    private var tracking: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1216,6 +1215,7 @@ private final class SidebarNavCellView: NSTableCellView, SidebarTextCell {
         badgeDot.wantsLayer = true
         badgeDot.layer?.cornerRadius = Self.badgeSize / 2
         contentView.addSubview(badgeDot)
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1268,7 +1268,6 @@ private final class SidebarNavCellView: NSTableCellView, SidebarTextCell {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
         // Rows move under the resting mouse, which sends no event for it.
         if isHovered, !isUnderMouse {
             isHovered = false

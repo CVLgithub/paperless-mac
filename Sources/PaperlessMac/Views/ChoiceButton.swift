@@ -72,11 +72,6 @@ final class ChoiceButton: NSButton, ValueControl {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        hover?.update()
-    }
-
     // MARK: - Contents
 
     /// Changes only what differs, so it can be called on every update.

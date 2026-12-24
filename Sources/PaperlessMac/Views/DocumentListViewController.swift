@@ -693,7 +693,6 @@ private final class DocumentListRowCellView: NSTableCellView {
     private var isRowHovered = false
     private var isSimulatedHover = false
     private var lastBorderKey: BorderKey?
-    private var tracking: NSTrackingArea?
     private var onToggleCheck: (() -> Void)?
     private var onPreview: (() -> Void)?
     private lazy var thumbnail = DocumentThumbnailLoader(size: ThumbnailSize.row) { [weak self] image in
@@ -761,6 +760,7 @@ private final class DocumentListRowCellView: NSTableCellView {
         cardView.addSubview(eyeButton)
 
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -775,11 +775,6 @@ private final class DocumentListRowCellView: NSTableCellView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         if laidOutScale != pixelsPerPoint { needsLayout = true }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {
