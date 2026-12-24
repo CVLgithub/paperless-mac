@@ -59,13 +59,41 @@ final class DemoPDFGenerator {
         return data
     }
 
+    /// At most five pages. Only a really long document is drawn in full, for reading in it.
+    static func pageCount(of document: PaperlessDocument) -> Int {
+        let count = document.pageCount ?? 2
+        return max(1, count > 10 ? min(count, 48) : min(count, 5))
+    }
+
+    /// Chapters of a long document, with the page and how far down they begin.
+    private static let chapters: [(title: String, page: Int, isPart: Bool)] = [
+        ("Überblick", 1, false), ("Einzelheiten", 2, false), ("Beispiele", 3, true), ("Tabellen", 5, true),
+        ("Anlagen", 7, false), ("Erste Anlage", 8, true), ("Zweite Anlage", 10, true)
+    ]
+
+    private static func addingOutline(to data: Data) -> Data {
+        guard let document = PDFDocument(data: data) else { return data }
+        let root = PDFOutline()
+        for chapter in chapters {
+            guard let page = document.page(at: chapter.page - 1) else { continue }
+            let item = PDFOutline()
+            item.label = chapter.title
+            // The parts begin at the heading of their page, the chapters with the page.
+            item.destination = PDFDestination(page: page, at: NSPoint(x: 0, y: chapter.isPart ? 730 : 842))
+            let parent = chapter.isPart ? root.child(at: root.numberOfChildren - 1) ?? root : root
+            parent.insertChild(item, at: parent.numberOfChildren)
+        }
+        document.outlineRoot = root
+        return document.dataRepresentation() ?? data
+    }
+
     private func renderPDF(
         document: PaperlessDocument,
         correspondentName: String?,
         documentTypeName: String?,
         tagNames: [String]
     ) -> Data {
-        let pageCount = max(1, min(document.pageCount ?? 2, 5))
+        let pageCount = Self.pageCount(of: document)
         var mediaBox = CGRect(x: 0, y: 0, width: 595, height: 842) // A4
         let data = NSMutableData()
 
@@ -240,6 +268,6 @@ final class DemoPDFGenerator {
         }
 
         ctx.closePDF()
-        return data as Data
+        return pageCount > 10 ? Self.addingOutline(to: data as Data) : data as Data
     }
 }

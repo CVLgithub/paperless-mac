@@ -13,6 +13,7 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 
 ### Startseite, Aufgaben & Papierkorb
 - **Startseite (Dashboard):** KPI-Karten (Dokumente, Posteingang, Tags, Korrespondenten), Posteingang-Schnellzugriff, angeheftete Dashboard-Ansichten mit Dokument-Vorschaukarten und zuletzt hinzugefügte Dokumente.
+- **Zuletzt geöffnet:** Bis zu 8 Dokumente mit der Seite, auf der du aufgehört hast („Seite 12 von 48“), getrennt je Server und Konto.
 - **Upload-Fortschritt & Aufgaben:** Topbar-Aktivitäts-Pill mit Live-Fortschritts-Popover sowie vollständige Aufgabenansicht (Filter *Alle / Aktiv / Aufmerksamkeit / Abgeschlossen*, einzeln oder gesamt quittieren, verknüpftes Dokument öffnen).
 - **Papierkorb:** Gelöschte Dokumente einzeln oder mehrfach wiederherstellen sowie mit Sicherheitsabfrage endgültig löschen oder den gesamten Papierkorb leeren.
 
@@ -23,6 +24,7 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 
 ### Vollständige Dokument-Detailansicht, Versionen & PDF-Werkzeuge
 - **Native PDFKit-Ansicht:** Seitenübersicht, schwebende Glas-Leiste unten (Seite, Zoom, Archiv/Original-Umschalter, Drucken `⌘P` via `NSPrintOperation`, PDF-Seiten-Editor, Ähnliche Dokumente `more_like_id`), Banner für ältere Versionen sowie Entsperr-Dialog für passwortgeschützte PDFs.
+- **Weiterlesen:** Dokumente öffnen sich auf der letzten Seite, dazu Inhaltsverzeichnis neben den Seiten und Doppelseite, auch im PDF-Fenster. Haupt- und PDF-Fenster öffnen sich dort, wo sie zuletzt waren.
 - **Bearbeitbarer 5-Tab-Inspektor:**
   - *Details:* Titel, Datum, Korrespondent, Dokumenttyp, Speicherpfad, ASN + „Nächste ASN“, Tags, Benutzerdefinierte Felder (alle 10 Datentypen), Vorschläge-Chips zum Übernehmen, Datei-Drag-Chip und Studium-Termin-Karte.
   - *Notizen:* Notizen lesen, anlegen und löschen.
