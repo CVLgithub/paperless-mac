@@ -1691,13 +1691,18 @@ final class CircularCheckboxButton: RingButton {
         /// Used in list rows and Trash cards against themed surfaces.
         case surface
         /// Used over white/colored document thumbnails in Grid cards (crisp white disc, no per-card blur).
+        /// Most pages are white with small print, so the disc is opaque and has a dark ring and a shadow.
         case onDocumentSheet
     }
 
     static let circleDiameter: CGFloat = 20
     private static let checkIconSize: CGFloat = 11
-    private static let sheetFill = NSColor(white: 1.0, alpha: 0.92).cgColor
-    private static let sheetBorder = NSColor(white: 0.11, alpha: 0.30).cgColor
+    private static let sheetFill = NSColor.white.cgColor
+    private static let outline = CGPath(
+        ellipseIn: CGRect(x: 0, y: 0, width: circleDiameter, height: circleDiameter), transform: nil
+    )
+    /// 4.5 : 1 against a white page.
+    private static let sheetBorder = NSColor(white: 0.11, alpha: 0.60).cgColor
 
     private let surfaceStyle: SurfaceStyle
     private let circleView = NSView()
@@ -1726,6 +1731,10 @@ final class CircularCheckboxButton: RingButton {
         circleView.wantsLayer = true
         circleView.layer?.cornerRadius = Self.circleDiameter / 2
         circleView.layer?.borderWidth = 1.5
+        if surfaceStyle == .onDocumentSheet {
+            circleView.shadow = NSShadow()
+            circleView.layer?.masksToBounds = false
+        }
         addSubview(circleView)
 
         checkIcon.image = VectorIcons.icon(.check, size: Self.checkIconSize, template: true)
@@ -1831,6 +1840,9 @@ final class CircularCheckboxButton: RingButton {
                 circleView.layer?.backgroundColor = Self.sheetFill
                 circleView.layer?.borderColor = isHovered ? accent : Self.sheetBorder
             }
+        }
+        if surfaceStyle == .onDocumentSheet {
+            RedesignTheme.Shadow.pill.apply(to: circleView.layer, appearance: appearance, path: Self.outline)
         }
         circleView.alphaValue = isEnabled ? 1.0 : 0.45
     }
