@@ -1086,6 +1086,7 @@ final class PreviewWindowController: NSWindowController,
         outlineRightLine.wantsLayer = true
         outlineView.isHidden = true
         outlineList.onSelect = { [weak self] in self?.openSection($0) }
+        pdfView.onSettled = { [weak self] in self?.arrive() }
         for view in [outlineList, outlineRightLine] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             outlineView.addSubview(view)
@@ -1179,7 +1180,7 @@ final class PreviewWindowController: NSWindowController,
         guard !isInEditMode, !isRearranging, let document = pdfView.document,
               let page = pdfView.currentPageNumber else { return }
         outlineList.setCurrentRow(outlineSelection.row(in: outline, page: page))
-        bookmark?.read(page: pdfView.pageRead ?? page, of: document.pageCount)
+        if !pdfView.isSettling { bookmark?.read(page: pdfView.pageRead ?? page, of: document.pageCount) }
     }
 
     private func stopReading() {

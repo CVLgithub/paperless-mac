@@ -57,7 +57,7 @@ final class DocumentViewerView: NSView {
 
     private static let pageMargins = NSEdgeInsets(top: 20, left: 28, bottom: 20, right: 28)
 
-    private let pdfView = PDFView()
+    private let pdfView = ReadingPDFView()
     private let strip = PageStripView()
     /// The first page as the list has it, until the file is there.
     private let placeholder = PagePlaceholderView()
@@ -109,6 +109,10 @@ final class DocumentViewerView: NSView {
         pdfView.pageShadowsEnabled = true
         pdfView.autoScales = true
         pdfView.backgroundColor = RedesignTheme.bgViewerCanvas
+        pdfView.onSettled = { [weak self] in
+            self?.arrive()
+            self?.pageOrScaleChanged()
+        }
         addSubview(pdfView)
 
         strip.isHidden = true
@@ -379,13 +383,18 @@ final class DocumentViewerView: NSView {
         if let start = start, let page = document.page(at: start - 1) { pdfView.go(to: page) }
         fadeOutPlaceholder(over: document.page(at: 0))
         bookmark?.open(page: start ?? 1, of: count)
-        if let page = pdfView.pageRead { bookmark?.arrive(at: page, of: count) }
+        arrive()
         endWatcher.begin()
         isReading = true
         pageOrScaleChanged()
         if let start = start, explainsStart { resumeHint.show(page: start) }
         explainsStart = false
         onPagesShown?(count)
+    }
+
+    /// This page is in view without anybody having turned to it.
+    private func arrive() {
+        if let page = pdfView.pageRead { bookmark?.arrive(at: page, of: pdfView.document?.pageCount ?? 1) }
     }
 
     /// The document leaves. Pages PDFKit names from now on were not read.
@@ -454,9 +463,7 @@ final class DocumentViewerView: NSView {
         pill.twoPages = canShowTwoPages ? showsTwoPages : nil
         pdfView.setTwoUp(canShowTwoPages && showsTwoPages)
         isReading = wasReading
-        if pdfView.isTwoUp != wasTwoUp, let page = pdfView.pageRead {
-            bookmark?.arrive(at: page, of: pdfView.document?.pageCount ?? 1)
-        }
+        if pdfView.isTwoUp != wasTwoUp { arrive() }
         needsLayout = true
         pageOrScaleChanged()
     }
@@ -588,8 +595,8 @@ final class DocumentViewerView: NSView {
         let formerWidth = pill.preferredWidth
         pill.show(page: index + 1, of: max(1, document.pageCount), scale: pdfView.scaleFactor)
         if pill.preferredWidth != formerWidth { needsLayout = true }
-        guard isReading, let page = pdfView.pageRead else { return }
-        bookmark?.read(page: page, of: document.pageCount)
+        guard isReading else { return }
+        if !pdfView.isSettling, let page = pdfView.pageRead { bookmark?.read(page: page, of: document.pageCount) }
         outlineList?.setCurrentRow(outlineSelection.row(in: outline, page: index + 1))
     }
 

@@ -6,7 +6,7 @@ import QuartzCore
 /// The page view of the PDF window. While editing, the active tool decides what the mouse does:
 /// select, write, mark, underline or draw directly on the page. Results are handed on as records;
 /// the view itself never changes the document.
-final class AnnotatingPDFView: PDFView, NSTextFieldDelegate {
+final class AnnotatingPDFView: ReadingPDFView, NSTextFieldDelegate {
     /// Set while editing; without it this is an ordinary `PDFView`.
     var editorDocument: PDFEditorDocument? {
         didSet {

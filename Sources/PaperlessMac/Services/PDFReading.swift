@@ -76,6 +76,30 @@ extension PDFView {
     }
 }
 
+/// With another size, PDFKit scales and moves the pages, and another one may come to the middle. Nobody
+/// turned to that one.
+class ReadingPDFView: PDFView {
+    /// Until the pages are in their place again.
+    private(set) var isSettling = false
+    var onSettled: (() -> Void)?
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { settle() }
+        super.setFrameSize(newSize)
+    }
+
+    private func settle() {
+        guard !isSettling else { return }
+        isSettling = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.layoutSubtreeIfNeeded()
+            self.isSettling = false
+            self.onSettled?()
+        }
+    }
+}
+
 /// Tells when scrolling reaches the end of a document or leaves it. PDFKit is silent about it: with low
 /// pages, such as slides, the last one never gets to the middle of the view.
 final class DocumentEndWatcher {

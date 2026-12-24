@@ -1884,6 +1884,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         var viewer: DocumentViewerView { detailVC.demoViewer }
         var pdfWindow: PreviewWindowController?
         var isWritten = false, wrongFiles: [String] = []
+        var formerMark: Int?
         var failures: [String] = []
 
         func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
@@ -1932,6 +1933,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 let label = cards.last?.view.accessibilityLabel() ?? ""
                 check("card says how far", label.contains("Seite 8 von \(pages)"), label)
                 snap("42-home-opened-light.png")
+                resize(960, 620)
+            }),
+            (0.4, {
+                window.layoutIfNeeded()
+                let home = self.dashboardVC
+                check("start page at 960", home.demoIsTidy && home.demoOpenedSection != nil
+                        && home.inboxButton.isHidden == (self.state.inboxCount < 1), "\(self.state.inboxCount) in the inbox")
+                snap("42g-home-opened-960-light.png")
+                resize(1320, 840)
                 self.state.openDocumentDetail(long)
             }),
             (0.4, {
@@ -1954,17 +1964,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 check("two pages", viewer.demoIsTwoUp && self.state.showsTwoPages)
                 check("nothing overlaps with two pages", viewer.demoIsTidy)
                 composited("42d-reading-two-pages-dark-composited.png")
+                formerMark = markedPage()
                 viewer.showOutlineForDemo(true)
                 resize(960, 620)
             }),
             (0.4, {
+                check("another size is not reading", markedPage() == formerMark, "\(markedPage() ?? 0) instead of \(formerMark ?? 0)")
                 check("nothing overlaps at 960", viewer.demoIsTidy)
                 check("window at 960", window.contentView?.bounds.width == 960, "\(window.contentView?.bounds.width ?? 0)")
                 snap("42e-reading-960-dark.png")
                 resize(1320, 840)
                 viewer.showOutlineForDemo(false)
-                viewer.showPageForDemo(5)
             }),
+            (0.4, { viewer.showPageForDemo(5) }),
             (0.4, {
                 check("two pages again", viewer.demoIsTwoUp)
                 self.state.showsTwoPages = false
@@ -1985,7 +1997,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 check("PDF window goes on", shown.page == 6 && shown.hint == "Weiter auf Seite 6" && shown.lines == 7, "\(shown)")
                 other.setContentSize(NSSize(width: 1000, height: 700))
                 reader.toggleOutlineForDemo()
-                reader.openSectionForDemo(3)
+            }),
+            (0.4, {
+                check("another size of the PDF window is not reading", markedPage() == 6, "\(markedPage() ?? 0)")
+                pdfWindow?.openSectionForDemo(3)
             }),
             (0.4, {
                 guard let reader = pdfWindow, let other = reader.window else { return }
@@ -2021,8 +2036,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                     check("buttons with matches at \(width)", buttons.fits && buttons.outline == (width >= 880), "\(buttons)")
                 }
                 other.setContentSize(NSSize(width: 900, height: 700))
-                reader.showEndForDemo()
             }),
+            (0.4, { pdfWindow?.showEndForDemo() }),
             (0.4, {
                 check("read to the end", markedPage() == pages && self.state.reading.history.mark(for: long.id)?.isStarted == false,
                       "\(markedPage() ?? 0), \(String(describing: pdfWindow?.demoReading))")

@@ -190,6 +190,13 @@ final class DashboardViewController: NSViewController {
 
     /// For the check in the demo.
     var demoOpenedSection: DashboardSectionView? { openedSection.isHidden ? nil : openedSection }
+    /// The title, the buttons next to it and the sections below do not touch each other.
+    var demoIsTidy: Bool {
+        let header = [titleLabel.frame.union(subtitleLabel.frame)] + headerButtons.filter { !$0.isHidden }.map { $0.frame }
+        return zip(header, header.dropFirst()).allSatisfy { $0.maxX <= $1.minX }
+            && (header + sections.map { $0.frame }).allSatisfy { $0.maxX <= page.bounds.width }
+            && zip(sections, sections.dropFirst()).allSatisfy { $0.frame.maxY <= $1.frame.minY }
+    }
 
     private func placeContents() {
         scrollView.frame = view.bounds
