@@ -18,6 +18,8 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 
 ### Upload (Drag-In), Drag-Out & Massenaktionen (Bulk)
 - **Globales Drag-In & Upload-Dialog (`⌘U`):** PDFs, Bilder oder Textdateien direkt ins App-Fenster ziehen (mit schwebendem Glas-Overlay) oder über den „Hochladen“-Button mit optionalen Metadaten (Titel, Datum, Korrespondent, Typ, Speicherpfad, ASN, Tags) hochladen.
+- **Aus anderen Apps übernehmen:** Im Finder „Öffnen mit → Paperless“, Dateien auf das Dock-Symbol ziehen, *Dienste → In Paperless hochladen* oder `⌘V` für kopierte Dateien, Bilder und PDFs. Alles landet zuerst im Upload-Dialog, auch wenn die App erst startet oder noch die Anmeldung offen ist.
+- **Vom iPhone oder iPad scannen (Continuity Camera):** Im Upload-Dialog oder im Menü *Ablage*. Die App behält einen Scan, bis der Server ein Dokument daraus gemacht hat; klappt das nicht, kommt er in den Dialog zurück. Bevor er verloren ginge, fragt sie nach und sichert ihn auf Wunsch auf dem Mac.
 - **Herausziehen (Drag-Out):** Echte lokale `file://`-Dateien für Finder, Mail und Browser-Upload-Felder (mit automatischem Hintergrund-Vorladen & `NSFilePromiseProvider`-Fallback).
 - **Vorschau mit der Leertaste (Quick Look):** Im Raster und in der Liste zeigt die Leertaste das markierte Dokument im Vorschaufenster von macOS, die Pfeiltasten blättern weiter. Sind im Auswahlmodus Dokumente angehakt, zeigt sie genau diese. Auch als „Vorschau“ im Kontextmenü.
 - **Auswahlmodus & schwebende Glas-Bulk-Leiste:** In Raster- & Listenansicht umschaltbar (*Auswählen / Fertig*); unterstützt Tags hinzufügen/entfernen, Korrespondent, Dokumenttyp, Speicherpfad, Drehen (90°/180°/270°), Neu verarbeiten (OCR), Zusammenführen (mit Reihenfolge, Name und Vorschau), Als Versionen zusammenführen und in Papierkorb verschieben.
@@ -53,6 +55,7 @@ Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst d
 ## Tastenkürzel (Auswahl)
 - `⌘,` — Einstellungen
 - `⌘U` — Dokumente hochladen
+- `⌘V` — Kopierte Dateien, Bilder oder PDFs hochladen (außerhalb von Textfeldern)
 - `⌘F` — Globale Suche fokussieren
 - `⌘1` / `⌘2` — Raster- / Listenansicht
 - `⌘E` / `⌘P` — Dokument exportieren / drucken

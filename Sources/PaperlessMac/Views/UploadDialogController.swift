@@ -3,15 +3,16 @@ import PaperlessCore
 
 /// Modal sheet dialog for uploading one or more local files with optional Paperless metadata.
 final class UploadDialogController: DialogController {
-    private static let allowedUploadExtensions: [String] = [
-        "pdf", "png", "jpg", "jpeg", "tif", "tiff", "webp", "gif",
-        "txt", "md", "docx", "xlsx", "odt"
-    ]
-
     private let state: AppState
-    private let onFinished: (() -> Void)?
+    private let importer: FileImporter
+    /// Tags and all the other choices belong to this account.
+    private var account: SessionEpoch.Ticket
 
-    private var selectedURLs: [URL] = []
+    private var files: [ImportFile] = []
+    /// Until it is closed, further files can be added.
+    private(set) var takesFiles = true
+    private var shownMessage: String?
+    private var shownTags: [Tag]?
     private var selectedTagIDs: Set<Int> = []
     private let byteFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -20,6 +21,7 @@ final class UploadDialogController: DialogController {
     }()
 
     private let filesHeaderLabel = NSTextField(labelWithString: "Dateien")
+    private let scanButton: DeviceScanButton
     private let addFilesButton = PillIconButton(icon: .plus, title: "Dateien hinzufügen …")
     private let filesBox = DialogListBox(height: 96, spacing: 4, emptyText: "Noch keine Dateien ausgewählt")
 
@@ -33,18 +35,24 @@ final class UploadDialogController: DialogController {
     private let tagsHeaderLabel = NSTextField(labelWithString: "Tags")
     private let tagsBox = DialogListBox(height: 92, spacing: 5, emptyText: "Keine Tags verfügbar")
 
-    init(state: AppState, initialURLs: [URL] = [], onFinished: (() -> Void)? = nil) {
+    /// The files come with `add(_:)`.
+    init(state: AppState, importer: FileImporter) {
         self.state = state
-        self.onFinished = onFinished
+        self.importer = importer
+        account = state.sessionEpoch.current
+        scanButton = DeviceScanButton(importer: importer)
         super.init(
             title: "Dokumente hochladen",
             message: "Die Angaben sind freiwillig und gelten für alle ausgewählten Dateien.",
             confirmTitle: "Hochladen", width: 560
         )
         setupContents()
-        appendFiles(initialURLs)
         showTaxonomies()
         refreshFilesList()
+        // Files may open the dialog right after the start, when tags and all the others are still on their way.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(stateDidChange), name: .paperlessStateDidChange, object: state
+        )
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -60,7 +68,7 @@ final class UploadDialogController: DialogController {
         addFilesButton.action = #selector(addFilesClicked)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let filesHeader = NSStackView(views: [filesHeaderLabel, spacer, addFilesButton])
+        let filesHeader = NSStackView(views: [filesHeaderLabel, spacer, scanButton, addFilesButton])
         filesHeader.orientation = .horizontal
         filesHeader.alignment = .centerY
         dialog.add(filesHeader, gap: 6)
@@ -81,12 +89,25 @@ final class UploadDialogController: DialogController {
 
     // MARK: - Data Population
 
-    private func showTaxonomies() {
-        correspondentButton.show(state.correspondents.map { ChoiceEntry(id: $0.id, title: $0.name) }, selectedID: nil)
-        documentTypeButton.show(state.documentTypes.map { ChoiceEntry(id: $0.id, title: $0.name) }, selectedID: nil)
-        storagePathButton.show(state.storagePaths.map { ChoiceEntry(id: $0.id, title: $0.name) }, selectedID: nil)
+    @objc private func stateDidChange(_ notification: Notification) {
+        if !notification.stateChange.isDisjoint(with: [.lookups, .session]) { showTaxonomies() }
+    }
+
+    /// What is chosen stays, as long as it is still there.
+    /// - Parameter former: What was chosen before the files came back.
+    private func showTaxonomies(former: PostDocumentFields? = nil) {
+        func show(_ entries: [ChoiceEntry], in button: ChoiceButton, _ formerID: Int?) {
+            let id = former == nil ? button.selectedID : formerID
+            button.show(entries, selectedID: entries.contains { $0.id == id } ? id : nil)
+        }
+        show(state.correspondents.map { ChoiceEntry(id: $0.id, title: $0.name) }, in: correspondentButton, former?.correspondent)
+        show(state.documentTypes.map { ChoiceEntry(id: $0.id, title: $0.name) }, in: documentTypeButton, former?.documentType)
+        show(state.storagePaths.map { ChoiceEntry(id: $0.id, title: $0.name) }, in: storagePathButton, former?.storagePath)
+        guard shownTags != state.tags else { return }
+        shownTags = state.tags
+        selectedTagIDs.formIntersection(state.tags.map { $0.id })
         tagsBox.show(state.tags.map { tag in
-            DialogTagRow(tag: tag, isOn: false) { [weak self] isOn in
+            DialogTagRow(tag: tag, isOn: selectedTagIDs.contains(tag.id)) { [weak self] isOn in
                 guard let self = self else { return }
                 if isOn { self.selectedTagIDs.insert(tag.id) } else { self.selectedTagIDs.remove(tag.id) }
                 self.updateTagsHeader()
@@ -99,29 +120,37 @@ final class UploadDialogController: DialogController {
         tagsHeaderLabel.setText(selectedTagIDs.isEmpty ? "Tags" : "Tags (\(selectedTagIDs.count) ausgewählt)")
     }
 
-    private func appendFiles(_ urls: [URL]) {
-        let fm = FileManager.default
-        var existingPaths = Set(selectedURLs.map { $0.standardizedFileURL.path })
+    /// Puts files on the list, each only once, and shows what there is to say about them.
+    func add(_ delivery: ImportDelivery) {
+        importer.remove(ImportFile.add(delivery.files, to: &files))
+        refreshFilesList()
+        shownMessage = delivery.message
+        showError(shownMessage)
+    }
 
-        for url in urls {
-            let standardized = url.standardizedFileURL
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: standardized.path, isDirectory: &isDir), !isDir.boolValue else {
-                continue
-            }
-            if existingPaths.insert(standardized.path).inserted {
-                selectedURLs.append(standardized)
-            }
+    /// Files that came back, with what was typed for them. To be called for a new dialog.
+    func show(_ returned: ReturnedFiles, message: String) {
+        // In another account the first click on "Hochladen" only says so.
+        account = returned.account
+        if state.sessionEpoch.isCurrent(account) {
+            let fields = returned.fields
+            titleField.show(fields.title ?? "")
+            createdField.show(iso: fields.created ?? "")
+            asnField.show(fields.archiveSerialNumber.map { String($0) } ?? "")
+            selectedTagIDs = Set(fields.tags ?? [])
+            shownTags = nil
+            showTaxonomies(former: fields)
         }
+        add(ImportDelivery(files: returned.files, note: message))
     }
 
     private func refreshFilesList() {
-        let count = selectedURLs.count
+        let count = files.count
         filesHeaderLabel.setText(count == 0 ? "Dateien" : "Dateien (\(count))")
-        filesBox.show(selectedURLs.enumerated().map { index, url in
+        filesBox.show(files.map { file in
             UploadFileRowView(
-                fileName: url.lastPathComponent, fileSizeText: formattedFileSize(for: url),
-                onRemove: { [weak self] in self?.removeFile(at: index) }
+                fileName: file.url.lastPathComponent, fileSizeText: formattedFileSize(for: file.url),
+                onRemove: { [weak self] in self?.askBeforeLosing([file]) { self?.drop([file]) } }
             )
         })
         dialog.confirmButton.isEnabled = count > 0
@@ -140,10 +169,36 @@ final class UploadDialogController: DialogController {
         return "–"
     }
 
-    private func removeFile(at index: Int) {
-        guard index >= 0 && index < selectedURLs.count else { return }
-        selectedURLs.remove(at: index)
+    private func drop(_ dropped: [ImportFile]) {
+        importer.remove(dropped)
+        files.removeAll { dropped.contains($0) }
         refreshFilesList()
+    }
+
+    /// A scan is nowhere else. It can be saved before it goes.
+    private func askBeforeLosing(_ candidates: [ImportFile], then drop: @escaping () -> Void) {
+        let lost = candidates.filter { $0.isOnlyCopy }
+        guard !lost.isEmpty, let window = window else { return drop() }
+        let text = ImportText.discardQuestion(lost.map { $0.url.lastPathComponent })
+        let question = ConfirmDialog.Question(
+            title: text.title, message: text.message,
+            confirmTitle: "Auf dem Mac sichern …", cancelTitle: "Zurück", sideTitle: "Verwerfen", icon: .warning
+        )
+        ConfirmDialog.ask(question, in: window) { [weak self] answer in
+            switch answer {
+            case .cancel: break
+            case .side: drop()
+            case .confirm:
+                self?.importer.save(lost, from: window) { result in
+                    switch result {
+                    case .none: break
+                    case .success?: drop()
+                    case .failure(let error)?:
+                        self?.showError("Sichern hat nicht geklappt: \(error.localizedDescription)")
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Actions
@@ -155,13 +210,11 @@ final class UploadDialogController: DialogController {
         panel.allowsMultipleSelection = true
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
-        panel.allowedFileTypes = Self.allowedUploadExtensions
+        panel.allowedFileTypes = UploadFileType.extensions
 
         let handleResult: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .OK, let self = self else { return }
-            self.appendFiles(panel.urls)
-            self.refreshFilesList()
-            self.showError(nil)
+            self.add(ImportDelivery(files: panel.urls.map { ImportFile(url: $0) }))
         }
 
         if let win = window {
@@ -171,10 +224,29 @@ final class UploadDialogController: DialogController {
         }
     }
 
+    override func cancel() {
+        guard takesFiles else { return }
+        let known = files
+        askBeforeLosing(known) { [weak self] in
+            self?.drop(known)
+            // More may have arrived during the question.
+            guard let self = self, self.files.isEmpty else { return }
+            self.takesFiles = false
+            self.closeDialog()
+        }
+    }
+
     override func confirm() {
+        // Return can be pressed twice before the dialog is gone.
+        guard takesFiles else { return }
         showError(nil)
-        guard !selectedURLs.isEmpty else {
+        guard !files.isEmpty else {
             showError("Bitte wähle mindestens eine Datei zum Hochladen aus.")
+            return
+        }
+        guard state.sessionEpoch.isCurrent(account) else {
+            account = state.sessionEpoch.current
+            showError("Das Konto hat gewechselt. Sollen die Dateien hierher, prüfe die Angaben und klicke noch einmal auf „Hochladen“.")
             return
         }
 
@@ -203,7 +275,7 @@ final class UploadDialogController: DialogController {
                 return
             }
             // The server turns down every further file with the same number.
-            guard selectedURLs.count == 1 else {
+            guard files.count == 1 else {
                 showError("Eine ASN gehört zu genau einem Dokument. Lade die Dateien einzeln hoch oder lass das Feld leer.")
                 asnField.focus()
                 return
@@ -218,9 +290,25 @@ final class UploadDialogController: DialogController {
             fields.tags = Array(selectedTagIDs).sorted()
         }
 
-        state.uploadFiles(selectedURLs, fields: fields)
+        takesFiles = false
+        importer.upload(files, fields: fields)
         closeDialog()
-        onFinished?()
+    }
+
+    // MARK: - Check in the Demo
+
+    var demoFields: PostDocumentFields {
+        PostDocumentFields(
+            title: titleField.text, created: createdField.isoValue, correspondent: correspondentButton.selectedID,
+            tags: selectedTagIDs.sorted()
+        )
+    }
+
+    var demoState: (names: [String], temporary: [URL], message: String?, isTidy: Bool) {
+        let isTidy = scanButton.frame.minX >= filesHeaderLabel.frame.maxX
+            && scanButton.frame.width >= scanButton.fittingSize.width.rounded(.down)
+            && dialog.bounds.contains(addFilesButton.convert(addFilesButton.bounds, to: dialog))
+        return (files.map { $0.url.lastPathComponent }, files.filter { $0.isTemporary }.map { $0.url }, shownMessage, isTidy)
     }
 }
 
