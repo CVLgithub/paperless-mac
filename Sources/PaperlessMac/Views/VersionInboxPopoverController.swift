@@ -1,7 +1,7 @@
 import AppKit
 import PaperlessCore
 
-/// Popover listing documents with newly added versions, ported from
+/// Popover listing documents with newly added versions and those the server has merged, ported from
 /// `redesign-version-inbox` for macOS 10.15+ AppKit.
 final class VersionInboxPopoverController: NSViewController {
     private let state: AppState
@@ -9,7 +9,7 @@ final class VersionInboxPopoverController: NSViewController {
 
     private let headerView = NSView()
     private let headerDivider = NSView()
-    private let titleLabel = NSTextField(labelWithString: "Versions-Inbox")
+    private let titleLabel = NSTextField(labelWithString: "Inbox")
     private let unreadPill = NSView()
     private let unreadPillLabel = NSTextField(labelWithString: "")
     private let markAllButton = NSButton()
@@ -88,7 +88,7 @@ final class VersionInboxPopoverController: NSViewController {
             stateIconCircle.isHidden = true
             stateSpinner.isHidden = false
             stateSpinner.startAnimation(nil)
-            stateTitleLabel.stringValue = "Lade Versionsänderungen …"
+            stateTitleLabel.stringValue = "Inbox wird geladen …"
             stateSubtitleLabel.stringValue = ""
             retryButton.isHidden = true
         } else if let errorMsg = errorMsg, items.isEmpty {
@@ -108,10 +108,10 @@ final class VersionInboxPopoverController: NSViewController {
             stateSpinner.stopAnimation(nil)
             stateSpinner.isHidden = true
             stateIconCircle.isHidden = false
-            stateIconView.image = VectorIcons.icon(.layers, size: 18, template: true)
+            stateIconView.image = VectorIcons.icon(.bell, size: 18, template: true)
             stateIconView.contentTintColor = RedesignTheme.secondaryOnGlass
-            stateTitleLabel.stringValue = "Keine Versionsänderungen"
-            stateSubtitleLabel.stringValue = "Dokumente mit mehreren Versionen erscheinen hier automatisch."
+            stateTitleLabel.stringValue = "Nichts Neues"
+            stateSubtitleLabel.stringValue = "Neue Versionen und in Paperless zusammengeführte Dokumente erscheinen hier automatisch."
             retryButton.isHidden = true
         } else {
             stateSpinner.stopAnimation(nil)
@@ -119,6 +119,8 @@ final class VersionInboxPopoverController: NSViewController {
             scrollView.isHidden = false
         }
     }
+
+    var demoRows: [String] { listStack.arrangedSubviews.compactMap { $0.accessibilityLabel() } }
 
     private func showRows(_ items: [VersionInboxItem]) {
         for sub in listStack.arrangedSubviews {
@@ -403,12 +405,20 @@ private final class VersionInboxRowView: RingView {
         versionPill.layer?.cornerRadius = 7
         versionPill.translatesAutoresizingMaskIntoConstraints = false
 
-        versionIcon.image = VectorIcons.icon(.layers, size: 10, template: true)
+        versionIcon.image = VectorIcons.icon(item.isMerged ? .merge : .layers, size: 10, template: true)
         versionIcon.contentTintColor = item.unread ? RedesignTheme.accentOnGlass : RedesignTheme.secondaryOnGlass
         versionIcon.translatesAutoresizingMaskIntoConstraints = false
         versionPill.addSubview(versionIcon)
 
-        versionLabel.stringValue = "v\(item.versionCount)"
+        let label: String?
+        switch item.kind {
+        case .version(let count):
+            versionLabel.stringValue = "v\(count)"
+            label = item.latestVersionLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .merged(let file):
+            versionLabel.stringValue = file.countText
+            label = "Zusammengeführt"
+        }
         versionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
         versionLabel.textColor = item.unread ? RedesignTheme.accentOnGlass : RedesignTheme.secondaryOnGlass
         versionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -426,8 +436,8 @@ private final class VersionInboxRowView: RingView {
         ])
         metaRow.addArrangedSubview(versionPill)
 
-        if let vLabel = item.latestVersionLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !vLabel.isEmpty {
-            labelTextField.stringValue = vLabel
+        if let label = label, !label.isEmpty {
+            labelTextField.stringValue = label
             labelTextField.font = NSFont.systemFont(ofSize: 11, weight: .medium)
             labelTextField.textColor = RedesignTheme.secondaryOnGlass
             labelTextField.lineBreakMode = .byTruncatingTail
@@ -482,10 +492,13 @@ private final class VersionInboxRowView: RingView {
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
 
     override func accessibilityLabel() -> String? {
-        let parts = [
-            item.title, item.unread ? "ungelesen" : "", "Version \(item.versionCount)",
-            labelTextField.stringValue, dateLabel.stringValue
-        ]
+        let origin: [String]
+        switch item.kind {
+        case .version(let count): origin = ["Version \(count)", labelTextField.stringValue]
+        case .merged(let file):
+            origin = [file.documentCount > 1 ? "aus \(file.countText) Dokumenten zusammengeführt" : "zusammengeführt"]
+        }
+        let parts = [item.title, item.unread ? "ungelesen" : ""] + origin + [dateLabel.stringValue]
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 

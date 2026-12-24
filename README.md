@@ -38,7 +38,7 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 - **Bearbeitbarer 5-Tab-Inspektor:**
   - *Details:* Titel, Datum, Korrespondent, Dokumenttyp, Speicherpfad, ASN + „Nächste ASN“, Tags, Benutzerdefinierte Felder (alle 10 Datentypen), Vorschläge-Chips zum Übernehmen, Datei-Drag-Chip und Studium-Termin-Karte.
   - *Notizen:* Notizen lesen, anlegen und löschen.
-  - *Versionen:* Versionsverlauf anzeigen, ältere Versionen öffnen, neue Version hochladen, umbenennen, löschen + **Versions-Inbox** (Glocken-Popover in der Topbar mit Ungelesen-Zähler).
+  - *Versionen:* Versionsverlauf anzeigen, ältere Versionen öffnen, neue Version hochladen, umbenennen, löschen + **Inbox** (Glocken-Popover in der Topbar mit Ungelesen-Zähler): neue Versionen und Dokumente, die Paperless selbst zusammengeführt hat.
   - *Inhalt (OCR):* Durchsuchbarer und bearbeitbarer OCR-Text.
   - *Info:* Datei-Metadaten, Audit-Verlauf und **Freigabelinks** (erstellen mit Ablauf & Archiv/Original, Link kopieren, löschen).
 - **PDF-Seiten-Editor (PDFKit):** Seiten im Gitter 90° links/rechts drehen, umsortieren oder löschen und als **Neue Version** oder **Neues Dokument** speichern. Das Inhaltsverzeichnis folgt dabei den Seiten.
