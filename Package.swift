@@ -33,6 +33,7 @@ let package = Package(
                 .linkedFramework("PDFKit"),
                 .linkedFramework("Quartz"),
                 .linkedFramework("Security"),
+                .linkedFramework("UserNotifications"),
                 .linkedFramework("QuartzCore"),
                 .linkedFramework("ImageIO")
             ]

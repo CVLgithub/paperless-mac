@@ -158,7 +158,7 @@ extension AppState {
     }
 
     /// What the server has made out of an upload it is through with.
-    private func findNewDocument(of taskID: String, completion: @escaping (Result<Int, PaperlessAPIError>) -> Void) {
+    func findNewDocument(of taskID: String, completion: @escaping (Result<Int, PaperlessAPIError>) -> Void) {
         func answer(_ tasks: [PaperlessTask]) {
             var wait = ServerTaskWait(taskIds: [taskID])
             wait.update(with: tasks)

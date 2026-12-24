@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var benchmarkRunner: BenchmarkRunner?
     private var workflowBenchmark: WorkflowBenchmark?
     private var returnRefresher: ReturnRefresher?
+    private var automaticUploads: AutomaticUploads?
     private var glassMenuItem: NSMenuItem?
     private var gridMenuItem: NSMenuItem?
     private var listMenuItem: NSMenuItem?
@@ -35,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         let controller = MainWindowController(state: state)
         mainWindowController = controller
+        automaticUploads = AutomaticUploads(state: state, controller: controller, isQuiet: screenshotOutputArgument() != nil)
 
         NotificationCenter.default.addObserver(
             self,

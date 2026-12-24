@@ -78,6 +78,7 @@ final class SettingsViewController: NSViewController {
     private let onConnectRequest: () -> Void
     private let onLogoutRequest: () -> Void
     private let onDemoRequest: () -> Void
+    let automaticUploadSettings: AutomaticUploadSettings?
 
     private let scrollView = OverlayScrollView()
     private let sectionsStack = NSStackView()
@@ -107,12 +108,14 @@ final class SettingsViewController: NSViewController {
         state: AppState,
         onConnectRequest: @escaping () -> Void,
         onLogoutRequest: @escaping () -> Void,
-        onDemoRequest: @escaping () -> Void
+        onDemoRequest: @escaping () -> Void,
+        automaticUploads: AutomaticUploads?
     ) {
         self.state = state
         self.onConnectRequest = onConnectRequest
         self.onLogoutRequest = onLogoutRequest
         self.onDemoRequest = onDemoRequest
+        automaticUploadSettings = automaticUploads.map { AutomaticUploadSettings(state: state, uploads: $0) }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -139,6 +142,10 @@ final class SettingsViewController: NSViewController {
         webRow.onClick = { [weak self] in self?.openInBrowser(path: "/dashboard") }
         webRow.setIndicator(.openExternal)
         addSection("Konto & Server", rows: [accountRow, webRow, demoRow])
+
+        if let automatic = automaticUploadSettings {
+            addSection(AutomaticUploadSettings.title, rows: automatic.rows, footer: automatic.footer)
+        }
 
         var manageRows = ManageSection.allCases.map { section -> SettingsRowView in
             let row = SettingsRowView(icon: Self.icon(for: section), title: section.title)
@@ -177,6 +184,7 @@ final class SettingsViewController: NSViewController {
 
     func refresh() {
         guard isViewLoaded else { return }
+        automaticUploadSettings?.refresh()
         appearanceControl.update(
             segments: AppearanceMode.allCases.map { PillSegmentedControl<AppearanceMode>.Segment(value: $0, title: $0.title) },
             selected: state.appearanceMode
@@ -322,6 +330,7 @@ final class SettingsViewController: NSViewController {
         var last: NSView = card
         if let footer = footer {
             sectionsStack.addArrangedSubview(footer)
+            footer.widthAnchor.constraint(lessThanOrEqualTo: sectionsStack.widthAnchor).isActive = true
             last = footer
         }
         sectionsStack.setCustomSpacing(22, after: last)
@@ -375,7 +384,7 @@ final class SettingsViewController: NSViewController {
 }
 
 /// One line inside a settings card: icon, title, optional subtitle and either controls or a click action.
-private final class SettingsRowView: RingView {
+final class SettingsRowView: RingView {
     var onClick: (() -> Void)? {
         didSet {
             setIndicator(.chevronRight)
@@ -468,9 +477,10 @@ private final class SettingsRowView: RingView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(title: String, subtitle: String) {
+    func update(title: String, subtitle: String, isProblem: Bool = false) {
         titleLabel.setText(title)
         subtitleLabel.setText(subtitle)
+        subtitleLabel.textColor = isProblem ? RedesignTheme.warningText : RedesignTheme.textSecondary
         subtitleLabel.setIsHidden(subtitle.isEmpty)
     }
 

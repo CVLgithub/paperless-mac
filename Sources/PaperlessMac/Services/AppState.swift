@@ -2114,7 +2114,7 @@ final class AppState {
         notifyChange(.uploads)
     }
 
-    private func removeUploadItem(id: UUID) {
+    func removeUploadItem(id: UUID) {
         activeUploads.removeAll { $0.id == id }
         notifyChange(.uploads)
     }
