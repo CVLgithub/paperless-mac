@@ -46,8 +46,8 @@ final class LoginWindowController: NSWindowController {
         panel.title = "Mit Paperless-ngx verbinden"
         panel.isFloatingPanel = false
         panel.hidesOnDeactivate = false
-        // Like every other dialog; the grey of the system would swallow the fields.
         panel.backgroundColor = RedesignTheme.bgSurface
+        panel.contentView = LoginBackgroundView()
         super.init(window: panel)
         setupUI()
     }
@@ -306,6 +306,15 @@ final class LoginWindowController: NSWindowController {
         } else {
             window?.close()
         }
+    }
+}
+
+/// The ground of every other dialog. A sheet does not take the color of its window, and the grey of the
+/// system would swallow the fields.
+private final class LoginBackgroundView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        RedesignTheme.bgSurface.setFill()
+        dirtyRect.fill()
     }
 }
 

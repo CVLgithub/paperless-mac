@@ -167,34 +167,33 @@ Verglichen wurden alle 16 Demo-Bilder mit Lauf 51065995856 (`feat/thumbs-setting
 
 Branch `feat/performance-nach-ui`, ausgehend von `feat/ui-modernisierung` (`304a22d`).
 
-**Stand: auf einem Mac gebaut, getestet und nachgemessen** (CI-Lauf 51567334870 mit 360 Tests, Editor-Benchmark 51567399119, UI-Benchmark 51567399164, alle auf `59aece5`). Der Lauf auf einem echten Catalina-Mac steht weiter aus.
+**Stand: auf einem Mac gebaut, getestet und nachgemessen** (CI-Lauf 51572886805 mit 383 Tests, Editor-Benchmark 51572902764, UI-Benchmark 51572902658, alle auf `1e18226`). Der Lauf auf einem echten Catalina-Mac steht weiter aus.
 
 **Messung:** `PaperlessMac --benchmark-editor <datei>` (`WorkflowBenchmark.swift`, Workflow `editor-benchmark.yml`) misst, was der UI-Benchmark auslässt: den PDF-Editor mit einer erfundenen Datei von 300 Seiten und die Seite „Probleme“ mit 100 Karten gegen einen erfundenen Server auf demselben Rechner. Der Workflow baut den Stand vor den Änderungen (`1966a4e`) und den neuen und lässt beide abwechselnd laufen.
 
-**Werte** aus Lauf 51567399119, beide Stände abwechselnd auf demselben Rechner, Median aus 3 Runden.
+**Werte** aus Lauf 51572902764, beide Stände abwechselnd auf demselben Rechner, Median aus 3 Runden.
 
 | Messung | Vorher | Nachher |
 |---|---:|---:|
-| Schnell getippte Suche (10 Buchstaben), Rechenzeit des Prozesses | 969 ms | 913 ms |
-| Ergebnis einer schnell getippten Suche | 211 ms | **961 ms**, siehe unten |
-| Scrollen mit 9000 Treffern, p95 je Schritt | 12,1 ms | 3,1 ms |
-| Freihandstrich, 500 Punkte / 2000 Punkte | 59 / 670 ms | 24 / 147 ms |
-| Klick auf eine Karte in „Probleme“, Rechenzeit des Main Threads | 452 ms | 36 ms |
-| Klick auf eine Karte, längste Blockade | 112 ms | 27 ms |
+| Ergebnis einer schnell getippten Suche (10 Buchstaben) | 257 ms | 102 ms |
+| Dieselbe Suche, Rechenzeit des Prozesses | 1013 ms | 782 ms |
+| Zweite Suche mit 9000 Treffern, direkt danach | 86 ms | 224 ms, davon 150 ms Eingabepause |
+| Scrollen mit 9000 Treffern, p95 je Schritt | 7,8 ms | 3,1 ms |
+| Freihandstrich, 500 Punkte / 2000 Punkte | 56 / 731 ms | 24 / 101 ms |
+| Klick auf eine Karte in „Probleme“, Rechenzeit des Main Threads | 432 ms | 28 ms |
 | Klick auf eine Karte, GET-Anfragen (davon `problems/` ohne Filter) | 16 (3) | 7 (1) |
 | Aktion in „Termine“ / „Kalender“ / „Einstellungen“, GET-Anfragen | 4 / 3 / 8 | 4 / 3 / 5 |
-| Bearbeitungsmodus öffnen | 85 ms | 51 ms |
 | Tastaturfokus bleibt nach dem Klick auf eine andere Karte | nein | ja |
 | Vorschauen nach dem Neuladen der Seitenliste vollständig | nein | ja |
-| Speicher beim Lesen / im Bearbeitungsmodus | 67 / 191 MB | 68 / 161 MB |
+| Speicher im Bearbeitungsmodus (Lauf 51567399119) | 191 MB | 161 MB |
 
 Das geschlossene Fenster wird in beiden Ständen freigegeben; die frühere Auffälligkeit lag an der Messung.
 
-**Rückschritt bei der Suche, behoben, noch nicht nachgemessen:** Die abbrechbare Hintergrundsuche von PDFKit braucht für 300 Seiten rund 0,8 s, `findString` nur etwa 0,05 s. `PDFTextSearch` nutzt deshalb wieder `findString` im Hintergrund. Es läuft immer nur eine Suche, überholte beginnen gar nicht erst, und vor einer Änderung an den Seiten wartet die App das Ende der laufenden ab.
+**Suche:** Zwei Zwischenstände waren langsamer als vorher. Die abbrechbare Suche von PDFKit (`beginFindString`) braucht für 300 Seiten rund 0,8 s, `findString` nur etwa 0,05 s. Und beim ersten Mal liest PDFKit den Text aller Seiten; das darf nicht erst nach der Eingabepause beginnen. `PDFTextSearch` sucht deshalb mit `findString` im Hintergrund und beginnt beim ersten Buchstaben. Es läuft immer nur eine Suche, überholte beginnen gar nicht erst, und vor einer Änderung an den Seiten wartet die App das Ende der laufenden ab.
 
 | Punkt | Umsetzung | Status |
 |---|---|---|
-| 1 PDF-Suche | 0,15 s Eingabepause, danach eine Suche im Hintergrund (`PDFTextSearch`). Jede Änderung am Dokument, Dokumentwechsel, Leeren und Schließen verwirft sie. Ab 200 Treffern werden nur die Treffer rund um die sichtbaren Seiten markiert; Anzahl und Springen umfassen weiter alle. Return in der Pause startet die Suche sofort | umgesetzt, gemessen |
+| 1 PDF-Suche | Der erste Buchstabe sucht sofort, weitere nach 0,15 s Eingabepause, immer im Hintergrund (`PDFTextSearch`). Jede Änderung am Dokument, Dokumentwechsel, Leeren und Schließen verwirft sie. Ab 200 Treffern werden nur die Treffer rund um die sichtbaren Seiten markiert; Anzahl und Springen umfassen weiter alle. Return in der Pause startet die Suche sofort | umgesetzt, gemessen |
 | 2 Studium lädt doppelt | Eine Änderung erhöht die Datenversion sofort, die sichtbare Seite lädt dadurch genau einmal. Seite und Zähler teilen sich die Anfragen (`SharedLoad`). Antworten von vor einer Änderung werden verworfen und neu angefragt | umgesetzt, gemessen, Unit-Tests bestanden |
 | 3 Karten in „Probleme“ | Nur Karten mit anderem Inhalt entstehen neu (`KeyedRowPlan`). Eine laufende Aktion sperrt nur die Knöpfe ihrer Karte. Der Fokus geht auf die Ersatzkarte über | umgesetzt, gemessen, Unit-Tests bestanden |
 | 4 Freihand-Vorschau | Die Linie wächst um den neuen Punkt; neu aufgebaut wird sie nur nach Scrollen, Zoomen oder Drehen | umgesetzt, gemessen |
@@ -206,27 +205,27 @@ Das geschlossene Fenster wird in beiden Ständen freigegeben; die frühere Auff�
 
 Dabei behoben: Eine Studium-Seite, die offen war, bevor die API-Stufe des Servers feststand, lud ausgeblendete Hinweise und manuelle Zuordnungen nicht nach. ⌘R lud an einem echten Server die offene Studium-Seite nicht sicher neu.
 
-**UI-Benchmark** (Lauf 51567399164, v1.0.0 gegen `59aece5` mit Glas-Design, Median aus 5 Runden):
+**UI-Benchmark** (Lauf 51572902658, v1.0.0 gegen `1e18226` mit Glas-Design, Median aus 5 Runden):
 
 | Aktion | v1.0.0 | Neu |
 |---|---:|---:|
-| Raster ↔ Liste | 6,0 ms | 3,9 ms |
-| Dashboard ↔ Dokumente, p95 | 30,4 ms | 17,7 ms |
-| Fenstergröße ändern, Raster | 12,5 ms | 9,5 ms |
-| Scrollen Raster, p95 | 21,6 ms | 19,0 ms |
-| Scrollen Liste, p95 | 23,7 ms | 23,6 ms |
-| Sidebar ein-/ausklappen, p95 | 28,4 ms | 24,4 ms |
-| Dokument öffnen | 43,5 ms | 53,3 ms |
-| Start bis zum ersten Bild | 353 ms | 392 ms |
-| Speicherbedarf nach dem Durchlauf | 213 MB | 206 MB |
+| Sidebar ein-/ausklappen | 26,4 ms | 19,7 ms |
+| Fenstergröße ändern, Detail / Raster | 13,9 / 12,2 ms | 10,8 / 10,8 ms |
+| Dokument öffnen | 47,1 ms | 43,9 ms |
+| Raster ↔ Liste | 5,4 ms | 5,9 ms |
+| Dashboard ↔ Dokumente | 9,7 ms | 10,9 ms |
+| Scrollen Liste, p95 | 28,0 ms | 21,6 ms |
+| Scrollen Raster, p95 | 22,7 ms | 25,0 ms |
+| Start bis zum ersten Bild | 493 ms | 485 ms |
+| Speicherbedarf nach dem Durchlauf | 219 MB | 209 MB |
 
-„Dokument öffnen“ streut je Runde zwischen 41 und 65 ms (v1.0.0) und zwischen 41 und 60 ms (neu), der Start in beiden Ständen noch stärker. Der Median ist hier schlechter geworden, die Runden überlappen aber: Ein kleiner Preis des neuen Designs ist möglich, belegt ist er nicht. Der Rechner dieses Laufs war deutlich langsamer als der aus Abschnitt 3; die absoluten Werte sind nicht vergleichbar.
+Über drei Läufe (51567399164, 51570532235, 51572902658) wechseln „Dokument öffnen“, Start, Seitenwechsel und Scrollen im Raster das Vorzeichen: Das ist Rauschen, das Glas-Design kostet dort nichts Messbares. In allen drei Läufen schneller ist das Ein- und Ausklappen der Sidebar. Die Rechner waren deutlich langsamer als der aus Abschnitt 3; die absoluten Werte sind nicht vergleichbar.
 
 **Offen:** der Lauf auf einem echten Catalina-Mac.
 
 ## 11. Reihenfolge beim Laden und Vorschaubilder
 
-**Stand: umgesetzt, auf einem Mac gebaut und getestet (Lauf 51567334870).** Ladezeiten hängen vom Server ab und sind hier nicht beziffert.
+**Stand: umgesetzt, auf einem Mac gebaut und getestet (Lauf 51572886805).** Ladezeiten hängen vom Server ab und sind hier nicht beziffert.
 
 | ID | Prio | Befund | Umsetzung | Status |
 |---|---|---|---|---|
