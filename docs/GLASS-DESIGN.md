@@ -71,6 +71,12 @@ Schatten haben zwei Teile: schmal für die Auflage, weit für die Höhe (Versatz
 | Schwebende Leisten | 0,5 / 1,5 / 10 / 36 % | 8 / 18 / 16 / 52 % |
 | Seitenleiste, Inspektor | 0,5 / 1,5 / 8 / 30 % | 7 / 18 / 10 / 38 % |
 
+Bis macOS 13 schneidet jede Ansicht ab, was über sie hinausragt. Von einem Schatten bleiben dann nur Reste in den
+Ecken, und ein runder Knopf scheint auf einem Viereck zu stehen. Wer einen Schatten, eine Lichtkante oder einen
+Fokusring zeigt, ruft deshalb in `layout()` `letOverflow()` auf. Die Demo läuft in der CI so, als wäre sie für macOS 13
+gebaut, und `ShadowCheck` meldet jede abgeschnittene Stelle. Hinter Dialoge legt das System eine eigene Fläche mit
+kleineren Ecken; `DialogPanel` blendet sie aus.
+
 Die Ebene mit Kante und Schatten ist ein kleines Bild. Es wird je Radius, Erscheinungsbild und Pixeldichte
 einmal gezeichnet, von allen gleichen Flächen geteilt und nur in der Mitte gedehnt. Beim Vergrößern des
 Fensters wird daher nichts neu gezeichnet.

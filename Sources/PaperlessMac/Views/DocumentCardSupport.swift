@@ -242,6 +242,7 @@ final class CardShadowView: NSView {
 
     override func layout() {
         super.layout()
+        letOverflow()
         guard bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
         layer?.shadowPath = outline(of: bounds.size)

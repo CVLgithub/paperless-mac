@@ -22,6 +22,26 @@ final class DialogPanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
 
+    /// The system lays a ground of its own behind every sheet. Its corners are less round than those of the glass
+    /// and look out behind them.
+    func beginAsSheet(of host: NSWindow, completion: ((NSApplication.ModalResponse) -> Void)? = nil) {
+        host.beginSheet(self, completionHandler: completion)
+        hideSystemGround()
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        if isSheet { hideSystemGround() }
+    }
+
+    private func hideSystemGround() {
+        guard let content = contentView, let frame = content.superview else { return }
+        let grounds = frame.subviews.filter { $0 !== content && $0 is NSVisualEffectView && !$0.isHidden }
+        guard !grounds.isEmpty else { return }
+        grounds.forEach { $0.isHidden = true }
+        invalidateShadow()
+    }
+
     /// Return in a field.
     func confirm() {
         if canConfirm() { onConfirm?() } else { NSSound.beep() }
@@ -45,6 +65,9 @@ final class DialogPanel: NSPanel {
 final class DialogView: NSView {
     private let glass = GlassSurfaceView(kind: .sheet, blending: .behindWindow, cornerRadius: GlassRadius.dialog)
     private var edge: GlassEdge?
+    /// Cuts the edge to the shape of the glass. The window would cut its shadow to a square and leave the rest of it
+    /// in the corners; the shadow around the dialog comes from the window itself.
+    private let edgeShape = CALayer()
     private var glassObserver: GlassObserver?
     let width: CGFloat
     /// The contents. Everything in it is as wide as the dialog allows.
@@ -77,7 +100,12 @@ final class DialogView: NSView {
         wantsLayer = true
         glass.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glass)
-        edge = GlassEdge(on: layer)
+        edgeShape.stopImplicitAnimations()
+        edgeShape.cornerRadius = GlassRadius.dialog
+        edgeShape.masksToBounds = true
+        edgeShape.zPosition = 1
+        layer?.addSublayer(edgeShape)
+        edge = GlassEdge(on: edgeShape)
         glassObserver = GlassObserver { [weak self] in self?.placeEdge() }
         for button in [cancelButton, confirmButton] { button.isOnGlass = true }
 
@@ -272,6 +300,7 @@ final class DialogView: NSView {
 
     /// Only the light inside is seen of it; line and shadow outside belong to the window.
     private func placeEdge() {
+        edgeShape.frame = bounds
         edge?.update(
             bounds: bounds, radius: GlassRadius.dialog, shadow: .floating, mode: GlassEnvironment.shared.mode,
             isDark: RedesignTheme.isDark(effectiveAppearance), scale: window?.backingScaleFactor ?? 2
@@ -361,13 +390,13 @@ class DialogController: NSWindowController {
 
     /// Without a window to hang on, it stands alone in the middle of the screen.
     func present(from host: NSWindow?, onClose: (() -> Void)? = nil) {
-        guard let window = window else { return }
+        guard let window = window as? DialogPanel else { return }
         let key = ObjectIdentifier(self)
         Self.shownDialogs[key] = self
         self.onClose = onClose
         fitHeight()
         if let host = host {
-            host.beginSheet(window) { [weak self] _ in self?.hasClosed() }
+            window.beginAsSheet(of: host) { [weak self] _ in self?.hasClosed() }
         } else {
             window.center()
             window.makeKeyAndOrderFront(nil)

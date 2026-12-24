@@ -59,6 +59,13 @@ jobs:
         run: |
           mkdir -p demo-screenshots
           swift build -c debug --product PaperlessMac
+          # Up to macOS 13 every view cuts off what lies outside of it, shadows too. Apps built for such a system
+          # still get that on newer ones, so the pictures show what macOS 10.15 does.
+          minimum="$(vtool -show-build .build/debug/PaperlessMac | awk '/minos/ { print $2; exit }')"
+          vtool -set-build-version macos "${minimum}" 13.3 -replace -output .build/PaperlessMac-old .build/debug/PaperlessMac
+          mv .build/PaperlessMac-old .build/debug/PaperlessMac
+          codesign --force --sign - .build/debug/PaperlessMac
+          vtool -show-build .build/debug/PaperlessMac
           .build/debug/PaperlessMac --render-demo-screenshots "$(pwd)/demo-screenshots"
           ls -la demo-screenshots
 

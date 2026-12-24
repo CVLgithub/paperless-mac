@@ -85,12 +85,12 @@ final class ConfirmDialog: DialogController {
     /// Waits for the answer. Only for closing a window or the app, which has to know it at once.
     static func askAndWait(_ question: Question, in host: NSWindow?) -> Answer {
         let dialog = ConfirmDialog(question)
-        guard let window = dialog.window else { return .cancel }
+        guard let window = dialog.window as? DialogPanel else { return .cancel }
         dialog.isBlocking = true
         dialog.fitHeight()
         // A window can hold only one sheet at a time.
         let parent = host?.isVisible == true && host?.attachedSheet == nil ? host : nil
-        if let parent = parent { parent.beginSheet(window, completionHandler: nil) } else { window.center() }
+        if let parent = parent { window.beginAsSheet(of: parent) } else { window.center() }
         NSApp.runModal(for: window)
         parent?.endSheet(window)
         window.orderOut(nil)

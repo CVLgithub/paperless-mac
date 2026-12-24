@@ -202,6 +202,8 @@ private final class PageStripCell: NSButton {
     private let picture = AspectFillTopImageView(cornerRadius: PageStripCell.radius)
     private let outline = CAShapeLayer()
     private let ring = CAShapeLayer()
+    /// Holds both lines above the page.
+    private let marks = NSView()
     private let number = NSTextField(labelWithString: "")
 
     init(pageSize: NSSize) {
@@ -221,7 +223,7 @@ private final class PageStripCell: NSButton {
         picture.frame = paperFrame
         paper.addSubview(picture)
 
-        let marks = NSView(frame: paperFrame)
+        marks.frame = paperFrame
         marks.wantsLayer = true
         for (shape, width) in [(ring, 3), (outline, 2)] as [(CAShapeLayer, CGFloat)] {
             shape.fillColor = nil
@@ -263,6 +265,11 @@ private final class PageStripCell: NSButton {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyColors()
+    }
+
+    override func layout() {
+        super.layout()
+        marks.letOverflow()
     }
 
     private func applyColors() {

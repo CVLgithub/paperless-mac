@@ -157,6 +157,7 @@ final class StudiumProblemCardView: NSView {
         guard bounds.width > 0 else { return }
         let needed = arrange(width: bounds.width)
         if let constraint = heightConstraint, abs(constraint.constant - needed) > 0.5 { constraint.constant = needed }
+        letOverflow()
         if bounds.size != lastShadowSize {
             lastShadowSize = bounds.size
             let radius = min(RedesignTheme.radiusMD, bounds.width / 2, bounds.height / 2)

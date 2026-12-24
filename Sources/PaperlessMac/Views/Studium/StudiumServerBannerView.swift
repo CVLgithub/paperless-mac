@@ -156,7 +156,9 @@ final class StudiumCardView: NSView {
 
     override func layout() {
         super.layout()
-        guard hasShadow, bounds.size != lastShadowSize else { return }
+        guard hasShadow else { return }
+        letOverflow()
+        guard bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
         let radius = min(cornerRadiusValue, bounds.width / 2, bounds.height / 2)
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)

@@ -389,7 +389,7 @@ final class GlassCapsule {
     /// Follows a new size.
     func placeEdge() {
         guard let view = view else { return }
-        view.letOverflow(by: GlassShadow.bar.margin)
+        view.letOverflow()
         edge.update(
             bounds: view.bounds, radius: radius, shadow: .bar, mode: GlassEnvironment.shared.mode,
             isDark: RedesignTheme.isDark(view.effectiveAppearance), isTinted: isTinted,

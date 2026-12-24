@@ -156,6 +156,7 @@ final class DashboardFigureButton: PlainButton {
             x += width + Self.gap
         }
         if isLink {
+            letOverflow()
             layer?.shadowPath = CGPath(
                 roundedRect: bounds, cornerWidth: min(cornerRadius, bounds.width / 2),
                 cornerHeight: min(cornerRadius, bounds.height / 2), transform: nil

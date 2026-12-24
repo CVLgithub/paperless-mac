@@ -44,7 +44,7 @@ final class FloatingSurfaceView: PresentableView {
     }
 
     private func placeEdge() {
-        letOverflow(by: shadowStyle.margin)
+        letOverflow()
         edge?.update(
             bounds: bounds, radius: cornerRadius, shadow: shadowStyle, mode: GlassEnvironment.shared.mode,
             isDark: RedesignTheme.isDark(effectiveAppearance), scale: window?.backingScaleFactor ?? 2

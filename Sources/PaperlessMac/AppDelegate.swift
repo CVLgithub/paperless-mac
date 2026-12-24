@@ -48,7 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let dirPath = screenshotOutputArgument() {
             let outputURL = URL(fileURLWithPath: dirPath, isDirectory: true)
             controller.captureDemoScreenshots(to: outputURL) { success in
-                exit(success ? 0 : 1)
+                ShadowCheck.report()
+                exit(success && ShadowCheck.isFine ? 0 : 1)
             }
             return
         }

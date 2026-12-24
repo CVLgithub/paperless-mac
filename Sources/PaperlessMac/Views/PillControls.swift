@@ -228,7 +228,9 @@ final class PillIconButton: RingButton, GlassControl {
     }
 
     private func updateShadowPathIfNeeded() {
-        guard shadow != nil, bounds.size != lastShadowSize else { return }
+        guard shadow != nil else { return }
+        letOverflow()
+        guard bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(buttonHeight / 2, bounds.width / 2, bounds.height / 2)
@@ -391,7 +393,9 @@ final class PillTextButton: RingButton, GlassControl {
     }
 
     private func updateShadowPathIfNeeded() {
-        guard shadow != nil, bounds.size != lastShadowSize else { return }
+        guard shadow != nil else { return }
+        letOverflow()
+        guard bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
         let radius = min(buttonHeight / 2, bounds.width / 2, bounds.height / 2)
@@ -543,7 +547,9 @@ final class SurfacePillGroupView: NSView, GlassControl {
     }
 
     private func placeShadow() {
-        guard shadow != nil, bounds.size != lastShadowSize, bounds.width > 0, bounds.height > 0 else { return }
+        guard shadow != nil else { return }
+        letOverflow()
+        guard bounds.size != lastShadowSize, bounds.width > 0, bounds.height > 0 else { return }
         lastShadowSize = bounds.size
         let radius = min(pillHeight / 2, bounds.width / 2, bounds.height / 2)
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
@@ -867,6 +873,7 @@ final class PillSearchField: NSView, NSTextFieldDelegate, GlassControl {
 
     override func layout() {
         super.layout()
+        if shadow != nil { letOverflow() }
         guard bounds.size != lastLayoutSize else { return }
         lastLayoutSize = bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
@@ -916,6 +923,7 @@ final class PillSearchField: NSView, NSTextFieldDelegate, GlassControl {
                 lastLayoutSize = .zero
             }
             RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
+            letOverflow()
             if bounds.width > 0, bounds.height > 0, bounds.size != lastLayoutSize {
                 lastLayoutSize = bounds.size
                 let radius = min(pillHeight / 2, bounds.width / 2, bounds.height / 2)
@@ -1430,6 +1438,7 @@ final class BadgeIconButton: RingButton, GlassControl {
             )
         }
         capsule?.placeEdge()
+        if shadow != nil { letOverflow() }
         guard capsule == nil, bounds.size != lastShadowSize else { return }
         lastShadowSize = bounds.size
         guard bounds.width > 0, bounds.height > 0 else { return }
@@ -1496,6 +1505,7 @@ final class BadgeIconButton: RingButton, GlassControl {
             )
             layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
             RedesignTheme.Shadow.pill.apply(to: layer, appearance: appearance)
+            letOverflow()
             if bounds.width > 0, bounds.height > 0, bounds.size != lastShadowSize {
                 lastShadowSize = bounds.size
                 let radius = min(buttonSize / 2, bounds.width / 2, bounds.height / 2)
@@ -1786,6 +1796,7 @@ final class CircularCheckboxButton: RingButton {
             height: Self.checkIconSize
         ))
         if checkIcon.frame != iconFrame { checkIcon.frame = iconFrame }
+        if surfaceStyle == .onDocumentSheet { circleView.letOverflow() }
     }
 
     override func updateTrackingAreas() {
@@ -1940,6 +1951,7 @@ final class CircularEyeButton: RingButton {
         ))
         if iconView.frame != iconFrame { iconView.frame = iconFrame }
 
+        if style == .cardOverlay { discView.letOverflow() }
         if style == .cardOverlay, discView.bounds.size != lastShadowSize {
             lastShadowSize = discView.bounds.size
             let r = discView.bounds.width / 2

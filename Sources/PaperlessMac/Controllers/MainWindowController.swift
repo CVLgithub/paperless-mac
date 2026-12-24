@@ -1778,6 +1778,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Lets the window server take a picture: PDFKit draws in layers that `cacheDisplay` cannot see.
     static func capture(_ arguments: [String], to file: URL) {
+        if let number = arguments.last.flatMap({ Int($0) }), let window = NSApp.window(withWindowNumber: number) {
+            ShadowCheck.look(at: window.contentView, place: file.lastPathComponent)
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         process.arguments = ["-x"] + arguments + [file.path]
@@ -3108,6 +3111,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             rootView.layoutSubtreeIfNeeded()
             // The frame view also contains the window buttons.
             let target: NSView = rootView.superview ?? rootView
+            ShadowCheck.look(at: rootView, place: filename)
             guard let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) else { return }
             target.cacheDisplay(in: target.bounds, to: rep)
             if let png = rep.representation(using: .png, properties: [:]) {

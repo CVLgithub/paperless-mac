@@ -23,7 +23,7 @@ final class FocusRing {
         CATransaction.setDisableActions(true)
         // AppKit cuts off what lies outside of a view; the ring has to be seen there.
         if layer.masksToBounds { layer.masksToBounds = false }
-        (layer.delegate as? NSView)?.letOverflow(by: Self.width)
+        (layer.delegate as? NSView)?.letOverflow()
         let ring = self.ring ?? makeRing()
         if ring.superlayer !== layer { layer.addSublayer(ring) }
         let outline = rect.insetBy(dx: -Self.width / 2, dy: -Self.width / 2)
@@ -67,6 +67,10 @@ class RingButton: NSButton {
         super.init(frame: frameRect)
         focusRingType = .none
         wantsLayer = true
+        // Without a border the system may fill the whole rectangle while the button is pressed. The buttons are round.
+        if let cell = cell as? NSButtonCell {
+            cell.highlightsBy = cell.highlightsBy.subtracting([.changeGrayCellMask, .changeBackgroundCellMask])
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
