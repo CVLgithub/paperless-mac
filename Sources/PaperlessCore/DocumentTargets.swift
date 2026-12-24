@@ -64,6 +64,14 @@ public enum DocumentText {
         }
     }
 
+    /// Asked before documents go to the trash.
+    public static func trashQuestion(_ count: Int, notDeletable: Int = 0) -> String {
+        joined([
+            "Möchtest du \(Self.count(count)) in den Papierkorb verschieben?",
+            "Du kannst \(count == 1 ? "es" : "sie") dort wiederherstellen.", leftOut(notDeletable: notDeletable)
+        ])
+    }
+
     public static func onlyReadable(_ count: Int) -> String {
         count == 1 ? "Du darfst dieses Dokument nur ansehen." : "Du darfst diese Dokumente nur ansehen."
     }
@@ -74,7 +82,7 @@ public enum DocumentText {
     }
 }
 
-// MARK: - Tag, Correspondent, Type
+// MARK: - Tag, Correspondent, Type, Path and Inbox
 
 /// One detail that is given to documents, or taken from them.
 public enum DocumentAssignment: Equatable {
@@ -82,6 +90,8 @@ public enum DocumentAssignment: Equatable {
     case removeTag(Int)
     case correspondent(Int?)
     case documentType(Int?)
+    case storagePath(Int?)
+    case leaveInbox(InboxTags)
 
     public var method: DocumentBulkEditMethod {
         switch self {
@@ -89,6 +99,8 @@ public enum DocumentAssignment: Equatable {
         case .removeTag: return .removeTag
         case .correspondent: return .setCorrespondent
         case .documentType: return .setDocumentType
+        case .storagePath: return .setStoragePath
+        case .leaveInbox: return .modifyTags
         }
     }
 
@@ -97,6 +109,8 @@ public enum DocumentAssignment: Equatable {
         case .addTag(let id), .removeTag(let id): return ["tag": .int(id)]
         case .correspondent(let id): return ["correspondent": id.map { .int($0) } ?? .null]
         case .documentType(let id): return ["document_type": id.map { .int($0) } ?? .null]
+        case .storagePath(let id): return ["storage_path": id.map { .int($0) } ?? .null]
+        case .leaveInbox(let tags): return tags.bulkRemoval
         }
     }
 
@@ -108,6 +122,8 @@ public enum DocumentAssignment: Equatable {
         case .addTag, .removeTag: return nil
         case .correspondent(let id): return DocumentPatch(correspondent: field(id))
         case .documentType(let id): return DocumentPatch(documentType: field(id))
+        case .storagePath(let id): return DocumentPatch(storagePath: field(id))
+        case .leaveInbox(let tags): return tags.finishing(DocumentPatch())
         }
     }
 
@@ -117,6 +133,8 @@ public enum DocumentAssignment: Equatable {
         case .removeTag(let id): return document.tags?.contains(id) != true
         case .correspondent(let id): return document.correspondent == id
         case .documentType(let id): return document.documentType == id
+        case .storagePath(let id): return document.storagePath == id
+        case .leaveInbox(let tags): return !tags.contain(document)
         }
     }
 
@@ -125,8 +143,13 @@ public enum DocumentAssignment: Equatable {
         targets.changeable.filter { !isDone(for: $0) }
     }
 
+    /// The documents that something would change for if they were not only there to be looked at.
+    public func lockedCount(in targets: DocumentTargets) -> Int {
+        targets.documents.filter { $0.isReadOnly && !isDone(for: $0) }.count
+    }
+
     /// - Parameters:
-    ///   - name: Of the tag, the correspondent or the type; not needed for taking one away.
+    ///   - name: Of the tag, the correspondent, the type or the path; not needed for taking one away.
     ///   - count: The documents it is changed for.
     public func doneMessage(name: String, count: Int, readOnly: Int = 0) -> String {
         let change: String
@@ -136,6 +159,8 @@ public enum DocumentAssignment: Equatable {
         case .removeTag: change = count == 1 ? "Tag „\(name)“ entfernt." : "Tag „\(name)“ bei \(documents) entfernt."
         case .correspondent(let id): change = Self.changed("Korrespondent", id == nil ? nil : name, count)
         case .documentType(let id): change = Self.changed("Dokumenttyp", id == nil ? nil : name, count)
+        case .storagePath(let id): change = Self.changed("Speicherpfad", id == nil ? nil : name, count)
+        case .leaveInbox: change = "\(DocumentText.count(count)) aus dem Posteingang genommen."
         }
         return DocumentText.joined([change, DocumentText.leftOut(readOnly: readOnly)])
     }
@@ -148,6 +173,7 @@ public enum DocumentAssignment: Equatable {
     /// Why there is nothing to do.
     public func nothingToDo(for targets: DocumentTargets, name: String) -> (text: String, isError: Bool) {
         guard targets.readOnlyCount < targets.count else { return (DocumentText.onlyReadable(targets.count), true) }
+        if let locked = DocumentText.leftOut(readOnly: lockedCount(in: targets)) { return (locked, true) }
         let subject = targets.isSeveral ? "Die Dokumente haben" : "Das Dokument hat"
         switch self {
         case .addTag: return ("\(subject) das Tag „\(name)“ schon.", false)
@@ -156,6 +182,10 @@ public enum DocumentAssignment: Equatable {
             return (id == nil ? "\(subject) keinen Korrespondenten." : "\(subject) den Korrespondenten „\(name)“ schon.", false)
         case .documentType(let id):
             return (id == nil ? "\(subject) keinen Dokumenttyp." : "\(subject) den Dokumenttyp „\(name)“ schon.", false)
+        case .storagePath(let id):
+            return (id == nil ? "\(subject) keinen Speicherpfad." : "\(subject) den Speicherpfad „\(name)“ schon.", false)
+        case .leaveInbox:
+            return (targets.isSeveral ? "Die Dokumente sind nicht im Posteingang." : "Das Dokument ist nicht im Posteingang.", false)
         }
     }
 }

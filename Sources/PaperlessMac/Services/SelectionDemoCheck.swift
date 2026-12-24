@@ -170,6 +170,11 @@ final class SelectionDemoCheck {
             }),
             (0.8, {
                 self.check("nothing in the trash", self.ids.allSatisfy { self.document($0) != nil })
+                self.views.bulkBar.assign(.storagePath(4))
+            }),
+            (0.8, {
+                self.check("the bar sets the path", self.ids.allSatisfy { self.document($0)?.storagePath == 4 })
+                self.check("the bar is ready again", self.views.bulkBar.demoCanAct)
                 let all = self.state.customFields
                 self.fields = self.state.documentActions.editCustomFields(of: self.state.documentActions.selection, in: self.window)
                 for field in all where field.id == 1 || field.id == 2 { self.fields?.addForDemo(field, text: field.id == 1 ? "zwölf" : nil) }

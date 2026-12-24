@@ -3,10 +3,11 @@ import XCTest
 
 final class DocumentTargetsTests: XCTestCase {
     private func document(
-        _ id: Int, tags: [Int]? = nil, correspondent: Int? = nil, type: Int? = nil, isReadOnly: Bool = false, owner: Int? = nil
+        _ id: Int, tags: [Int]? = nil, correspondent: Int? = nil, type: Int? = nil, path: Int? = nil, isReadOnly: Bool = false,
+        owner: Int? = nil
     ) -> PaperlessDocument {
         PaperlessDocument(
-            id: id, correspondent: correspondent, documentType: type, title: "Dokument \(id)", tags: tags,
+            id: id, correspondent: correspondent, documentType: type, storagePath: path, title: "Dokument \(id)", tags: tags,
             userCanChange: !isReadOnly, owner: owner
         )
     }
@@ -41,6 +42,17 @@ final class DocumentTargetsTests: XCTestCase {
         XCTAssertEqual(DocumentTargets([document(2, owner: 6)]).deletable(by: 5).map { $0.id }, [2], "Bei einem entscheidet der Server.")
     }
 
+    func testTheQuestionBeforeTheTrashNamesWhatStays() {
+        XCTAssertEqual(
+            DocumentText.trashQuestion(1), "Möchtest du 1 Dokument in den Papierkorb verschieben? Du kannst es dort wiederherstellen."
+        )
+        XCTAssertEqual(
+            DocumentText.trashQuestion(3, notDeletable: 2),
+            "Möchtest du 3 Dokumente in den Papierkorb verschieben? Du kannst sie dort wiederherstellen. "
+                + "2 Dokumente darfst du nicht löschen, sie bleiben, wo sie sind."
+        )
+    }
+
     // MARK: - Assigning
 
     func testAssignmentsAreSentTheWayTheServerExpectsThem() {
@@ -51,6 +63,40 @@ final class DocumentTargetsTests: XCTestCase {
         XCTAssertEqual(DocumentAssignment.correspondent(nil).parameters, ["correspondent": .null])
         XCTAssertEqual(DocumentAssignment.documentType(nil).parameters, ["document_type": .null])
         XCTAssertEqual(DocumentAssignment.documentType(3).method, .setDocumentType)
+        XCTAssertEqual(DocumentAssignment.storagePath(2).method, .setStoragePath)
+        XCTAssertEqual(DocumentAssignment.storagePath(2).parameters, ["storage_path": .int(2)])
+        XCTAssertEqual(DocumentAssignment.storagePath(nil).parameters, ["storage_path": .null])
+        XCTAssertEqual(DocumentAssignment.storagePath(nil).patch, DocumentPatch(storagePath: .null))
+    }
+
+    private let inbox = InboxTags([Tag(id: 1, name: "Eingang", isInboxTag: true), Tag(id: 2, name: "Muster")])
+
+    func testLeavingTheInboxTouchesNoOtherTag() {
+        let leaving = DocumentAssignment.leaveInbox(inbox)
+        XCTAssertEqual(leaving.method, .modifyTags)
+        XCTAssertEqual(leaving.parameters, ["add_tags": .array([]), "remove_tags": .array([.int(1)])])
+        XCTAssertEqual(leaving.patch, DocumentPatch(removeInboxTags: .value(true)), "Keine Liste der Tags.")
+    }
+
+    func testALockedDocumentDoesNotKeepTheOthersInTheInbox() {
+        let leaving = DocumentAssignment.leaveInbox(inbox)
+        let targets = DocumentTargets([
+            document(1, tags: [1, 2]), document(2, tags: [1], isReadOnly: true), document(3, tags: [2]),
+            document(4, tags: [2], isReadOnly: true)
+        ])
+        XCTAssertEqual(leaving.pending(in: targets).map { $0.id }, [1])
+        XCTAssertEqual(leaving.lockedCount(in: targets), 1, "Nummer 4 ist gar nicht im Posteingang.")
+        XCTAssertEqual(
+            leaving.doneMessage(name: "", count: 1, readOnly: 1),
+            "1 Dokument aus dem Posteingang genommen. 1 Dokument darfst du nur ansehen, es bleibt, wie es ist."
+        )
+
+        let rest = leaving.nothingToDo(for: DocumentTargets(Array(targets.documents[1...])), name: "")
+        XCTAssertEqual(rest.text, "1 Dokument darfst du nur ansehen, es bleibt, wie es ist.")
+        XCTAssertTrue(rest.isError)
+        let outside = leaving.nothingToDo(for: DocumentTargets([document(3, tags: [2])]), name: "")
+        XCTAssertEqual(outside.text, "Das Dokument ist nicht im Posteingang.")
+        XCTAssertFalse(outside.isError)
     }
 
     func testOnlyTagsAreNeverSentAsAWholeList() {
@@ -69,6 +115,8 @@ final class DocumentTargetsTests: XCTestCase {
         XCTAssertEqual(DocumentAssignment.correspondent(8).pending(in: targets).map { $0.id }, [1, 4])
         XCTAssertEqual(DocumentAssignment.correspondent(nil).pending(in: targets).map { $0.id }, [2])
         XCTAssertEqual(DocumentAssignment.documentType(nil).pending(in: targets).map { $0.id }, [])
+        XCTAssertEqual(DocumentAssignment.storagePath(6).pending(in: targets).map { $0.id }, [1, 2, 4])
+        XCTAssertEqual(DocumentAssignment.storagePath(6).pending(in: DocumentTargets([document(1, path: 6)])), [])
     }
 
     func testMessagesNameTheChangeAndWhatWasLeftOut() {
@@ -80,6 +128,9 @@ final class DocumentTargetsTests: XCTestCase {
         XCTAssertEqual(DocumentAssignment.removeTag(4).doneMessage(name: "Muster", count: 2), "Tag „Muster“ bei 2 Dokumenten entfernt.")
         XCTAssertEqual(DocumentAssignment.correspondent(1).doneMessage(name: "Beispiel", count: 1), "Korrespondent „Beispiel“ gesetzt.")
         XCTAssertEqual(DocumentAssignment.documentType(nil).doneMessage(name: "", count: 5), "Dokumenttyp bei 5 Dokumenten entfernt.")
+        XCTAssertEqual(
+            DocumentAssignment.storagePath(1).doneMessage(name: "Ablage", count: 2), "Speicherpfad „Ablage“ bei 2 Dokumenten gesetzt."
+        )
     }
 
     func testTellsWhyNothingHappens() {
@@ -89,6 +140,12 @@ final class DocumentTargetsTests: XCTestCase {
         let answer = DocumentAssignment.addTag(4).nothingToDo(for: done, name: "Muster")
         XCTAssertEqual(answer.text, "Die Dokumente haben das Tag „Muster“ schon.")
         XCTAssertFalse(answer.isError)
+
+        let allLocked = DocumentTargets([document(1, isReadOnly: true), document(2, tags: [4], isReadOnly: true)])
+        XCTAssertEqual(DocumentAssignment.addTag(4).nothingToDo(for: allLocked, name: "").text, "Du darfst diese Dokumente nur ansehen.")
+        let mixed = DocumentAssignment.addTag(4).nothingToDo(for: DocumentTargets([done.documents[0], readOnly.documents[0]]), name: "")
+        XCTAssertEqual(mixed.text, "1 Dokument darfst du nur ansehen, es bleibt, wie es ist.")
+        XCTAssertTrue(mixed.isError)
     }
 
     // MARK: - Menu

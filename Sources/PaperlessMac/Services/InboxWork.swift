@@ -11,8 +11,6 @@ final class InboxWork {
     /// How it ended, what had been done until then, and the list that was shown.
     private var last: (ending: InboxEnding, run: InboxRun, list: Int)?
     private var openedAt: TimeInterval = 0
-    /// Documents that are on their way out of the inbox without being open.
-    private var leavingIDs: Set<Int> = []
 
     /// The search has begun or ended.
     var onSearchChange: (() -> Void)?
@@ -87,7 +85,6 @@ final class InboxWork {
         run = InboxRun()
         search = nil
         last = nil
-        leavingIDs = []
     }
 
     /// As it is seen, from top to bottom.
@@ -175,24 +172,7 @@ final class InboxWork {
         if let document = state.openDocument, !state.inboxTags.contain(document) { state.closeDocumentDetail() }
     }
 
-    // MARK: - Without Opening
-
-    func canTakeOut(_ document: PaperlessDocument) -> Bool {
-        state.inboxTags.contain(document) && !document.isReadOnly
-    }
-
-    /// From the menu of a card or a row.
-    func takeOut(_ document: PaperlessDocument) {
-        guard canTakeOut(document), leavingIDs.insert(document.id).inserted else { return }
-        state.patchDocument(id: document.id, patch: state.inboxTags.finishing(DocumentPatch())) { [weak self] result in
-            guard let self = self else { return }
-            self.leavingIDs.remove(document.id)
-            switch result {
-            case .success: self.state.showToast("„\(document.displayTitle)“ ist nicht mehr im Posteingang.")
-            case .failure(let error): self.report(error)
-            }
-        }
-    }
+    // MARK: - Errors
 
     func report(_ error: PaperlessAPIError) {
         switch error {

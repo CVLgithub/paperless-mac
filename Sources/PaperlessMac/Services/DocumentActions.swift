@@ -4,6 +4,9 @@ import PaperlessCore
 /// What the menu of a card or a row, dragging onto the sidebar and the bar below the list do with documents.
 /// Changes only go through `AppState`, like all others. Main thread only.
 final class DocumentActions {
+    /// Told when something goes out to the server and when the answer is there.
+    typealias BusyHandler = (Bool) -> Void
+
     private unowned let state: AppState
     /// What is on its way to the server already: a second click asks for nothing new.
     private var running: Set<String> = []
@@ -50,7 +53,7 @@ final class DocumentActions {
         onDragEnd?()
     }
 
-    // MARK: - Tag, Correspondent, Type
+    // MARK: - Tag, Correspondent, Type, Path and Inbox
 
     var canChangeDocuments: Bool { state.hasPermission("change_document") }
 
@@ -59,11 +62,14 @@ final class DocumentActions {
         case .addTag(let id), .removeTag(let id): return state.tag(for: id)?.name
         case .correspondent(let id): return id.map { state.correspondentName(for: $0) } ?? ""
         case .documentType(let id): return id.map { state.documentTypeName(for: $0) } ?? ""
+        case .storagePath(let id): return id.map { state.storagePathName(for: $0) } ?? ""
+        case .leaveInbox: return ""
         }
     }
 
-    func assign(_ assignment: DocumentAssignment, to targets: DocumentTargets) {
+    func assign(_ assignment: DocumentAssignment, to targets: DocumentTargets, onBusy: BusyHandler? = nil) {
         let targets = current(targets)
+        guard targets.count > 0 else { return }
         guard let name = name(of: assignment) else {
             state.showToast("Diesen Eintrag gibt es nicht mehr.", isError: true)
             return
@@ -75,9 +81,9 @@ final class DocumentActions {
             state.showToast(reason.0, isError: reason.1)
             return
         }
-        let done = assignment.doneMessage(name: name, count: documents.count, readOnly: targets.readOnlyCount)
+        let done = assignment.doneMessage(name: name, count: documents.count, readOnly: assignment.lockedCount(in: targets))
         let ids = documents.map { $0.id }
-        guard let end = begin("\(assignment) \(ids)") else { return }
+        guard let end = begin("\(assignment) \(ids)", onBusy) else { return }
         if documents.count == 1, let patch = assignment.patch {
             state.patchDocument(id: ids[0], patch: patch) { [weak self] result in
                 end()
@@ -95,9 +101,13 @@ final class DocumentActions {
     }
 
     /// - Returns: To be called when it is over; nothing if the same is running already.
-    private func begin(_ key: String) -> (() -> Void)? {
+    private func begin(_ key: String, _ onBusy: BusyHandler? = nil) -> (() -> Void)? {
         guard running.insert(key).inserted else { return nil }
-        return { [weak self] in self?.running.remove(key) }
+        onBusy?(true)
+        return { [weak self] in
+            self?.running.remove(key)
+            onBusy?(false)
+        }
     }
 
     /// - Parameter completion: Gets what went wrong; that is not told yet.
@@ -116,7 +126,7 @@ final class DocumentActions {
     }
 
     /// The server has only accepted it so far; `AppState` tells when it is done.
-    private func tellAccepted(_ running: String, done: String) {
+    func tellAccepted(_ running: String, done: String) {
         state.showToast(state.isDemoMode ? done : running)
     }
 
@@ -156,28 +166,23 @@ final class DocumentActions {
         }
     }
 
-    // MARK: - Inbox and Trash
+    // MARK: - Inbox
 
-    func canTakeOutOfInbox(_ targets: DocumentTargets) -> Bool { targets.documents.contains(where: state.inbox.canTakeOut) }
-
-    func takeOutOfInbox(_ targets: DocumentTargets) {
-        guard targets.isSeveral else { return targets.documents.forEach(state.inbox.takeOut) }
-        let inboxDocuments = current(targets).documents.filter(state.inboxTags.contain)
-        let ids = inboxDocuments.filter { !$0.isReadOnly }.map { $0.id }
-        guard !ids.isEmpty, let end = begin("inbox \(ids)") else { return }
-        let done = DocumentText.joined([
-            "\(DocumentText.count(ids.count)) aus dem Posteingang genommen.",
-            DocumentText.leftOut(readOnly: inboxDocuments.count - ids.count)
-        ])
-        edit(ids, .modifyTags, state.inboxTags.bulkRemoval, done: done) { [weak self] error in
-            end()
-            if let error = error { self?.report(error, several: ids.count > 1) }
-        }
+    func canTakeOutOfInbox(_ targets: DocumentTargets) -> Bool {
+        canChangeDocuments && !DocumentAssignment.leaveInbox(state.inboxTags).pending(in: targets).isEmpty
     }
 
-    /// Asks before several documents go, like the bar below the list.
-    func moveToTrash(_ targets: DocumentTargets, in host: NSWindow?) {
+    func takeOutOfInbox(_ targets: DocumentTargets, onBusy: BusyHandler? = nil) {
+        assign(.leaveInbox(state.inboxTags), to: targets, onBusy: onBusy)
+    }
+
+    // MARK: - Trash
+
+    /// Asks before several documents go.
+    /// - Parameter asksForOne: The bar below the list also asks for a single one: nobody clicked on the document itself.
+    func moveToTrash(_ targets: DocumentTargets, in host: NSWindow?, asksForOne: Bool = false, onBusy: BusyHandler? = nil) {
         let targets = current(targets)
+        guard targets.count > 0 else { return }
         let documents = state.hasPermission("delete_document") ? targets.deletable(by: state.deletingUserID) : []
         guard let first = documents.first else {
             state.showToast(
@@ -185,37 +190,46 @@ final class DocumentActions {
             )
             return
         }
-        guard targets.isSeveral else { return moveToTrash(first) }
+        let isSeveral = targets.isSeveral
+        guard isSeveral || asksForOne else { return moveToTrash(first, onBusy) }
 
-        let count = documents.count, text = DocumentText.count(count)
-        let leftOut = DocumentText.leftOut(notDeletable: targets.count - count)
         let account = state.sessionEpoch.current
         ConfirmDialog.ask(ConfirmDialog.Question(
             title: "In den Papierkorb verschieben?",
-            message: DocumentText.joined([
-                "Möchtest du \(text) in den Papierkorb verschieben? Du kannst sie dort wiederherstellen.", leftOut
-            ]),
+            message: DocumentText.trashQuestion(documents.count, notDeletable: targets.count - documents.count),
             confirmTitle: "In den Papierkorb", isDestructive: true
         ), in: host) { [weak self] answer in
             guard let self = self, answer == .confirm, self.state.sessionEpoch.isCurrent(account) else { return }
-            let done = "\(text) in den Papierkorb verschoben."
-            self.state.performBulkDelete(of: documents.map { $0.id }, done: done) { [weak self] result in
-                switch result {
-                case .success:
-                    self?.tellAccepted("\(text) \(count == 1 ? "wird" : "werden") in den Papierkorb verschoben …", done: done)
-                case .failure(let error): self?.report(error, several: true)
-                }
+            if isSeveral { self.moveToTrash(documents, onBusy) } else { self.moveToTrash(first, onBusy) }
+        }
+    }
+
+    private func moveToTrash(_ documents: [PaperlessDocument], _ onBusy: BusyHandler?) {
+        let ids = documents.map { $0.id }, text = DocumentText.count(ids.count)
+        guard let end = begin("trash \(ids)", onBusy) else { return }
+        let done = "\(text) in den Papierkorb verschoben."
+        state.performBulkDelete(of: ids, done: done) { [weak self] result in
+            end()
+            switch result {
+            case .success:
+                self?.tellAccepted("\(text) \(ids.count == 1 ? "wird" : "werden") in den Papierkorb verschoben …", done: done)
+            case .failure(let error): self?.report(error, several: true)
             }
         }
     }
 
-    private func moveToTrash(_ document: PaperlessDocument) {
-        guard let end = begin("trash \(document.id)") else { return }
+    private func moveToTrash(_ document: PaperlessDocument, _ onBusy: BusyHandler?) {
+        guard let end = begin("trash \(document.id)", onBusy) else { return }
+        let wasChecked = state.selectedDocumentIDs.contains(document.id)
         state.deleteDocument(id: document.id) { [weak self] result in
             end()
+            guard let self = self else { return }
             switch result {
-            case .success: self?.state.showToast("„\(document.displayTitle)“ in den Papierkorb verschoben.")
-            case .failure(let error): self?.state.inbox.report(error)
+            case .success:
+                self.state.showToast("„\(document.displayTitle)“ in den Papierkorb verschoben.")
+                // With the last checked document the selection is over, as after moving several.
+                if wasChecked, self.state.selectedDocumentIDs.isEmpty { self.state.setSelectionMode(false) }
+            case .failure(let error): self.state.inbox.report(error)
             }
         }
     }

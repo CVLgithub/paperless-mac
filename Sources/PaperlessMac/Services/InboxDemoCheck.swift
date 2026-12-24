@@ -147,10 +147,11 @@ final class InboxDemoCheck {
                 self.state.selectDestination(.allDocuments)
             }),
             (0.8, {
-                let back = self.state.documents.filter(self.state.inbox.canTakeOut)
+                let actions = self.state.documentActions
+                let back = self.state.documents.filter { actions.canTakeOutOfInbox(DocumentTargets([$0])) }
                 self.check("two are back", back.count == 2 && self.state.inboxCount == 2, "\(back.count), \(self.state.inboxCount)")
                 guard back.count == 2 else { return }
-                self.state.inbox.takeOut(back[0])
+                actions.takeOutOfInbox(DocumentTargets([back[0]]))
                 self.state.toggleDocumentSelection(back[1].id)
                 self.views.bulkBar().takeOutOfInbox()
             }),
