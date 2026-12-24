@@ -229,6 +229,7 @@ final class PreviewWindowController: NSWindowController,
     private var hasExplainedStart = false
     /// The pages move without anybody turning them.
     private var isRearranging = false
+    private lazy var endWatcher = DocumentEndWatcher(pdfView) { [weak self] in self?.pdfPageOrScaleChanged() }
     private var frameKeeper: WindowFrameKeeper?
 
     // Viewer & Editor state
@@ -1163,6 +1164,7 @@ final class PreviewWindowController: NSWindowController,
         hasExplainedStart = true
         mark?.open(page: start ?? 1, of: document.pageCount)
         bookmark = mark
+        endWatcher.begin()
         arrive()
     }
 
@@ -1228,7 +1230,13 @@ final class PreviewWindowController: NSWindowController,
     }
     func toggleOutlineForDemo() { outlineClicked() }
     func openSectionForDemo(_ row: Int) { openSection(row) }
-    func pressHintForDemo() { resumeHint.view.button.performClick(nil) }
+    /// The end of the document with pages so low that the last one stays below the middle.
+    func showEndForDemo() {
+        pdfView.autoScales = false
+        pdfView.scaleFactor = 0.35
+        guard let document = pdfView.document, let last = document.page(at: document.pageCount - 1) else { return }
+        pdfView.go(to: PDFDestination(page: last, at: Self.topLeft(of: last)))
+    }
     func leaveEditModeForDemo() { if isInEditMode { leaveEditMode() } }
 
     // MARK: - Lazy Editor UI Setup (Only created on first click of "Bearbeiten")

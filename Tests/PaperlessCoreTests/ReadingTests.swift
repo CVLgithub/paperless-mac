@@ -239,13 +239,19 @@ final class ReadingTests: XCTestCase {
 
     func testLastPageCountsBesideTheOneBefore() {
         // 1 · 2 3 · 4 5
-        XCTAssertEqual(TwoPageLayout.pageRead(current: 4, of: 5, isTwoUp: true), 5)
-        XCTAssertEqual(TwoPageLayout.pageRead(current: 2, of: 5, isTwoUp: true), 2)
-        XCTAssertEqual(TwoPageLayout.pageRead(current: 1, of: 5, isTwoUp: true), 1)
-        XCTAssertEqual(TwoPageLayout.pageRead(current: 4, of: 5, isTwoUp: false), 4)
+        XCTAssertEqual(TwoPageLayout.pageRead(current: 4, of: 5, isTwoUp: true, isAtEnd: false), 5)
+        XCTAssertEqual(TwoPageLayout.pageRead(current: 2, of: 5, isTwoUp: true, isAtEnd: false), 2)
+        XCTAssertEqual(TwoPageLayout.pageRead(current: 1, of: 5, isTwoUp: true, isAtEnd: false), 1)
+        XCTAssertEqual(TwoPageLayout.pageRead(current: 4, of: 5, isTwoUp: false, isAtEnd: false), 4)
         // 1 · 2 3 · 4
-        XCTAssertEqual(TwoPageLayout.pageRead(current: 4, of: 4, isTwoUp: true), 4)
-        XCTAssertEqual(TwoPageLayout.pageRead(current: 2, of: 4, isTwoUp: true), 2)
+        XCTAssertEqual(TwoPageLayout.pageRead(current: 4, of: 4, isTwoUp: true, isAtEnd: false), 4)
+        XCTAssertEqual(TwoPageLayout.pageRead(current: 2, of: 4, isTwoUp: true, isAtEnd: false), 2)
+    }
+
+    func testTheEndInViewIsTheLastPage() {
+        // Slides are so low that the last one stays below the middle of the view.
+        XCTAssertEqual(TwoPageLayout.pageRead(current: 46, of: 48, isTwoUp: false, isAtEnd: true), 48)
+        XCTAssertEqual(TwoPageLayout.pageRead(current: 44, of: 48, isTwoUp: true, isAtEnd: true), 48)
     }
 
     func testTwoPagesAreRememberedForAllDocuments() {

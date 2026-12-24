@@ -94,6 +94,7 @@ final class DocumentViewerView: NSView {
     /// The pages are in their place; before that the page in view says nothing.
     private var isReading = false
     private let resumeHint = ResumeHint()
+    private lazy var endWatcher = DocumentEndWatcher(pdfView) { [weak self] in self?.pageOrScaleChanged() }
 
     init(cornerRadius: CGFloat = GlassRadius.stage) {
         super.init(frame: .zero)
@@ -379,6 +380,7 @@ final class DocumentViewerView: NSView {
         fadeOutPlaceholder(over: document.page(at: 0))
         bookmark?.open(page: start ?? 1, of: count)
         if let page = pdfView.pageRead { bookmark?.arrive(at: page, of: count) }
+        endWatcher.begin()
         isReading = true
         pageOrScaleChanged()
         if let start = start, explainsStart { resumeHint.show(page: start) }

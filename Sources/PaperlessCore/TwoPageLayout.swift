@@ -11,9 +11,10 @@ public enum TwoPageLayout {
         pageCount > 2 && width >= narrowestWidth
     }
 
-    /// PDFKit names the left one of two pages. Whoever sees the last page beside it is at the end.
-    /// Pages count from 1.
-    public static func pageRead(current page: Int, of pageCount: Int, isTwoUp: Bool) -> Int {
+    /// PDFKit names the page in the middle and the left one of two. Whoever sees the end below it or the last
+    /// page beside it is done all the same. Pages count from 1.
+    public static func pageRead(current page: Int, of pageCount: Int, isTwoUp: Bool, isAtEnd: Bool) -> Int {
+        if isAtEnd { return pageCount }
         guard isTwoUp, page > 1 else { return page }
         let right = page % 2 == 0 ? page + 1 : page
         return right >= pageCount ? pageCount : page

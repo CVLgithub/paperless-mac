@@ -1968,6 +1968,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                     let buttons = reader.demoReadingButtons
                     check("buttons with matches at \(width)", buttons.fits && buttons.outline == (width >= 880), "\(buttons)")
                 }
+                other.setContentSize(NSSize(width: 900, height: 700))
+                reader.showEndForDemo()
+            }),
+            (0.4, {
+                check("read to the end", markedPage() == pages && self.state.reading.history.mark(for: long.id)?.isStarted == false,
+                      "\(markedPage() ?? 0), \(String(describing: pdfWindow?.demoReading))")
                 PreviewWindowManager.shared.closeAll()
                 pdfWindow = nil
                 self.state.selectDestination(.dashboard)

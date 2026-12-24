@@ -40,7 +40,17 @@ extension PDFView {
 
     /// How far somebody has read, from 1.
     var pageRead: Int? {
-        currentPageNumber.map { TwoPageLayout.pageRead(current: $0, of: document?.pageCount ?? 1, isTwoUp: isTwoUp) }
+        currentPageNumber.map {
+            TwoPageLayout.pageRead(current: $0, of: document?.pageCount ?? 1, isTwoUp: isTwoUp, isAtEnd: isAtEnd)
+        }
+    }
+
+    /// The lower edge of the last page is in view.
+    var isAtEnd: Bool {
+        guard let document = document, document.pageCount > 0,
+              let last = document.page(at: document.pageCount - 1) else { return false }
+        let frame = convert(last.bounds(for: displayBox), from: last)
+        return isFlipped ? frame.maxY <= bounds.maxY + 2 : frame.minY >= bounds.minY - 2
     }
 
     /// One page below the other, or two side by side with the first one alone. The page in view stays.
@@ -63,5 +73,47 @@ extension PDFView {
             go(to: page)
         }
         return currentPageNumber
+    }
+}
+
+/// Tells when scrolling reaches the end of a document or leaves it. PDFKit is silent about it: with low
+/// pages, such as slides, the last one never gets to the middle of the view.
+final class DocumentEndWatcher {
+    private weak var view: PDFView?
+    private weak var clip: NSClipView?
+    private let onChange: () -> Void
+    private var observer: NSObjectProtocol?
+    private var isAtEnd = false
+    private var size = NSSize.zero
+
+    init(_ view: PDFView, onChange: @escaping () -> Void) {
+        self.view = view
+        self.onChange = onChange
+    }
+
+    deinit { observer.map(NotificationCenter.default.removeObserver) }
+
+    /// Whenever a document has just been shown.
+    func begin() {
+        guard let view = view, let clip = view.documentView?.enclosingScrollView?.contentView else { return }
+        isAtEnd = view.isAtEnd
+        size = clip.bounds.size
+        guard clip !== self.clip else { return }
+        observer.map(NotificationCenter.default.removeObserver)
+        self.clip = clip
+        clip.postsBoundsChangedNotifications = true
+        observer = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
+        ) { [weak self] _ in self?.scrolled() }
+    }
+
+    private func scrolled() {
+        guard let view = view, let clip = clip else { return }
+        let now = view.isAtEnd, isSameSize = clip.bounds.size == size
+        size = clip.bounds.size
+        guard now != isAtEnd else { return }
+        isAtEnd = now
+        // Another size of the window is not scrolling.
+        if isSameSize { onChange() }
     }
 }
