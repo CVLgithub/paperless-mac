@@ -65,25 +65,25 @@ final class DemoPDFGenerator {
         return max(1, count > 10 ? min(count, 48) : min(count, 5))
     }
 
-    /// Chapters of a long document, with the page and how far down they begin.
-    private static let chapters: [(title: String, page: Int, isPart: Bool)] = [
-        ("Überblick", 1, false), ("Einzelheiten", 2, false), ("Beispiele", 3, true), ("Tabellen", 5, true),
-        ("Anlagen", 7, false), ("Erste Anlage", 8, true), ("Zweite Anlage", 10, true)
-    ]
-
-    private static func addingOutline(to data: Data) -> Data {
-        guard let document = PDFDocument(data: data) else { return data }
-        let root = PDFOutline()
-        for chapter in chapters {
-            guard let page = document.page(at: chapter.page - 1) else { continue }
-            let item = PDFOutline()
-            item.label = chapter.title
-            // The parts begin at the heading of their page, the chapters with the page.
-            item.destination = PDFDestination(page: page, at: NSPoint(x: 0, y: chapter.isPart ? 730 : 842))
-            let parent = chapter.isPart ? root.child(at: root.numberOfChildren - 1) ?? root : root
-            parent.insertChild(item, at: parent.numberOfChildren)
+    /// Chapters of a long document. The parts in them begin at the heading of their page.
+    private static let chapters: [OutlineBranch] = {
+        func line(_ title: String, _ page: Int, y: CGFloat = 842, isOpen: Bool = false, _ parts: [OutlineBranch] = []) -> OutlineBranch {
+            OutlineBranch(
+                title: title, isOpen: isOpen,
+                target: .page(page - 1, point: CGPoint(x: 0, y: y), zoom: kPDFDestinationUnspecifiedValue), children: parts
+            )
         }
-        document.outlineRoot = root
+        return [
+            line("Überblick", 1),
+            line("Einzelheiten", 2, isOpen: true, [line("Beispiele", 3, y: 730), line("Tabellen", 5, y: 730)]),
+            line("Anlagen", 7, [line("Erste Anlage", 8, y: 730), line("Zweite Anlage", 10, y: 730)])
+        ]
+    }()
+
+    private static func addingOutline(to data: Data, title: String) -> Data {
+        guard let document = PDFDocument(data: data) else { return data }
+        document.setOutline(chapters)
+        document.documentAttributes = [PDFDocumentAttribute.titleAttribute: title]
         return document.dataRepresentation() ?? data
     }
 
@@ -268,6 +268,6 @@ final class DemoPDFGenerator {
         }
 
         ctx.closePDF()
-        return pageCount > 10 ? Self.addingOutline(to: data as Data) : data as Data
+        return pageCount > 10 ? Self.addingOutline(to: data as Data, title: document.displayTitle) : data as Data
     }
 }

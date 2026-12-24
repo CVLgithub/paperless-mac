@@ -1832,6 +1832,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let pages = DemoPDFGenerator.pageCount(of: long)
         var viewer: DocumentViewerView { detailVC.demoViewer }
         var pdfWindow: PreviewWindowController?
+        var isWritten = false, wrongFiles: [String] = []
         var failures: [String] = []
 
         func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
@@ -1984,6 +1985,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.dashboardVC.demoOpenedSection?.demoLinkButton.performClick(nil)
                 check("emptied", self.dashboardVC.demoOpenedSection == nil && self.state.reading.history.recentIDs.isEmpty)
                 self.state.selectDestination(.allDocuments)
+                OutlineDemoCheck.run(long, state: self.state) {
+                    wrongFiles = $0
+                    isWritten = true
+                }
+            }),
+            (2, {}),
+            (0, {
+                check("written files", isWritten)
+                failures += wrongFiles.map { "Saving: \($0)" }
             })
         ]
 

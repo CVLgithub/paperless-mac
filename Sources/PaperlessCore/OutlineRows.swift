@@ -24,7 +24,7 @@ public enum OutlineRows {
     public static let limit = 3000
     /// Deeper lines are not moved in any further, so that their text keeps some room.
     public static let deepestIndent = 4
-    private static let deepestLevel = 12
+    static let deepestLevel = 12
 
     /// All lines from top to bottom, or none at all if they lead nowhere.
     public static func flatten<Node>(

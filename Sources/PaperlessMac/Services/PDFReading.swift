@@ -24,7 +24,7 @@ extension PDFDocument {
     }
 }
 
-private extension PDFOutline {
+extension PDFOutline {
     var children: [PDFOutline] { (0..<numberOfChildren).compactMap { child(at: $0) } }
 }
 

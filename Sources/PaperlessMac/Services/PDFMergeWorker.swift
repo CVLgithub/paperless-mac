@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import PaperlessCore
 
 /// Puts several files together to one PDF on its own queue: PDFKit objects must not be used by several
 /// threads at once. The sources are only mapped and the result is a file, so long documents do not fill
@@ -82,13 +83,18 @@ final class PDFMergeWorker {
 
     private static func merge(_ sources: [PDFDocument], isCancelled: () -> Bool) -> Outcome? {
         let output = PDFDocument()
+        var outline: [OutlineBranch] = []
         for source in sources {
+            let first = output.pageCount
             for index in 0..<source.pageCount {
                 if isCancelled() { return nil }
                 guard let page = autoreleasepool(invoking: { source.page(at: index)?.copy() as? PDFPage }) else { return .failed }
                 output.insert(page, at: output.pageCount)
             }
+            let places = Dictionary(uniqueKeysWithValues: (0..<source.pageCount).map { ($0, first + $0) })
+            outline += OutlineBranch.placed(source.outlineBranches(), at: places)
         }
+        output.setOutline(outline)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("paperless-merge-\(UUID().uuidString).pdf")
         // Read again as the server will: what is shown is what is sent.
         guard output.write(to: file), !isCancelled(), let document = PDFDocument(url: file),
