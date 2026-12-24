@@ -237,6 +237,8 @@ final class UndoWork {
     private struct UndoRun {
         let step: UndoStep
         let entry: Int
+        /// Something has gone out to the server.
+        var isSent = false
         /// The first problem is the one to tell.
         var problem: PaperlessAPIError?
 
@@ -270,7 +272,9 @@ final class UndoWork {
             state.showToast(report.text, isError: report.isError)
         } else {
             let reason = run.problem.map { " \($0.userMessage)" } ?? ""
-            state.showToast("Das ließ sich gerade nicht zurücksetzen.\(reason)", isError: true)
+            let result = run.isSent ? "Ob alles zurückgesetzt ist, lässt sich gerade nicht feststellen."
+                : "Das ließ sich gerade nicht zurücksetzen."
+            state.showToast(result + reason, isError: true)
         }
 
         let left = waiting
@@ -296,6 +300,7 @@ final class UndoWork {
                 let plan = UndoPlan(changes, now: documents, tree: tree, isConfirmed: run.step.state == .done)
                 if plan.isTooEarly { run.note(.http(status: 408, message: "")) }
                 guard !plan.requests.isEmpty else { return self.end(run, UndoReport(plan, after: documents)) }
+                run.isSent = true
                 self.send(plan.requests[...], run) { run in
                     // What counts is what the server has now, not what it has said.
                     self.load(ids, text: text) { after in
@@ -376,6 +381,7 @@ final class UndoWork {
             }
             let missing = ids.filter { !present.contains($0) }
             guard !missing.isEmpty else { return self.end(run, UndoReport(restoring: ids, alive: present)) }
+            run.isSent = true
             self.takeOutOfTrash([missing], run, requests: 0) { run in
                 self.findExisting(ids) { result in
                     var run = run

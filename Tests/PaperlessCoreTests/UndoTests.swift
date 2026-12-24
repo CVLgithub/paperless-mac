@@ -285,6 +285,13 @@ final class UndoPlanTests: XCTestCase {
         XCTAssertEqual(UndoReport(plan, after: byID(after)).text, "1 von 3 Dokumenten zurückgesetzt. Bei 2 wurde seitdem etwas geändert, das bleibt.")
     }
 
+    /// One of them may be below the tag that would be taken away, and nobody here could tell.
+    func testTagsThatCannotBeSeenKeepTheOthers() throws {
+        let changes = try XCTUnwrap(DocumentAction.bulk(.addTag, ["tag": .int(1)]).changes([document(1), document(2)], [tag(1)]))
+        let now = byID([document(1, tags: [1, 77]), document(2, tags: [1])])
+        XCTAssertEqual(UndoPlan(changes, now: now, tree: TagTree([tag(1)])).requests, [tagRequest([2], remove: [1])])
+    }
+
     /// Giving back a tag would give one above it that was not there.
     func testTagsThatWouldBringOthersOrAreGoneAreNotGiven() throws {
         let tags = [tag(1), tag(2, parent: 1), tag(5)]

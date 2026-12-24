@@ -59,6 +59,8 @@ public struct UndoPlan: Equatable {
         for case (.tag(let id), .putBack) in fates {
             if change.old[.tag(id)] == nil { removing.insert(id) } else { adding.insert(id) }
         }
+        // Tags this account may not see could be below any other.
+        if !tags.isSubset(of: tree.ids) { for id in removing { fates[.tag(id)] = .impossible } }
         // With a tag everything below it would go, also what somebody gave the document since.
         for id in removing where !tags.intersection(tree.withDescendants([id])).isSubset(of: removing) {
             fates[.tag(id)] = .changedSince

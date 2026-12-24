@@ -76,10 +76,32 @@ public struct DocumentDraft: Equatable {
             documentType: pick(\.documentType),
             storagePath: pick(\.storagePath),
             archiveSerialNumberText: pick(\.archiveSerialNumberText),
-            tags: pick(\.tags),
-            customFields: pick(\.customFields),
+            tags: mergedTags(sent: sent.tags, current: current.tags, server: server.tags),
+            customFields: mergedFields(sent: sent.customFields, current: current.customFields, server: server.customFields),
             content: pick(\.content)
         )
+    }
+
+    /// Tags are saved as a whole list. One that the server has got or lost in the meantime must not be undone by
+    /// another one that was picked here.
+    private static func mergedTags(sent: [Int], current: [Int], server: [Int]) -> [Int] {
+        guard current != sent else { return server }
+        let added = Set(current).subtracting(sent), removed = Set(sent).subtracting(current)
+        return Set(server).subtracting(removed).union(added).sorted()
+    }
+
+    /// The same for own fields, which stay in the order of the server.
+    private static func mergedFields(
+        sent: [CustomFieldInstance]?, current: [CustomFieldInstance]?, server: [CustomFieldInstance]?
+    ) -> [CustomFieldInstance]? {
+        guard current != sent else { return server }
+        guard let sent = sent, let current = current, let server = server else { return current }
+        func value(_ id: Int, in fields: [CustomFieldInstance]) -> AnyCodableValue? { fields.first { $0.field == id }?.value }
+        func isTouched(_ id: Int) -> Bool { value(id, in: sent) != value(id, in: current) }
+        let known = Set(server.map { $0.field })
+        return server.compactMap { field in
+            isTouched(field.field) ? current.first { $0.field == field.field } : field
+        } + current.filter { !known.contains($0.field) && isTouched($0.field) }
     }
 
     /// The custom fields to save. `nil` without a change, and as long as either side is unknown: saving
