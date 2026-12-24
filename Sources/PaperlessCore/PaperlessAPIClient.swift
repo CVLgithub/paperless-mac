@@ -117,14 +117,17 @@ final class RunningDownload {
     private let take: (_ file: URL?, _ answer: URLResponse?) -> Outcome
     private let completion: (Outcome) -> Void
     private var onAnswer: (() -> Void)?
+    private let onProgress: ((DownloadProgress) -> Void)?
     private var outcome: Outcome?
 
     init(
         take: @escaping (_ file: URL?, _ answer: URLResponse?) -> Outcome,
-        onAnswer: (() -> Void)?, completion: @escaping (Outcome) -> Void
+        onAnswer: (() -> Void)?, onProgress: ((DownloadProgress) -> Void)? = nil,
+        completion: @escaping (Outcome) -> Void
     ) {
         self.take = take
         self.onAnswer = onAnswer
+        self.onProgress = onProgress
         self.completion = completion
     }
 
@@ -132,6 +135,11 @@ final class RunningDownload {
     func answerBegins() {
         onAnswer?()
         onAnswer = nil
+    }
+
+    func receive(_ bytes: Int64, of expected: Int64) {
+        answerBegins()
+        onProgress?(DownloadProgress(bytesReceived: bytes, bytesExpected: expected))
     }
 
     func finish(file: URL, answer: URLResponse?) {
@@ -170,7 +178,7 @@ private final class TransferSessionDelegate: NSObject, URLSessionDownloadDelegat
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        download(of: downloadTask)?.answerBegins()
+        download(of: downloadTask)?.receive(totalBytesWritten, of: totalBytesExpectedToWrite)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -294,6 +302,11 @@ private struct BulkDocumentsBody: Encodable {
         case documents
         case fromWebui = "from_webui"
     }
+}
+
+private struct BulkDownloadBody: Encodable {
+    let documents: [Int]
+    let content: DownloadContent
 }
 
 private struct BulkRotateBody: Encodable {
@@ -1375,7 +1388,10 @@ public final class PaperlessAPIClient {
             if http.statusCode == 401 { self?.reportUnauthorized(request) }
             return Self.takeDownload(file, answer: http, knownTag: knownTag, to: destinationURL)
         }, onAnswer: onAnswer, completion: completion)
+        return start(download, with: request)
+    }
 
+    private func start(_ download: RunningDownload, with request: URLRequest) -> URLSessionDownloadTask {
         let task: URLSessionDownloadTask
         if let delegate = transferDelegate {
             // Only the delegate hears when the answer begins, and only without a completion handler.
@@ -1719,6 +1735,64 @@ public final class PaperlessAPIClient {
             ),
             completion: completion
         )
+    }
+
+    /// Loads several documents as one ZIP file. The server packs all of it before it sends the first byte.
+    /// It turns down the whole request if one of the documents is gone or may not be looked at.
+    /// - Parameters:
+    ///   - onProgress: Called often, on any thread, once the file begins to arrive.
+    ///   - completion: On any thread as well.
+    @discardableResult
+    public func downloadDocuments(
+        documentIds: [Int],
+        content: DownloadContent,
+        destinationURL: URL,
+        timeout: TimeInterval = 1800,
+        onProgress: ((DownloadProgress) -> Void)? = nil,
+        completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) -> URLSessionDownloadTask? {
+        let request: URLRequest
+        do {
+            request = try buildURLRequest(
+                method: .post,
+                path: "/api/documents/bulk_download/",
+                body: try encoder.encode(BulkDownloadBody(documents: documentIds, content: content)),
+                contentType: "application/json",
+                accept: Self.binaryAcceptHeader,
+                timeout: timeout
+            )
+        } catch let apiError as PaperlessAPIError {
+            completion(.failure(apiError))
+            return nil
+        } catch {
+            completion(.failure(.network(error.localizedDescription)))
+            return nil
+        }
+        let download = RunningDownload(take: { [weak self] file, answer in
+            guard let http = answer as? HTTPURLResponse else {
+                return .failure(.network("Dateien konnten nicht heruntergeladen werden."))
+            }
+            if http.statusCode == 401 { self?.reportUnauthorized(request) }
+            return Self.takeZipFile(file, answer: http, to: destinationURL)
+        }, onAnswer: nil, onProgress: onProgress, completion: { completion($0.map { _ in () }) })
+        return start(download, with: request)
+    }
+
+    /// Something between the app and the server may answer with a page of its own instead.
+    static func takeZipFile(
+        _ tempURL: URL?, answer: HTTPURLResponse, to destinationURL: URL
+    ) -> Result<Download, PaperlessAPIError> {
+        if (200..<300).contains(answer.statusCode), let file = tempURL, !isZipFile(file) {
+            return .failure(.parse("Der Server hat keine ZIP-Datei geschickt."))
+        }
+        return takeDownload(tempURL, answer: answer, knownTag: nil, to: destinationURL)
+    }
+
+    private static func isZipFile(_ file: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { handle.closeFile() }
+        let start = [UInt8](handle.readData(ofLength: 4))
+        return start == [0x50, 0x4B, 0x03, 0x04] || start == [0x50, 0x4B, 0x05, 0x06]
     }
 
     @discardableResult

@@ -18,6 +18,9 @@ public struct DocumentFields: Equatable {
     /// Documents that have got a new version.
     public static let versionInbox = DocumentFields(keys: [.id, .title, .modified, .versions])
 
+    /// Only which documents there are.
+    public static let ids = DocumentFields(keys: [.id])
+
     /// What decides which study events fit a document.
     public static let eventCandidates = DocumentFields(keys: [.id, .correspondent, .documentType, .tags, .created])
 
