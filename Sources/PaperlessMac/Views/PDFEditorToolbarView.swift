@@ -86,8 +86,10 @@ final class PDFEditorToolbarView: NSView {
     private let toolButtons = PDFEditorTool.allCases.map { PillGroupItemButton(icon: $0.icon, iconSize: 13.5) }
     private let swatches = PDFAnnotationColor.allCases.map { PDFEditorColorSwatchButton(color: $0) }
     private let colorStack = NSStackView()
+    /// How the next or the selected annotation looks: color and size together.
+    private let lookPill = SurfacePillGroupView(height: itemHeight)
     private let sizeButton = ChoiceButton(
-        style: .pill, placeholder: "–", allowsEmpty: false, accessibilityLabel: "Textgröße"
+        style: .inline, placeholder: "–", allowsEmpty: false, accessibilityLabel: "Textgröße"
     )
     private let deleteButton = PillIconButton(icon: .trash, title: nil, style: .surface, height: itemHeight, iconSize: 13)
     private let spinner = NSProgressIndicator()
@@ -142,19 +144,22 @@ final class PDFEditorToolbarView: NSView {
         colorStack.orientation = .horizontal
         colorStack.alignment = .centerY
         colorStack.spacing = 4
+        colorStack.edgeInsets = NSEdgeInsets(top: 0, left: 5, bottom: 0, right: 5)
+        lookPill.setAccessibilityLabel("Farbe und Textgröße")
         for swatch in swatches {
             swatch.target = self
             swatch.action = #selector(colorClicked(_:))
             colorStack.addArrangedSubview(swatch)
         }
-        leading.addArrangedSubview(colorStack)
+        lookPill.addItem(colorStack)
 
         sizeButton.onSelect = { [weak self] id in
             if let id = id { self?.onTextSize?(PDFTextNote.size(forChoice: id)) }
         }
         // The other controls must not move from one size to the next.
         sizeButton.widthAnchor.constraint(equalToConstant: 80).isActive = true
-        leading.addArrangedSubview(sizeButton)
+        lookPill.addItem(sizeButton)
+        leading.addArrangedSubview(lookPill)
 
         set(deleteButton, toolTip: "Ausgewählte Anmerkung löschen (⌫)", label: "Ausgewählte Anmerkung löschen",
             action: #selector(deleteClicked))
@@ -180,6 +185,10 @@ final class PDFEditorToolbarView: NSView {
         saveButton.action = #selector(saveClicked)
         saveButton.widthAnchor.constraint(equalToConstant: 86).isActive = true
         trailing.addArrangedSubview(saveButton)
+        // One button in two parts: only the outer ends are round.
+        trailing.setCustomSpacing(1, after: saveButton)
+        saveButton.layer?.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        moreButton.layer?.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
 
         set(moreButton, toolTip: "Weitere Arten zu sichern", label: "Weitere Arten zu sichern", action: #selector(moreClicked))
         moreButton.setAccessibilityRole(.menuButton)
@@ -222,6 +231,7 @@ final class PDFEditorToolbarView: NSView {
         }
         toolsPill.isEnabled = new.canEdit
 
+        lookPill.setIsHidden(new.color == nil && new.textSize == nil)
         colorStack.setIsHidden(new.color == nil)
         for swatch in swatches {
             swatch.isEnabled = new.canEdit
@@ -252,6 +262,7 @@ final class PDFEditorToolbarView: NSView {
         saveButton.setAccessibilityLabel(hasSplits ? "In \(new.partCount) Dokumente teilen" : "Als neue Version sichern")
         saveButton.isEnabled = new.canSave
         saveButton.style = new.canSave ? .primary : .neutral
+        moreButton.style = saveButton.style
         moreButton.isEnabled = new.canSave || new.canSaveAsNew
     }
 

@@ -124,7 +124,13 @@ final class PreviewWindowController: NSWindowController,
     private static let dragPagePasteboardType = NSPasteboard.PasteboardType("de.cvl.paperless-mac.pdf-page-indices")
     private static let sidebarThumbSize = NSSize(width: 220, height: 290)
     private static let editorSidebarWidth: CGFloat = 188
-    private static let viewStripHeight: CGFloat = 40
+    /// The bar is the title bar as well: the window buttons are in it.
+    private static let barHeight: CGFloat = 52
+    private static let viewStripHeight: CGFloat = 44
+    private static let barInset: CGFloat = 14
+    private static let readingSize = NSSize(width: 620, height: 480)
+    private static let editingSize = NSSize(width: 1000, height: 520)
+    private static let comfortableEditingWidth: CGFloat = 1080
 
     private static let loaderQueue = DispatchQueue(
         label: "de.cvl.paperless-mac.preview-loader",
@@ -143,10 +149,18 @@ final class PreviewWindowController: NSWindowController,
 
     // Main window chrome (always built)
     private let rootView = PreviewRootView()
-    private let toolbarView = NSView()
+    private let toolbarView = WindowDragView()
+    private let windowButtons = WindowButtonsView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    /// The first thing behind the window buttons, or at the edge in full screen.
+    private var barStart: NSLayoutConstraint?
     private let toolbarBottomLine = NSView()
 
-    // Page nav + Zoom: at the left of the toolbar, below the page while editing
+    /// Page, zoom and search, below the page. They stay where they are when the toolbar gets the tools.
+    private let viewStrip = NSView()
+    private let viewStripTopLine = NSView()
+
+    // Page nav + Zoom: at the left of the strip
     private let viewStack = NSStackView()
     private let pagePill = SurfacePillGroupView(height: 32)
     private let prevPageButton = PillGroupItemButton(icon: .chevronLeft, iconSize: 12)
@@ -159,7 +173,7 @@ final class PreviewWindowController: NSWindowController,
     private let zoomFitButton = PillGroupItemButton(icon: .fitPage, iconSize: 12)
     private let zoomLabel = NSTextField(labelWithString: "100 %")
 
-    // Search (B1) + Match nav: next to it
+    // Search (B1) + Match nav: at its right end
     private let searchStack = NSStackView()
     private let searchField = PillSearchField(placeholder: "Im PDF suchen", shortcutHint: "⌘F", height: 32)
     private let matchCountLabel = NSTextField(labelWithString: "")
@@ -177,11 +191,6 @@ final class PreviewWindowController: NSWindowController,
     private var editorToolbar: PDFEditorToolbarView?
     /// What is shown next to the save button.
     private var saveStatus: PDFEditorToolbarView.Status?
-    /// Takes over page, zoom and search while the toolbar holds the tools.
-    private let viewStrip = NSView()
-    private let viewStripTopLine = NSView()
-    private var viewStripHeightConstraint: NSLayoutConstraint?
-    private var viewControlConstraints: [NSLayoutConstraint] = []
     private let editorSidebarView = NSView()
     private let editorSidebarRightLine = NSView()
     private var editorSidebarWidthConstraint: NSLayoutConstraint?
@@ -189,6 +198,7 @@ final class PreviewWindowController: NSWindowController,
 
     // Lazy editor controls (populated in buildEditorUIIfNeeded)
     private var sidebarHeaderLine: NSView?
+    private var sidebarTitleLabel: NSTextField?
     private var sidebarInfoLabel: NSTextField?
     private var sidebarSelectAllButton: PillTextButton?
     private var sidebarRotateLeftButton: PillGroupItemButton?
@@ -346,15 +356,17 @@ final class PreviewWindowController: NSWindowController,
 
         let window = PreviewWindow(
             contentRect: NSRect(x: 0, y: 0, width: 880, height: 760),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         // X3: Strictly an independent macOS window — never tabbed or attached to the main window.
         window.tabbingMode = .disallowed
         window.collectionBehavior = [.fullScreenPrimary]
-        window.title = document.displayTitle
-        window.minSize = NSSize(width: 620, height: 480)
+        window.title = document.displayTitle // still used by the Window menu, Dock and Mission Control
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.minSize = Self.readingSize
         window.isReleasedWhenClosed = false
 
         super.init(window: window)
@@ -367,8 +379,10 @@ final class PreviewWindowController: NSWindowController,
         window.onRedo = { [weak self] in self?.performRedo() }
         window.canUndo = { [weak self] in self?.canUndo == true }
         window.canRedo = { [weak self] in self?.canRedo == true }
+        window.onEditedChange = { [weak self] in self?.windowButtons.isDocumentEdited = $0 }
 
         setupUI()
+        setFullScreenChrome(false)
         observePDFNotifications()
         loadDocumentFile()
     }
@@ -384,6 +398,7 @@ final class PreviewWindowController: NSWindowController,
     func updateDocumentMetadata(_ updated: PaperlessDocument) {
         paperlessDocument = updated
         window?.title = updated.displayTitle
+        showTitle()
     }
 
     func focusSearchField() {
@@ -713,11 +728,6 @@ final class PreviewWindowController: NSWindowController,
             window.setFrame(frame, display: true)
             window.layoutIfNeeded()
         }
-        func fits(_ bar: NSView) -> Bool {
-            let shown = bar.subviews.filter { !$0.isHidden && $0.bounds.height > 1 }.sorted { $0.frame.minX < $1.frame.minX }
-            return !bar.bounds.isEmpty && shown.allSatisfy { bar.bounds.contains($0.frame) }
-                && zip(shown, shown.dropFirst()).allSatisfy { $0.frame.maxX <= $1.frame.minX }
-        }
         var fullest = toolbar.state
         fullest.tool = .freeText
         fullest.color = .blue
@@ -728,7 +738,7 @@ final class PreviewWindowController: NSWindowController,
             fullest.status = status
             toolbar.show(fullest)
             window.layoutIfNeeded()
-            guard window.frame.width <= window.minSize.width, toolbar.demoFits, fits(toolbarView), fits(viewStrip) else {
+            guard window.frame.width <= window.minSize.width, toolbar.demoFits, demoBarsFit else {
                 return false
             }
         }
@@ -736,7 +746,36 @@ final class PreviewWindowController: NSWindowController,
         return !sidebar.bounds.isEmpty && sidebar.subviews.allSatisfy { sidebar.bounds.contains($0.frame) }
     }
 
+    /// Everything in the bar at the top and in the strip below the page is inside and beside each other.
+    private var demoBarsFit: Bool {
+        [toolbarView, viewStrip].allSatisfy { bar in
+            let shown = bar.subviews.filter { !$0.isHidden && $0.bounds.height > 1 }.sorted { $0.frame.minX < $1.frame.minX }
+            return !bar.bounds.isEmpty && shown.allSatisfy { bar.bounds.contains($0.frame) }
+                && zip(shown, shown.dropFirst()).allSatisfy { $0.frame.maxX <= $1.frame.minX }
+        }
+    }
+
+    /// The buttons of the app are there, those of the system are not, and nothing is above the bar.
+    var demoHasOwnTitleBar: Bool {
+        guard let window = window, let content = window.contentView else { return false }
+        window.layoutIfNeeded()
+        let bar = toolbarView.convert(toolbarView.bounds, to: nil)
+        return content.frame.height == window.frame.height && abs(bar.maxY - window.frame.height) < 1
+            && !windowButtons.isHidden && windowButtons.isDocumentEdited == window.isDocumentEdited
+            && [.closeButton, .miniaturizeButton, .zoomButton].allSatisfy { window.standardWindowButton($0)?.isHidden != false }
+    }
+
     // MARK: - NSWindowDelegate
+
+    private func setFullScreenChrome(_ isFullScreen: Bool) {
+        (window as? PreviewWindow)?.hidesSystemButtons = !isFullScreen
+        windowButtons.isHidden = isFullScreen
+        barStart?.constant = isFullScreen ? Self.barInset : 2 * Self.barInset + WindowButtonsView.size.width
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { setFullScreenChrome(true) }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { setFullScreenChrome(false) }
+    func windowDidExitFullScreen(_ notification: Notification) { setFullScreenChrome(false) }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         pdfView.commitText()
@@ -766,6 +805,17 @@ final class PreviewWindowController: NSWindowController,
         toolbarBottomLine.wantsLayer = true
         toolbarBottomLine.translatesAutoresizingMaskIntoConstraints = false
         toolbarView.addSubview(toolbarBottomLine)
+
+        windowButtons.translatesAutoresizingMaskIntoConstraints = false
+        toolbarView.addSubview(windowButtons)
+
+        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = RedesignTheme.textPrimary
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        toolbarView.addSubview(titleLabel)
+        showTitle()
 
         for stack in [viewStack, searchStack, rightToolbarStack] {
             stack.orientation = .horizontal
@@ -900,12 +950,13 @@ final class PreviewWindowController: NSWindowController,
         bodyContainer.addSubview(viewerContainer)
 
         viewStrip.wantsLayer = true
-        viewStrip.isHidden = true
         viewStrip.translatesAutoresizingMaskIntoConstraints = false
         viewerContainer.addSubview(viewStrip)
         viewStripTopLine.wantsLayer = true
         viewStripTopLine.translatesAutoresizingMaskIntoConstraints = false
         viewStrip.addSubview(viewStripTopLine)
+        viewStrip.addSubview(viewStack)
+        viewStrip.addSubview(searchStack)
 
         pdfView.displayMode = .singlePageContinuous
         pdfView.displaysPageBreaks = true
@@ -961,8 +1012,8 @@ final class PreviewWindowController: NSWindowController,
         let preferredSearchW = searchField.widthAnchor.constraint(equalToConstant: 196)
         preferredSearchW.priority = NSLayoutConstraint.Priority(rawValue: 260)
 
-        let stripH = viewStrip.heightAnchor.constraint(equalToConstant: 0)
-        viewStripHeightConstraint = stripH
+        let barStart = titleLabel.leadingAnchor.constraint(equalTo: toolbarView.leadingAnchor)
+        self.barStart = barStart
 
         let edSidebarW = editorSidebarView.widthAnchor.constraint(equalToConstant: 0)
         editorSidebarWidthConstraint = edSidebarW
@@ -971,14 +1022,23 @@ final class PreviewWindowController: NSWindowController,
             toolbarView.topAnchor.constraint(equalTo: rootView.topAnchor),
             toolbarView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
             toolbarView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
-            toolbarView.heightAnchor.constraint(equalToConstant: 48),
+            toolbarView.heightAnchor.constraint(equalToConstant: Self.barHeight),
+
+            windowButtons.leadingAnchor.constraint(equalTo: toolbarView.leadingAnchor, constant: Self.barInset),
+            windowButtons.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
+            windowButtons.widthAnchor.constraint(equalToConstant: WindowButtonsView.size.width),
+            windowButtons.heightAnchor.constraint(equalToConstant: WindowButtonsView.size.height),
+
+            barStart,
+            titleLabel.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: rightToolbarStack.leadingAnchor, constant: -12),
 
             toolbarBottomLine.leadingAnchor.constraint(equalTo: toolbarView.leadingAnchor),
             toolbarBottomLine.trailingAnchor.constraint(equalTo: toolbarView.trailingAnchor),
             toolbarBottomLine.bottomAnchor.constraint(equalTo: toolbarView.bottomAnchor),
             toolbarBottomLine.heightAnchor.constraint(equalToConstant: 1),
 
-            rightToolbarStack.trailingAnchor.constraint(equalTo: toolbarView.trailingAnchor, constant: -14),
+            rightToolbarStack.trailingAnchor.constraint(equalTo: toolbarView.trailingAnchor, constant: -Self.barInset),
             rightToolbarStack.centerYAnchor.constraint(equalTo: toolbarView.centerYAnchor),
 
             preferredSearchW,
@@ -1017,7 +1077,13 @@ final class PreviewWindowController: NSWindowController,
             viewStrip.leadingAnchor.constraint(equalTo: viewerContainer.leadingAnchor),
             viewStrip.trailingAnchor.constraint(equalTo: viewerContainer.trailingAnchor),
             viewStrip.bottomAnchor.constraint(equalTo: viewerContainer.bottomAnchor),
-            stripH,
+            viewStrip.heightAnchor.constraint(equalToConstant: Self.viewStripHeight),
+
+            viewStack.leadingAnchor.constraint(equalTo: viewStrip.leadingAnchor, constant: Self.barInset),
+            viewStack.centerYAnchor.constraint(equalTo: viewStrip.centerYAnchor),
+            searchStack.leadingAnchor.constraint(greaterThanOrEqualTo: viewStack.trailingAnchor, constant: 12),
+            searchStack.trailingAnchor.constraint(equalTo: viewStrip.trailingAnchor, constant: -Self.barInset),
+            searchStack.centerYAnchor.constraint(equalTo: viewStrip.centerYAnchor),
 
             viewStripTopLine.topAnchor.constraint(equalTo: viewStrip.topAnchor),
             viewStripTopLine.leadingAnchor.constraint(equalTo: viewStrip.leadingAnchor),
@@ -1027,7 +1093,7 @@ final class PreviewWindowController: NSWindowController,
             fallbackScrollView.topAnchor.constraint(equalTo: viewerContainer.topAnchor, constant: 12),
             fallbackScrollView.leadingAnchor.constraint(equalTo: viewerContainer.leadingAnchor, constant: 12),
             fallbackScrollView.trailingAnchor.constraint(equalTo: viewerContainer.trailingAnchor, constant: -12),
-            fallbackScrollView.bottomAnchor.constraint(equalTo: viewerContainer.bottomAnchor, constant: -12),
+            fallbackScrollView.bottomAnchor.constraint(equalTo: viewStrip.topAnchor, constant: -12),
 
             statusLabel.centerXAnchor.constraint(equalTo: viewerContainer.centerXAnchor),
             statusLabel.centerYAnchor.constraint(equalTo: viewerContainer.centerYAnchor),
@@ -1036,37 +1102,14 @@ final class PreviewWindowController: NSWindowController,
             retryButton.centerXAnchor.constraint(equalTo: viewerContainer.centerXAnchor)
         ])
 
-        placeViewControls(belowPage: false)
         applyColors()
         updatePageAndZoomStatus()
     }
 
-    /// Page, zoom and search are in the toolbar while reading. The tools of the editor need that room.
-    private func placeViewControls(belowPage: Bool) {
-        NSLayoutConstraint.deactivate(viewControlConstraints)
-        let bar = belowPage ? viewStrip : toolbarView
-        bar.addSubview(viewStack)
-        bar.addSubview(searchStack)
-        viewControlConstraints = [
-            viewStack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14),
-            viewStack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-            searchStack.leadingAnchor.constraint(greaterThanOrEqualTo: viewStack.trailingAnchor, constant: 12),
-            belowPage
-                ? searchStack.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -14)
-                : searchStack.trailingAnchor.constraint(equalTo: rightToolbarStack.leadingAnchor, constant: -8),
-            searchStack.centerYAnchor.constraint(equalTo: bar.centerYAnchor)
-        ]
-        NSLayoutConstraint.activate(viewControlConstraints)
-        viewStrip.isHidden = !belowPage
-        viewStripHeightConstraint?.constant = belowPage ? Self.viewStripHeight : 0
-        printButton.isHidden = belowPage
-    }
-
     // MARK: - Reading
 
-    /// For windows with less room the toolbar would be too narrow.
+    /// With less room the page would be too narrow next to a table of contents.
     private static let roomyWidth: CGFloat = 730
-    private static let roomyWidthWithMatches: CGFloat = 880
 
     private func setupReadingControls() {
         for (button, name, action) in [
@@ -1135,12 +1178,10 @@ final class PreviewWindowController: NSWindowController,
     @objc private func updateReadingControls() {
         guard !isCleared else { return }
         let width = rootView.bounds.width
-        let hasMatches = !matchCountLabel.isHidden || !matchNavPill.isHidden
         let isRoomy = !isInEditMode && width >= Self.roomyWidth
-        let hasButtons = isRoomy && (!hasMatches || width >= Self.roomyWidthWithMatches)
         let showsOutline = isRoomy && isOutlineOpen && !outline.isEmpty
 
-        outlineButton.setIsHidden(!hasButtons || outline.isEmpty)
+        outlineButton.setIsHidden(!isRoomy || outline.isEmpty)
         outlineButton.isActiveState = showsOutline
         outlineButton.setAccessibilityValue(showsOutline ? "Ein" : "Aus")
         outlineView.setIsHidden(!showsOutline)
@@ -1149,7 +1190,7 @@ final class PreviewWindowController: NSWindowController,
 
         canBeTwoUp = isRoomy && !pdfView.isHidden
             && TwoPageLayout.fits(width: width - outlineWidth, pageCount: pdfView.document?.pageCount ?? 0)
-        twoPagesButton.setIsHidden(!hasButtons || !canBeTwoUp)
+        twoPagesButton.setIsHidden(!canBeTwoUp)
         twoPagesButton.isActiveState = state.showsTwoPages
         twoPagesButton.setAccessibilityValue(state.showsTwoPages ? "Ein" : "Aus")
         let showsTwoPages = canBeTwoUp && state.showsTwoPages
@@ -1231,13 +1272,10 @@ final class PreviewWindowController: NSWindowController,
     var demoReading: (page: Int?, hint: String?, isTwoUp: Bool, lines: Int, currentLine: Int?) {
         (pdfView.currentPageNumber, resumeHint.isVisible ? resumeHint.view.text : nil, pdfView.isTwoUp, outline.count, outlineList.currentRow)
     }
-    /// Which of the two buttons are there, and whether the toolbar still has room for everything.
+    /// Which of the two buttons are there, and whether the bars still have room for everything.
     var demoReadingButtons: (outline: Bool, twoPages: Bool, fits: Bool) {
         window?.layoutIfNeeded()
-        let shown = toolbarView.subviews.filter { !$0.isHidden && $0.bounds.height > 1 }.sorted { $0.frame.minX < $1.frame.minX }
-        let fits = shown.allSatisfy { toolbarView.bounds.contains($0.frame) }
-            && zip(shown, shown.dropFirst()).allSatisfy { $0.frame.maxX <= $1.frame.minX }
-        return (!outlineButton.isHidden, !twoPagesButton.isHidden, fits)
+        return (!outlineButton.isHidden, !twoPagesButton.isHidden, demoBarsFit)
     }
     func toggleOutlineForDemo() { outlineClicked() }
     func openSectionForDemo(_ row: Int) { openSection(row) }
@@ -1279,6 +1317,17 @@ final class PreviewWindowController: NSWindowController,
         headerLine.translatesAutoresizingMaskIntoConstraints = false
         headerView.addSubview(headerLine)
         sidebarHeaderLine = headerLine
+
+        // The tools take the place of the title in the bar.
+        let titleLbl = NSTextField(labelWithString: "")
+        titleLbl.font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        titleLbl.textColor = RedesignTheme.textPrimary
+        titleLbl.lineBreakMode = .byTruncatingTail
+        titleLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLbl.translatesAutoresizingMaskIntoConstraints = false
+        headerView.addSubview(titleLbl)
+        sidebarTitleLabel = titleLbl
+        showTitle()
 
         let infoLbl = NSTextField(labelWithString: "Seiten")
         infoLbl.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
@@ -1354,9 +1403,13 @@ final class PreviewWindowController: NSWindowController,
             headerView.topAnchor.constraint(equalTo: editorSidebarView.topAnchor),
             headerView.leadingAnchor.constraint(equalTo: editorSidebarView.leadingAnchor),
             headerView.trailingAnchor.constraint(equalTo: editorSidebarView.trailingAnchor, constant: -1),
-            headerView.heightAnchor.constraint(equalToConstant: 66),
+            headerView.heightAnchor.constraint(equalToConstant: 92),
 
-            infoLbl.topAnchor.constraint(equalTo: headerView.topAnchor, constant: 8),
+            titleLbl.topAnchor.constraint(equalTo: headerView.topAnchor, constant: 10),
+            titleLbl.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 10),
+            titleLbl.trailingAnchor.constraint(lessThanOrEqualTo: headerView.trailingAnchor, constant: -10),
+
+            infoLbl.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
             infoLbl.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 10),
 
             selectAllBtn.centerYAnchor.constraint(equalTo: infoLbl.centerYAnchor),
@@ -1453,9 +1506,10 @@ final class PreviewWindowController: NSWindowController,
         let subtle = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         let sidebarBg = RedesignTheme.resolveCGColor(RedesignTheme.bgSidebarSolid, for: appearance)
 
-        toolbarView.layer?.backgroundColor = surface
+        // One ground for everything around the page; the white groups stand out on it.
+        toolbarView.layer?.backgroundColor = sidebarBg
         toolbarBottomLine.layer?.backgroundColor = subtle
-        viewStrip.layer?.backgroundColor = surface
+        viewStrip.layer?.backgroundColor = sidebarBg
         viewStripTopLine.layer?.backgroundColor = subtle
         editorSidebarView.layer?.backgroundColor = sidebarBg
         editorSidebarRightLine.layer?.backgroundColor = subtle
@@ -1536,12 +1590,14 @@ final class PreviewWindowController: NSWindowController,
         let page = currentPageIndex
         isInEditMode = true
         resumeHint.hide()
-        editToggleButton.style = .accentSoft
+        // Quiet, as saving is what stands out here.
+        editToggleButton.image = VectorIcons.icon(.check, size: 13, template: true)
         editToggleButton.setTitle("Fertig")
         editToggleButton.toolTip = "Bearbeiten beenden"
         editToggleButton.setAccessibilityLabel("Bearbeiten beenden")
         makeRoomForEditor()
-        placeViewControls(belowPage: true)
+        printButton.isHidden = true
+        titleLabel.isHidden = true
         showEditorToolbar()
         editorSidebarView.isHidden = false
         editorSidebarWidthConstraint?.constant = Self.editorSidebarWidth
@@ -1559,21 +1615,29 @@ final class PreviewWindowController: NSWindowController,
         NSLayoutConstraint.activate([
             toolbar.topAnchor.constraint(equalTo: toolbarView.topAnchor),
             toolbar.bottomAnchor.constraint(equalTo: toolbarView.bottomAnchor),
-            toolbar.leadingAnchor.constraint(equalTo: toolbarView.leadingAnchor, constant: 14),
+            toolbar.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             toolbar.trailingAnchor.constraint(equalTo: rightToolbarStack.leadingAnchor, constant: -8)
         ])
+    }
+
+    private func showTitle() {
+        for label in [titleLabel, sidebarTitleLabel].compactMap({ $0 }) {
+            label.setText(paperlessDocument.displayTitle)
+            label.toolTip = paperlessDocument.displayTitle
+        }
     }
 
     /// Page previews and tools need more width than reading.
     private func makeRoomForEditor() {
         guard let window = window else { return }
-        window.minSize = NSSize(width: 940, height: 520)
-        guard window.frame.width < 1040 else { return }
+        window.minSize = Self.editingSize
+        let width = Self.comfortableEditingWidth
+        guard window.frame.width < width else { return }
         var frame = window.frame
-        frame.origin.x -= (1040 - frame.width) / 2
-        frame.size.width = 1040
+        frame.origin.x -= (width - frame.width) / 2
+        frame.size.width = width
         if let visible = window.screen?.visibleFrame {
-            frame.size.width = max(940, min(frame.width, visible.width))
+            frame.size.width = max(window.minSize.width, min(frame.width, visible.width))
             frame.origin.x = max(visible.minX, min(frame.minX, visible.maxX - frame.width))
         }
         window.setFrame(frame, display: true, animate: !Motion.isReduced && window.isVisible)
@@ -1617,14 +1681,15 @@ final class PreviewWindowController: NSWindowController,
         interruptedUpload = nil
         saveStatus = nil
         window?.isDocumentEdited = false
-        window?.minSize = NSSize(width: 620, height: 480)
+        window?.minSize = Self.readingSize
 
         // Out of the window with it: it would keep the window as wide as the tools need.
         editorToolbar?.removeFromSuperview()
-        placeViewControls(belowPage: false)
+        printButton.isHidden = false
+        titleLabel.isHidden = false
         editorSidebarView.isHidden = true
         editorSidebarWidthConstraint?.constant = 0
-        editToggleButton.style = .surface
+        editToggleButton.image = VectorIcons.icon(.edit, size: 13.5, template: true)
         editToggleButton.setTitle("Bearbeiten")
         editToggleButton.toolTip = "PDF bearbeiten (Seiten und Anmerkungen)"
         editToggleButton.setAccessibilityLabel("PDF bearbeiten")
@@ -2977,6 +3042,25 @@ private final class PreviewWindow: NSWindow {
     var onRedo: (() -> Void)?
     var canUndo: (() -> Bool)?
     var canRedo: (() -> Bool)?
+    var onEditedChange: ((Bool) -> Void)?
+
+    /// The bar shows its own buttons. In full screen the originals slide in with the menu bar.
+    var hidesSystemButtons = false {
+        didSet { hideSystemButtons(hidesSystemButtons) }
+    }
+
+    override var isDocumentEdited: Bool {
+        didSet { onEditedChange?(isDocumentEdited) }
+    }
+
+    // The `perform…` variants simulate a click on the system buttons; don't depend on hidden ones.
+    override func performClose(_ sender: Any?) {
+        guard attachedSheet == nil else { NSSound.beep(); return }
+        if delegate?.windowShouldClose?(self) ?? true { close() }
+    }
+
+    override func performMiniaturize(_ sender: Any?) { miniaturize(sender) }
+    override func performZoom(_ sender: Any?) { zoom(sender) }
 
     // The window is where the menu's undo: and redo: end up. What was typed into a focused text
     // field comes first, then the changes to the document.

@@ -2127,10 +2127,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             (0.9, {
                 guard let reader = pdfWindow, let other = reader.window else { return }
                 check("matches", reader.currentSearchMatchCount > 1)
-                for width in [other.minSize.width, 730, 879, 880] {
+                for width in [other.minSize.width, 729, 730, 880] {
                     other.setFrame(NSRect(origin: other.frame.origin, size: NSSize(width: width, height: 600)), display: true)
                     let buttons = reader.demoReadingButtons
-                    check("buttons with matches at \(width)", buttons.fits && buttons.outline == (width >= 880), "\(buttons)")
+                    check("buttons with matches at \(width)", buttons.fits && buttons.outline == (width >= 730), "\(buttons)")
                 }
                 other.setContentSize(NSSize(width: 900, height: 700))
             }),
@@ -2223,6 +2223,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 editor.enterEditModeForDemo()
                 check("enters clean", editor.isInEditMode && !editor.hasUnsavedChanges && editor.window?.isDocumentEdited == false)
                 check("toolbar fits", editor.demoToolbarFits)
+                check("own title bar", editor.demoHasOwnTitleBar)
             }),
             (0.4, {
                 guard let editor = controller else { return }
@@ -2257,6 +2258,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 editor.selectPagesForDemo([0])
                 editor.performDemoPageAction(.toggleSplit)
                 check("edited", editor.hasUnsavedChanges && editor.window?.isDocumentEdited == true)
+                check("dot in the close button", editor.demoHasOwnTitleBar)
                 check("two parts", editor.editorSplitPartCount == 2)
             }),
             (0.9, {
@@ -3605,9 +3607,7 @@ private final class EscHandlingWindow: NSWindow {
     /// The sidebar shows its own buttons. In full screen the originals slide in with the menu bar.
     var hidesSystemButtons = false {
         didSet {
-            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                standardWindowButton(type)?.isHidden = hidesSystemButtons
-            }
+            hideSystemButtons(hidesSystemButtons)
         }
     }
 

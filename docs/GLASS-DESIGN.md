@@ -31,6 +31,10 @@ Kein Glas haben: Karten, Listen, Filterleiste, Seiten für Einstellungen, Aufgab
 das Terminpanel im Kalender, das PDF-Fenster (bis auf seinen Toast) und das Anmeldefenster. Auf Seiten, die erst unter der Topbar
 beginnen, sind deren Gruppen deckend: Dahinter gäbe es nichts zu sehen.
 
+Das PDF-Fenster hat wie das Hauptfenster keine Titelleiste von macOS: Eine Leiste (52 hoch) trägt Fensterknöpfe,
+Titel und Knöpfe, beim Bearbeiten statt des Titels die Werkzeuge. Seite, Zoom und Suche liegen immer unter
+der Seite. Beide Leisten und die Seitenleiste haben denselben ruhigen Grund, `bgSidebarSolid`.
+
 ### Anzahl der Materialien
 
 Erlaubt sind höchstens fünf `NSVisualEffectView` gleichzeitig. Die Demo-Prüfung `checkGlass` zählt nach.

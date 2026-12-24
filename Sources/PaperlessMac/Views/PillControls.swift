@@ -495,6 +495,7 @@ final class SurfacePillGroupView: NSView, GlassControl {
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = spacing
+        stack.detachesHiddenViews = true
         stack.edgeInsets = NSEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.onLayout = { [weak self] in self?.placeMarker(animated: false) }

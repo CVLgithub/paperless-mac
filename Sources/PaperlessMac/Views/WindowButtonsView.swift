@@ -1,6 +1,6 @@
 import AppKit
 
-/// Close, minimise and zoom for the sidebar header.
+/// Close, minimise and zoom for the sidebar header and the bar of the PDF window.
 /// Drawn by the app: AppKit moves its own buttons back on every title bar layout, and copies of them
 /// behave differently between macOS versions. The originals are hidden and only return in full screen.
 final class WindowButtonsView: NSView {
@@ -8,6 +8,10 @@ final class WindowButtonsView: NSView {
 
     private let buttons = TrafficLightButton.Kind.allCases.map { TrafficLightButton(kind: $0) }
     private var tracking: NSTrackingArea?
+    /// A dot in the close button, as in every window with unsaved changes.
+    var isDocumentEdited = false {
+        didSet { if isDocumentEdited != oldValue { redrawButtons() } }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -121,7 +125,12 @@ private final class TrafficLightButton: NSButton {
             NSColor(white: 0, alpha: 0.25).setFill()
             circle.fill()
         }
-        if showsSymbol { drawSymbol() }
+        if showsSymbol {
+            drawSymbol()
+        } else if kind == .close, (superview as? WindowButtonsView)?.isDocumentEdited == true {
+            NSColor(white: 0, alpha: 0.55).setFill()
+            NSBezierPath(ovalIn: NSRect(x: bounds.midX - 2, y: bounds.midY - 2, width: 4, height: 4)).fill()
+        }
     }
 
     private func drawSymbol() {
@@ -151,6 +160,13 @@ private final class TrafficLightButton: NSButton {
 }
 
 extension NSWindow {
+    /// For windows with a `WindowButtonsView`.
+    func hideSystemButtons(_ isHidden: Bool) {
+        for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            standardWindowButton(type)?.isHidden = isHidden
+        }
+    }
+
     /// Replaces the missing title bar: drag to move, double-click as chosen in System Preferences.
     func handleTitleBarMouseDown(_ event: NSEvent) {
         guard event.clickCount == 2 else {
