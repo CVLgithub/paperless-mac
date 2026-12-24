@@ -505,6 +505,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func observeState() {
+        state.inbox.onEnding = { [weak self] in self?.tellInboxEnding($0) }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(stateDidChange),
@@ -638,6 +639,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         detailVC.saveCurrentDocument()
     }
 
+    /// The page of the open document, as long as no other window has the keyboard.
+    var pageForKeys: DocumentDetailViewController? {
+        state.openDocument != nil && pageViews[.detail] != nil && window?.isKeyWindow == true ? detailVC : nil
+    }
+
+    private func tellInboxEnding(_ ending: InboxEnding) {
+        let question = ConfirmDialog.Question(
+            title: ending.title, message: ending.message, confirmTitle: ending.offer?.title ?? "Fertig",
+            cancelTitle: ending.offer == nil ? nil : "Fertig", icon: .checkCircle
+        )
+        ConfirmDialog.ask(question, in: window) { [weak self] answer in
+            if answer == .confirm, let offer = ending.offer { self?.state.inbox.accept(offer) }
+        }
+    }
+
     /// Buttons in the header that belong to the open document (D9).
     private func perform(_ action: DetailAction, from button: NSView) {
         guard let document = state.openDocument, pageViews[.detail] != nil else { return }
@@ -733,7 +749,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static let topBarIgnores: StateChange = [.badges, .trash, .counters, .studium]
     private static let documentsIgnore: StateChange = [.tasks, .uploads, .trash, .counters, .studium]
     private static let detailIgnores: StateChange = [
-        .selection, .listStatus, .badges, .counters, .tasks, .uploads, .trash, .versionInbox
+        .selection, .listStatus, .badges, .tasks, .uploads, .trash, .versionInbox
     ]
     private static let otherPagesIgnore: StateChange = [.selection, .badges, .uploads, .versionInbox]
     /// Its cards show badges.
@@ -2661,6 +2677,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
+    private func inboxDemoViews(snap: @escaping (String) -> Void) -> InboxDemoCheck.Views {
+        InboxDemoCheck.Views(
+            page: { self.detailVC }, startButton: { self.dashboardVC.inboxButton }, bulkBar: { self.bulkActionBar }, snap: snap
+        )
+    }
+
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
         guard let window = window else {
             completion(false)
@@ -2818,9 +2840,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                             state: self.state, window: window, quickLook: self.quickLook,
                                                                                             outputDirectory: outputDirectory
                                                                                         ).run { quickLookRight in
-                                                                                            completion(
-                                                                                                isRight && step7Right && areKeysRight && glassRight && quickLookRight
-                                                                                            )
+                                                                                            InboxDemoCheck(
+                                                                                                state: self.state, window: window,
+                                                                                                views: self.inboxDemoViews(snap: snap),
+                                                                                                outputDirectory: outputDirectory
+                                                                                            ).run { inboxRight in
+                                                                                                completion(
+                                                                                                    isRight && step7Right && areKeysRight && glassRight
+                                                                                                        && quickLookRight && inboxRight
+                                                                                                )
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }

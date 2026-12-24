@@ -175,6 +175,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let fileMenu = NSMenu(title: "Ablage")
         fileMenu.addItem(withTitle: "Dokumente hochladen…", action: #selector(uploadDocuments), keyEquivalent: "u")
         fileMenu.addItem(withTitle: "Sichern", action: #selector(saveCurrentDocument), keyEquivalent: "s")
+        fileMenu.addItem(withTitle: "Erledigt und nächstes öffnen", action: #selector(finishInboxDocument), keyEquivalent: "\r")
+        let skipItem = NSMenuItem(title: "Überspringen", action: #selector(skipInboxDocument), keyEquivalent: "\r")
+        skipItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(skipItem)
         fileMenu.addItem(withTitle: "PDF exportieren…", action: #selector(exportCurrentDocument), keyEquivalent: "e")
         fileMenu.addItem(withTitle: "Drucken…", action: #selector(printCurrentDocument), keyEquivalent: "p")
         fileMenu.addItem(.separator())
@@ -320,6 +324,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(saveCurrentDocument):
             if let preview = activePreviewController { return preview.canSave }
             return hasOpenDocument && (mainWindowController?.canSaveCurrentDocument == true) && !isBlocked
+        case #selector(finishInboxDocument), #selector(skipInboxDocument):
+            return mainWindowController?.pageForKeys?.canGoOnInInbox == true && !isBlocked
         case #selector(exportCurrentDocument):
             if let preview = activePreviewController { return preview.canExport }
             return hasOpenDocument && !isBlocked
@@ -388,6 +394,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         mainWindowController?.saveCurrentDocument()
     }
+    @objc private func finishInboxDocument() { mainWindowController?.pageForKeys?.finishInboxDocument() }
+    @objc private func skipInboxDocument() { mainWindowController?.pageForKeys?.skipInboxDocument() }
     @objc private func printCurrentDocument() {
         if let preview = activePreviewController {
             preview.printDocument()
