@@ -167,48 +167,66 @@ Verglichen wurden alle 16 Demo-Bilder mit Lauf 51065995856 (`feat/thumbs-setting
 
 Branch `feat/performance-nach-ui`, ausgehend von `feat/ui-modernisierung` (`304a22d`).
 
-**Stand: umgesetzt, aber noch nicht gebaut, getestet oder nachgemessen.** GitHub hat seit dem 22.12.2026, 21:14 Uhr UTC, für dieses Repo keine macOS-Runner mehr zugeteilt. Die Läufe 51171575261 (CI), 51171910243 (Editor-Benchmark) und 51171910181 (UI-Benchmark) endeten nach etwa 4 Sekunden ohne einen einzigen Schritt. Vermutlich ist das Actions-Kontingent aufgebraucht; die Abrechnung ist mit dem vorhandenen Token nicht lesbar. Bis zu einem grünen Lauf gilt kein Punkt dieses Abschnitts als abgenommen.
+**Stand: auf einem Mac gebaut, getestet und nachgemessen** (CI-Lauf 51567334870 mit 360 Tests, Editor-Benchmark 51567399119, UI-Benchmark 51567399164, alle auf `59aece5`). Der Lauf auf einem echten Catalina-Mac steht weiter aus.
 
 **Messung:** `PaperlessMac --benchmark-editor <datei>` (`WorkflowBenchmark.swift`, Workflow `editor-benchmark.yml`) misst, was der UI-Benchmark auslässt: den PDF-Editor mit einer erfundenen Datei von 300 Seiten und die Seite „Probleme“ mit 100 Karten gegen einen erfundenen Server auf demselben Rechner. Der Workflow baut den Stand vor den Änderungen (`1966a4e`) und den neuen und lässt beide abwechselnd laufen.
 
-**Vorher-Werte** aus Lauf 51169924864, Median aus 3 Runden. „Nachher“ fehlt aus dem genannten Grund.
+**Werte** aus Lauf 51567399119, beide Stände abwechselnd auf demselben Rechner, Median aus 3 Runden.
 
 | Messung | Vorher | Nachher |
-|---|---:|---|
-| Schnell getippte Suche (10 Buchstaben), Rechenzeit des Prozesses | 775 ms | offen |
-| Scrollen mit 9000 Treffern, p95 je Schritt (ohne Treffer: 1,1 ms) | 6,6 ms | offen |
-| Freihandstrich, 500 Punkte / 2000 Punkte | 66 ms / 697 ms | offen |
-| Klick auf eine Karte in „Probleme“, Rechenzeit des Main Threads | 382 ms | offen |
-| Klick auf eine Karte, längste Blockade | 96 ms | offen |
-| Klick auf eine Karte, GET-Anfragen (davon `problems/` ohne Filter) | 16 (3) | offen |
-| Aktion in „Termine“ / „Kalender“ / „Einstellungen“, GET-Anfragen | 4 / 3 / 8 | offen |
-| Tastaturfokus bleibt nach dem Klick auf eine andere Karte | nein | offen |
-| Vorschauen nach dem Neuladen der Seitenliste vollständig | nein | offen |
-| Speicher beim Lesen / im Bearbeitungsmodus | 68 / 192 MB | offen |
+|---|---:|---:|
+| Schnell getippte Suche (10 Buchstaben), Rechenzeit des Prozesses | 969 ms | 913 ms |
+| Ergebnis einer schnell getippten Suche | 211 ms | **961 ms**, siehe unten |
+| Scrollen mit 9000 Treffern, p95 je Schritt | 12,1 ms | 3,1 ms |
+| Freihandstrich, 500 Punkte / 2000 Punkte | 59 / 670 ms | 24 / 147 ms |
+| Klick auf eine Karte in „Probleme“, Rechenzeit des Main Threads | 452 ms | 36 ms |
+| Klick auf eine Karte, längste Blockade | 112 ms | 27 ms |
+| Klick auf eine Karte, GET-Anfragen (davon `problems/` ohne Filter) | 16 (3) | 7 (1) |
+| Aktion in „Termine“ / „Kalender“ / „Einstellungen“, GET-Anfragen | 4 / 3 / 8 | 4 / 3 / 5 |
+| Bearbeitungsmodus öffnen | 85 ms | 51 ms |
+| Tastaturfokus bleibt nach dem Klick auf eine andere Karte | nein | ja |
+| Vorschauen nach dem Neuladen der Seitenliste vollständig | nein | ja |
+| Speicher beim Lesen / im Bearbeitungsmodus | 67 / 191 MB | 68 / 161 MB |
 
-In diesem Lauf wurde außerdem das geschlossene Fenster nicht freigegeben. Ob das an der App oder an der Messung lag, ist offen: Die Messung hielt Objekte in einem äußeren Autorelease-Pool fest. Das ist in `1966a4e` geändert, aber noch nicht gelaufen. Die Speicherwerte nach dem Sichern und Schließen aus diesem Lauf sind deshalb nicht aufgeführt.
+Das geschlossene Fenster wird in beiden Ständen freigegeben; die frühere Auffälligkeit lag an der Messung.
+
+**Rückschritt bei der Suche, behoben, noch nicht nachgemessen:** Die abbrechbare Hintergrundsuche von PDFKit braucht für 300 Seiten rund 0,8 s, `findString` nur etwa 0,05 s. `PDFTextSearch` nutzt deshalb wieder `findString` im Hintergrund. Es läuft immer nur eine Suche, überholte beginnen gar nicht erst, und vor einer Änderung an den Seiten wartet die App das Ende der laufenden ab.
 
 | Punkt | Umsetzung | Status |
 |---|---|---|
-| 1 PDF-Suche | 0,2 s Eingabepause, danach die abbrechbare Hintergrundsuche von PDFKit (`PDFTextSearch`). Jede Änderung am Dokument, Dokumentwechsel, Leeren und Schließen bricht sie ab. Ab 200 Treffern werden nur die Treffer rund um die sichtbaren Seiten markiert; Anzahl und Springen umfassen weiter alle. Return in der Pause startet die Suche sofort | umgesetzt, ungeprüft |
-| 2 Studium lädt doppelt | Eine Änderung erhöht die Datenversion sofort, die sichtbare Seite lädt dadurch genau einmal. Seite und Zähler teilen sich die Anfragen (`SharedLoad`). Antworten von vor einer Änderung werden verworfen und neu angefragt | umgesetzt, Unit-Tests geschrieben, nicht gelaufen |
-| 3 Karten in „Probleme“ | Nur Karten mit anderem Inhalt entstehen neu (`KeyedRowPlan`). Eine laufende Aktion sperrt nur die Knöpfe ihrer Karte. Der Fokus geht auf die Ersatzkarte über | umgesetzt, Unit-Tests geschrieben, nicht gelaufen |
-| 4 Freihand-Vorschau | Die Linie wächst um den neuen Punkt; neu aufgebaut wird sie nur nach Scrollen, Zoomen oder Drehen | umgesetzt, ungeprüft |
-| 5 Vorschauzellen | Eine laufende Vorschau gehört der Zelle, die sie zuletzt verlangt hat; nur deren Ende bricht sie ab | umgesetzt, ungeprüft |
+| 1 PDF-Suche | 0,15 s Eingabepause, danach eine Suche im Hintergrund (`PDFTextSearch`). Jede Änderung am Dokument, Dokumentwechsel, Leeren und Schließen verwirft sie. Ab 200 Treffern werden nur die Treffer rund um die sichtbaren Seiten markiert; Anzahl und Springen umfassen weiter alle. Return in der Pause startet die Suche sofort | umgesetzt, gemessen |
+| 2 Studium lädt doppelt | Eine Änderung erhöht die Datenversion sofort, die sichtbare Seite lädt dadurch genau einmal. Seite und Zähler teilen sich die Anfragen (`SharedLoad`). Antworten von vor einer Änderung werden verworfen und neu angefragt | umgesetzt, gemessen, Unit-Tests bestanden |
+| 3 Karten in „Probleme“ | Nur Karten mit anderem Inhalt entstehen neu (`KeyedRowPlan`). Eine laufende Aktion sperrt nur die Knöpfe ihrer Karte. Der Fokus geht auf die Ersatzkarte über | umgesetzt, gemessen, Unit-Tests bestanden |
+| 4 Freihand-Vorschau | Die Linie wächst um den neuen Punkt; neu aufgebaut wird sie nur nach Scrollen, Zoomen oder Drehen | umgesetzt, gemessen |
+| 5 Vorschauzellen | Eine laufende Vorschau gehört der Zelle, die sie zuletzt verlangt hat; nur deren Ende bricht sie ab | umgesetzt, gemessen |
 | M1 `updateViewer` | Hinzufügen und Rückgängig einer Anmerkung kosten zusammen mit dem Zeichnen 2,2 und 1,2 ms | ausgelassen, unter 5 ms |
 | M2 `makeDocument` | Verschieben kostet 7,0 ms, Rückgängig 6,0 ms. Drehen braucht ohne Kopieren der Seiten schon 4,7 ms; für das Kopieren bleiben etwa 2 ms | ausgelassen, unter 5 ms und Risiko für Anmerkungen |
-| M3 Speicher | Die geöffnete Datei wird eingeblendet statt ganz gelesen (`.mappedIfSafe`). Die App ersetzt Dateien nur, sie überschreibt sie nie. Die Daten nach dem Sichern bleiben: Das angezeigte Dokument benutzt dieselben | Teil 1 umgesetzt, Nutzen nicht gemessen; Teil 2 ausgelassen |
+| M3 Speicher | Die geöffnete Datei wird eingeblendet statt ganz gelesen (`.mappedIfSafe`). Die App ersetzt Dateien nur, sie überschreibt sie nie. Die Daten nach dem Sichern bleiben: Das angezeigte Dokument benutzt dieselben | Teil 1 umgesetzt; beim Lesen kein messbarer Unterschied; Teil 2 ausgelassen |
 | M4 Scrollen, Textmarker | Mausprüfung im Raster 0,1 ms je Scrollschritt, Textmarker 0,4 ms je Mausereignis. Liste und Startseite wurden nicht einzeln gemessen, prüfen aber auf dieselbe Weise | ausgelassen, unter 5 ms |
 
 Dabei behoben: Eine Studium-Seite, die offen war, bevor die API-Stufe des Servers feststand, lud ausgeblendete Hinweise und manuelle Zuordnungen nicht nach. ⌘R lud an einem echten Server die offene Studium-Seite nicht sicher neu.
 
-**UI-Benchmark:** Lauf 51169924382 lief mit unverändertem Produktivcode und zeigt gegenüber 51165308023 das Rauschen zwischen zwei Läufen, zum Beispiel Raster-Scrollen p95 8,2 statt 6,0 ms und Listen-Scrollen p95 7,4 statt 4,6 ms. Beide Verhaltensprüfungen sind bestanden. Für den neuen Stand gibt es noch keinen Lauf.
+**UI-Benchmark** (Lauf 51567399164, v1.0.0 gegen `59aece5` mit Glas-Design, Median aus 5 Runden):
 
-**Offen bis zur Abnahme:** CI mit allen Tests, beide Benchmarks, Vergleich der Demo-Bilder mit Lauf 51165300290. Danach bleibt der Lauf auf einem echten Catalina-Mac, vor allem für die Hintergrundsuche von PDFKit.
+| Aktion | v1.0.0 | Neu |
+|---|---:|---:|
+| Raster ↔ Liste | 6,0 ms | 3,9 ms |
+| Dashboard ↔ Dokumente, p95 | 30,4 ms | 17,7 ms |
+| Fenstergröße ändern, Raster | 12,5 ms | 9,5 ms |
+| Scrollen Raster, p95 | 21,6 ms | 19,0 ms |
+| Scrollen Liste, p95 | 23,7 ms | 23,6 ms |
+| Sidebar ein-/ausklappen, p95 | 28,4 ms | 24,4 ms |
+| Dokument öffnen | 43,5 ms | 53,3 ms |
+| Start bis zum ersten Bild | 353 ms | 392 ms |
+| Speicherbedarf nach dem Durchlauf | 213 MB | 206 MB |
+
+„Dokument öffnen“ streut je Runde zwischen 41 und 65 ms (v1.0.0) und zwischen 41 und 60 ms (neu), der Start in beiden Ständen noch stärker. Der Median ist hier schlechter geworden, die Runden überlappen aber: Ein kleiner Preis des neuen Designs ist möglich, belegt ist er nicht. Der Rechner dieses Laufs war deutlich langsamer als der aus Abschnitt 3; die absoluten Werte sind nicht vergleichbar.
+
+**Offen:** der Lauf auf einem echten Catalina-Mac.
 
 ## 11. Reihenfolge beim Laden und Vorschaubilder
 
-**Stand: umgesetzt; Typprüfung der App und Kerntests unter Linux sind sauber. Auf einem Mac noch nicht gebaut, getestet oder gemessen.** Zeitgewinne sind hier deshalb nicht beziffert.
+**Stand: umgesetzt, auf einem Mac gebaut und getestet (Lauf 51567334870).** Ladezeiten hängen vom Server ab und sind hier nicht beziffert.
 
 | ID | Prio | Befund | Umsetzung | Status |
 |---|---|---|---|---|

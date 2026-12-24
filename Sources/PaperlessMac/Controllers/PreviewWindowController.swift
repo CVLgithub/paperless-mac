@@ -131,7 +131,7 @@ final class PreviewWindowController: NSWindowController,
         qos: .userInitiated
     )
     /// While typing goes on, the search waits.
-    private static let searchPause: TimeInterval = 0.2
+    private static let searchPause: TimeInterval = 0.15
     /// With more matches than this, only those near the pages in view are highlighted.
     private static let mostHighlights = 200
 
@@ -2720,7 +2720,7 @@ final class PreviewWindowController: NSWindowController,
             return
         }
 
-        cancelSearch()
+        dropSearch()
         openSearch = (query, jumps)
         let timer = DispatchWorkItem { [weak self] in self?.startSearch() }
         searchTimer = timer
@@ -2749,16 +2749,22 @@ final class PreviewWindowController: NSWindowController,
         }
     }
 
-    /// Ends a waiting or running search; the matches of the last one stay.
-    private func cancelSearch() {
+    /// Forgets a waiting or running search; the matches of the last one stay.
+    private func dropSearch() {
         searchTimer?.cancel()
         searchTimer = nil
         openSearch = nil
+        textSearch.drop()
+    }
+
+    /// The same before the pages change: afterwards no search reads them any more.
+    private func cancelSearch() {
+        dropSearch()
         textSearch.cancel()
     }
 
     private func clearSearch() {
-        cancelSearch()
+        dropSearch()
         setMatches([])
         currentMatchIndex = -1
         pdfView.clearSelection()
