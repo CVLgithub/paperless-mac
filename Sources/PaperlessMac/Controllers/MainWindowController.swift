@@ -2265,9 +2265,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 editor.toggleEditing()
                 check("shows what was saved", !editor.isInEditMode && editor.demoShownAnnotationCount(onPage: 0) == shown)
                 editor.toggleEditing()
+            }),
+            // PDFKit fits the page to its new place a little later; only then a click hits what is shown there.
+            (0.5, {
+                guard let editor = controller else { return }
+                let shown = editor.demoShownAnnotationCount(onPage: 0), note = NSPoint(x: 70, y: 385)
                 editor.showPageForDemo(0)
-                editor.selectAnnotationForDemo(at: NSPoint(x: 70, y: 385), onPage: 0)
-                check("saved text keeps its size", editor.demoTextSize == 20, "\(editor.demoTextSize ?? 0)")
+                editor.selectAnnotationForDemo(at: note, onPage: 0)
+                check("saved text keeps its size", editor.demoTextSize == 20,
+                      "\(editor.demoTextSize ?? 0), \(editor.demoClickTarget(at: note, onPage: 0))")
                 editor.deleteAnnotationForDemo(at: NSPoint(x: 440, y: 560), onPage: 0)
                 check("delete saved one", editor.demoShownAnnotationCount(onPage: 0) == shown - 1 && editor.hasUnsavedChanges,
                       "\(editor.demoShownAnnotationCount(onPage: 0)) of \(shown), \(editor.demoClickTarget(at: NSPoint(x: 440, y: 560), onPage: 0))")
@@ -2439,6 +2445,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             {
                 snap("32e-calendar-month-light.png")
+                let failedGestures = self.studiumCalendarVC.failedGestures()
+                check("calendar gestures", failedGestures.isEmpty, "\(failedGestures)")
                 check("problem counts agree", self.state.studiumProblemCount == 3, "\(self.state.studiumProblemCount)")
                 self.state.selectDestination(.studiumEvents)
             },
@@ -2840,7 +2848,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             {
                 checkPieces("above the grid alone", 2)
                 self.state.isInspectorOpen = true
-                if let document = self.state.documents.first(where: { $0.id == 1002 }) { self.state.openDocumentDetail(document) }
+                if let document = self.state.documents.first { self.state.openDocumentDetail(document) }
                 self.state.flushPendingChanges()
                 window.layoutIfNeeded()
                 check("document is there at once", self.shownPage == .detail && self.detailVC.demoViewer.frame.width > 400,

@@ -7,6 +7,7 @@ final class LoginWindowController: NSWindowController {
     private let onAuthenticated: (PaperlessSession, String?) -> Void
     private let onOpenDemo: () -> Void
 
+    private let root = NSStackView()
     private let serverField = FocusReportingTextField()
     private let usernameField = FocusReportingTextField()
     private let passwordField = FocusReportingSecureField()
@@ -55,7 +56,6 @@ final class LoginWindowController: NSWindowController {
         guard let contentView = window?.contentView else { return }
         contentView.wantsLayer = true
 
-        let root = NSStackView()
         root.orientation = .vertical
         root.alignment = .leading
         root.spacing = 12
@@ -63,11 +63,14 @@ final class LoginWindowController: NSWindowController {
         root.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(root)
 
+        // The window follows its content; until then nothing is stretched to fill it.
+        let bottom = root.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        bottom.priority = .defaultLow
         NSLayoutConstraint.activate([
             root.topAnchor.constraint(equalTo: contentView.topAnchor),
             root.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             root.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            root.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+            bottom
         ])
 
         // Header
@@ -79,7 +82,9 @@ final class LoginWindowController: NSWindowController {
         let subtitle = NSTextField(wrappingLabelWithString: "Verbindung via Paperless-API v10 · Dein API-Token wird ausschließlich im macOS-Schlüsselbund gespeichert.")
         subtitle.font = NSFont.systemFont(ofSize: 12)
         subtitle.textColor = RedesignTheme.textSecondary
+        subtitle.preferredMaxLayoutWidth = Self.fieldWidth
         root.addArrangedSubview(subtitle)
+        subtitle.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
 
         // Server URL
         serverField.stringValue = state.preferences.serverURL
@@ -115,10 +120,11 @@ final class LoginWindowController: NSWindowController {
         errorBanner.isHidden = true
         errorBanner.translatesAutoresizingMaskIntoConstraints = false
         root.addArrangedSubview(errorBanner)
-        errorBanner.widthAnchor.constraint(equalToConstant: 392).isActive = true
+        errorBanner.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
 
         errorLabel.font = NSFont.systemFont(ofSize: 12)
         errorLabel.textColor = RedesignTheme.danger
+        errorLabel.preferredMaxLayoutWidth = Self.fieldWidth - 20
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
         errorBanner.addSubview(errorLabel)
         NSLayoutConstraint.activate([
@@ -160,7 +166,18 @@ final class LoginWindowController: NSWindowController {
         buttonRow.addArrangedSubview(loginButton)
 
         root.addArrangedSubview(buttonRow)
-        buttonRow.widthAnchor.constraint(equalToConstant: 392).isActive = true
+        buttonRow.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
+        fitWindow()
+    }
+
+    /// Makes the window as high as its content. The upper edge stays where it is.
+    private func fitWindow() {
+        guard let window = window, let contentView = window.contentView else { return }
+        let height = ceil(root.fittingSize.height)
+        guard height != contentView.bounds.height else { return }
+        var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: contentView.bounds.width, height: height))
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        window.setFrame(frame, display: true)
     }
 
     private static let fieldWidth: CGFloat = 392
@@ -184,6 +201,7 @@ final class LoginWindowController: NSWindowController {
 
     @objc private func totpToggleChanged() {
         totpRow.isHidden = (totpCheckbox.state != .on)
+        fitWindow()
         if !totpRow.isHidden {
             window?.makeFirstResponder(totpField)
         }
@@ -266,11 +284,13 @@ final class LoginWindowController: NSWindowController {
         totpField.isEnabled = !busy
         statusLabel.isHidden = !busy
         statusLabel.stringValue = busy ? "Verbindung zu Paperless wird geprüft …" : ""
+        fitWindow()
     }
 
     private func showError(_ message: String) {
         errorBanner.isHidden = false
         errorLabel.stringValue = message
+        fitWindow()
     }
 
     private func hideError() {
