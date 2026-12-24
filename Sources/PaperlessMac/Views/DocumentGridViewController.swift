@@ -1178,6 +1178,9 @@ final class DocumentCardItem: NSCollectionViewItem {
 
         menu.addItem(.separator())
 
+        if state?.inbox.canTakeOut(doc) == true {
+            menu.addItem(.takeOutOfInbox(target: self, action: #selector(ctxTakeOutOfInbox)))
+        }
         let trashItem = NSMenuItem(title: "In Papierkorb verschieben", action: #selector(ctxMoveToTrash), keyEquivalent: "")
         trashItem.target = self
         menu.addItem(trashItem)
@@ -1190,6 +1193,10 @@ final class DocumentCardItem: NSCollectionViewItem {
     @objc private func ctxPreview() { onPreview?() }
     @objc private func ctxToggleSelect() { onToggleSelect?() }
     @objc private func ctxExport() { onExport?() }
+
+    @objc private func ctxTakeOutOfInbox() {
+        if let doc = document { state?.inbox.takeOut(doc) }
+    }
 
     @objc private func ctxMoveToTrash() {
         guard let doc = document, let state = state else { return }

@@ -37,27 +37,30 @@ public struct DetailLayout: Equatable {
     /// Between the floating inspector and the edge of the document.
     public static let floatingInset: CGFloat = 10
 
+    /// Across the whole page, above both.
+    public let strip: CGRect
     public let stage: CGRect
     public let inspector: CGRect
 
+    /// - Parameter stripHeight: Zero without a strip.
     public static func compute(
-        size: CGSize, inspectorWidth: CGFloat, isInspectorOpen: Bool, isFloating: Bool
+        size: CGSize, inspectorWidth: CGFloat, isInspectorOpen: Bool, isFloating: Bool, stripHeight: CGFloat = 0
     ) -> DetailLayout {
-        let left: CGFloat = 14, right: CGFloat = 16, top: CGFloat = 8, bottom: CGFloat = 14, gap: CGFloat = 14
-        let full = CGRect(
-            x: left, y: top, width: max(0, size.width - left - right), height: max(0, size.height - top - bottom)
-        )
+        let left: CGFloat = 14, right: CGFloat = 16, bottom: CGFloat = 14, gap: CGFloat = 14
+        let strip = CGRect(x: left, y: 8, width: max(0, size.width - left - right), height: stripHeight)
+        let top = stripHeight > 0 ? strip.maxY + 10 : strip.minY
+        let full = CGRect(x: left, y: top, width: strip.width, height: max(0, size.height - top - bottom))
         if isFloating {
             let inset = floatingInset
             let width = min(inspectorWidth, max(0, full.width - 2 * inset))
-            return DetailLayout(stage: full, inspector: CGRect(
+            return DetailLayout(strip: strip, stage: full, inspector: CGRect(
                 x: full.maxX - inset - width, y: full.minY + inset, width: width, height: max(0, full.height - 2 * inset)
             ))
         }
         let inspector = CGRect(x: full.maxX - inspectorWidth, y: full.minY, width: inspectorWidth, height: full.height)
-        guard isInspectorOpen else { return DetailLayout(stage: full, inspector: inspector) }
+        guard isInspectorOpen else { return DetailLayout(strip: strip, stage: full, inspector: inspector) }
         let stage = CGRect(x: full.minX, y: full.minY, width: max(0, full.width - inspectorWidth - gap), height: full.height)
-        return DetailLayout(stage: stage, inspector: inspector)
+        return DetailLayout(strip: strip, stage: stage, inspector: inspector)
     }
 }
 

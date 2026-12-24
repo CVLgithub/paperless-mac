@@ -472,6 +472,12 @@ extension DocumentListViewController: NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        if state.inbox.canTakeOut(doc) {
+            let inboxItem = NSMenuItem.takeOutOfInbox(target: self, action: #selector(menuTakeOutOfInbox(_:)))
+            inboxItem.representedObject = doc
+            menu.addItem(inboxItem)
+        }
+
         let trashItem = NSMenuItem(title: "In Papierkorb verschieben", action: #selector(menuMoveToTrash(_:)), keyEquivalent: "")
         trashItem.target = self
         trashItem.representedObject = doc
@@ -496,6 +502,10 @@ extension DocumentListViewController: NSMenuDelegate {
 
     @objc private func menuExport(_ sender: NSMenuItem) {
         if let doc = sender.representedObject as? PaperlessDocument { onExportDocument(doc) }
+    }
+
+    @objc private func menuTakeOutOfInbox(_ sender: NSMenuItem) {
+        if let doc = sender.representedObject as? PaperlessDocument { state.inbox.takeOut(doc) }
     }
 
     @objc private func menuMoveToTrash(_ sender: NSMenuItem) {

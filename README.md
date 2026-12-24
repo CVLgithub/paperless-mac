@@ -15,6 +15,8 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 - **Startseite (Dashboard):** KPI-Karten (Dokumente, Posteingang, Tags, Korrespondenten), Posteingang-Schnellzugriff, angeheftete Dashboard-Ansichten mit Dokument-Vorschaukarten und zuletzt hinzugefügte Dokumente.
 - **Upload-Fortschritt & Aufgaben:** Topbar-Aktivitäts-Pill mit Live-Fortschritts-Popover sowie vollständige Aufgabenansicht (Filter *Alle / Aktiv / Aufmerksamkeit / Abgeschlossen*, einzeln oder gesamt quittieren, verknüpftes Dokument öffnen).
 - **Papierkorb:** Gelöschte Dokumente einzeln oder mehrfach wiederherstellen sowie mit Sicherheitsabfrage endgültig löschen oder den gesamten Papierkorb leeren.
+- **Posteingang abarbeiten:** Der Knopf auf der Startseite öffnet das erste Dokument im Posteingang. „Erledigt“ (`⌘⏎`) speichert, nimmt es aus dem Posteingang und öffnet das nächste, „Überspringen“ (`⇧⌘⏎`) lässt es unverändert. Eine Leiste zeigt, wie viele noch warten.
+- **Vorschläge auf einmal:** „Alle Vorschläge übernehmen“ im Inspektor füllt leere Felder und ergänzt Tags, ohne etwas zu überschreiben oder zu speichern. „Aus dem Posteingang nehmen“ gibt es auch im Kontextmenü und für die Auswahl.
 
 ### Upload (Drag-In), Drag-Out & Massenaktionen (Bulk)
 - **Globales Drag-In & Upload-Dialog (`⌘U`):** PDFs, Bilder oder Textdateien direkt ins App-Fenster ziehen (mit schwebendem Glas-Overlay) oder über den „Hochladen“-Button mit optionalen Metadaten (Titel, Datum, Korrespondent, Typ, Speicherpfad, ASN, Tags) hochladen.
