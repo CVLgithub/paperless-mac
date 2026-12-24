@@ -1007,9 +1007,11 @@ final class DocumentCardItem: NSCollectionViewItem {
     }
 
     /// Cheap if the card already shows the document like this.
+    /// - Parameter progress: How far the document was read, in place of its number of pages.
     func configure(
         document: PaperlessDocument,
         state: AppState,
+        progress: String? = nil,
         onOpen: @escaping () -> Void,
         onPreview: @escaping () -> Void,
         onExport: @escaping () -> Void,
@@ -1022,11 +1024,14 @@ final class DocumentCardItem: NSCollectionViewItem {
         self.onExport = onExport
         self.onToggleSelect = onToggleSelect
 
-        let model = DocumentCardModel(document: document, state: state, tagLimit: 5)
+        let model = DocumentCardModel(document: document, state: state, tagLimit: 5, progress: progress)
         let old = shown
         if model != old {
             shown = model
             show(model, insteadOf: old)
+            if isOnDashboard {
+                view.setAccessibilityLabel([model.title, model.date, progress].compactMap { $0 }.joined(separator: ", "))
+            }
         }
         thumbnail.load(document, scale: view.pixelsPerPoint, state: state)
     }

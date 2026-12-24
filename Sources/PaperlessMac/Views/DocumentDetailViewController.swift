@@ -268,6 +268,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             self?.shownPageCount = pages
             self?.updateFileRow()
         }
+        viewer.showsTwoPages = state.showsTwoPages
+        viewer.onTwoPagesChange = { [weak self] in self?.state.showsTwoPages = $0 }
 
         setupDetailsPage()
         updateInspectorVisibility()
@@ -280,7 +282,13 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             name: .paperlessDocumentFileDidChange,
             object: state
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(twoPagesDidChange), name: .paperlessTwoPagesDidChange, object: state
+        )
     }
+
+    /// Chosen in this window or in one of the PDF windows.
+    @objc private func twoPagesDidChange() { viewer.showsTwoPages = state.showsTwoPages }
 
     // MARK: - Public API
 
@@ -1023,13 +1031,15 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         updateCounts()
         scrollToTop()
 
-        loadFileAndDetails(for: document)
+        loadFileAndDetails(for: document, isOpening: true)
     }
 
     /// Whoever opens a document wants to see it: its file has the server and the connection to itself
     /// until it begins to arrive, but the rest does not wait for long. In the demo nothing has to wait.
-    private func loadFileAndDetails(for document: PaperlessDocument) {
-        let file: LoadSteps.Load = { [weak self] in self?.loadViewerFile(for: document, answered: $0) }
+    private func loadFileAndDetails(for document: PaperlessDocument, isOpening: Bool = false) {
+        let file: LoadSteps.Load = { [weak self] in
+            self?.loadViewerFile(for: document, isOpening: isOpening, answered: $0)
+        }
         let details: LoadSteps.Load = { [weak self] answered in
             guard let self = self, self.currentDocument?.id == document.id else { return }
             self.fetchRemoteDocumentDetails(for: document)
@@ -1056,10 +1066,20 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         }
     }
 
-    private func loadViewerFile(for document: PaperlessDocument, answered: @escaping () -> Void = {}) {
+    /// Where reading goes on. An older version has other pages, and so has an original that is no PDF.
+    private func bookmark(for document: PaperlessDocument) -> ReadingBookmark? {
+        guard effectiveVersionParamForAPI() == nil,
+              !showOriginal || document.mimeType == "application/pdf" else { return nil }
+        return state.reading.bookmark(for: document.id)
+    }
+
+    /// - Parameter isOpening: The document was closed before, so the viewer says where it goes on.
+    private func loadViewerFile(
+        for document: PaperlessDocument, isOpening: Bool = false, answered: @escaping () -> Void = {}
+    ) {
         loadedLocalFileURL = nil
         shownPageCount = nil
-        viewer.showLoading()
+        viewer.showLoading(bookmark: bookmark(for: document), explainsStart: isOpening)
         updateFileRow()
 
         viewerGeneration += 1
@@ -1089,7 +1109,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             case .failure(let error):
                 self.viewer.showMessage(error.userMessage) { [weak self] in
                     guard let self = self, let doc = self.currentDocument else { return }
-                    self.loadViewerFile(for: doc)
+                    self.loadViewerFile(for: doc, isOpening: isOpening)
                 }
             }
         }

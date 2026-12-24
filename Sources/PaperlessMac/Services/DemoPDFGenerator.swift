@@ -59,13 +59,41 @@ final class DemoPDFGenerator {
         return data
     }
 
+    /// At most five pages. Only a really long document is drawn in full, for reading in it.
+    static func pageCount(of document: PaperlessDocument) -> Int {
+        let count = document.pageCount ?? 2
+        return max(1, count > 10 ? min(count, 48) : min(count, 5))
+    }
+
+    /// Chapters of a long document. The parts in them begin at the heading of their page.
+    private static let chapters: [OutlineBranch] = {
+        func line(_ title: String, _ page: Int, y: CGFloat = 842, isOpen: Bool = false, _ parts: [OutlineBranch] = []) -> OutlineBranch {
+            OutlineBranch(
+                title: title, isOpen: isOpen,
+                target: .page(page - 1, point: CGPoint(x: 0, y: y), zoom: kPDFDestinationUnspecifiedValue), children: parts
+            )
+        }
+        return [
+            line("Überblick", 1),
+            line("Einzelheiten", 2, isOpen: true, [line("Beispiele", 3, y: 730), line("Tabellen", 5, y: 730)]),
+            line("Anlagen", 7, [line("Erste Anlage", 8, y: 730), line("Zweite Anlage", 10, y: 730)])
+        ]
+    }()
+
+    private static func addingOutline(to data: Data, title: String) -> Data {
+        guard let document = PDFDocument(data: data) else { return data }
+        document.setOutline(chapters)
+        document.documentAttributes = [PDFDocumentAttribute.titleAttribute: title]
+        return document.dataRepresentation() ?? data
+    }
+
     private func renderPDF(
         document: PaperlessDocument,
         correspondentName: String?,
         documentTypeName: String?,
         tagNames: [String]
     ) -> Data {
-        let pageCount = max(1, min(document.pageCount ?? 2, 5))
+        let pageCount = Self.pageCount(of: document)
         var mediaBox = CGRect(x: 0, y: 0, width: 595, height: 842) // A4
         let data = NSMutableData()
 
@@ -240,6 +268,6 @@ final class DemoPDFGenerator {
         }
 
         ctx.closePDF()
-        return data as Data
+        return pageCount > 10 ? Self.addingOutline(to: data as Data, title: document.displayTitle) : data as Data
     }
 }

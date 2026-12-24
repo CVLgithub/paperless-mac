@@ -87,11 +87,15 @@ final class InboxDemoCheck {
             (1.0, {
                 self.checkStrip("light", "Noch 3 im Posteingang")
                 self.views.snap("51b-inbox-strip-light.png")
+                self.views.page().demoViewer.showPageForDemo(1)
                 self.views.page().typeTitleForDemo("Geprüft und erledigt")
                 self.goOn(finish: true)
             }),
             (1.0, {
                 self.checkOpen("second document", self.order[1])
+                let read = self.state.reading.history
+                self.check("each keeps its own page", read.mark(for: self.order[0])?.page == 2 && read.mark(for: self.order[1])?.page == 1
+                            && read.recentIDs.first == self.order[1], "\(read.recentIDs)")
                 self.check("one is done", self.state.inboxCount == 2, "\(self.state.inboxCount)")
                 let first = self.order[0]
                 self.state.fetchFullDocument(id: first) { result in

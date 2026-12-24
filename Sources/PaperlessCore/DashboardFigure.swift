@@ -79,8 +79,11 @@ public struct CardGridLayout: Equatable {
     public let columns: Int
     public let cardSize: CGSize
 
-    public init(available: CGFloat) {
+    /// - Parameter mostColumns: Only a row that is short enough to stay in one line has more than six.
+    public init(available: CGFloat, mostColumns: Int = 6) {
         switch available {
+        case 1460... where mostColumns >= 8: columns = 8
+        case 1280... where mostColumns >= 7: columns = 7
         case 1120...: columns = 6
         case 880...: columns = 5
         case 680...: columns = 4
