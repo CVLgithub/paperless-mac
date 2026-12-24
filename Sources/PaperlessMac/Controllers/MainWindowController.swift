@@ -1628,8 +1628,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         var previewCtrl: PreviewWindowController?
         var mouseCard: DocumentCardItem?
 
+        func putMouseOnCard(_ choose: ([DocumentCardItem]) -> DocumentCardItem?) {
+            mouseCard = choose(self.gridVC.demoCards.filter { HoverCheck.isInReach($0.view) })
+            HoverCheck.moveMouse(to: mouseCard?.view)
+        }
         func checkMouse(_ place: String) {
-            guard let below = mouseCard else { return }
+            guard let below = mouseCard else { return print("Mouse on a card, \(place): none in reach") }
             let cards = self.gridVC.demoCards
             HoverCheck.mouseRests(
                 on: below.view, isHovered: below.isHovered,
@@ -1689,7 +1693,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.window?.makeKeyAndOrderFront(nil)
                 self.refreshAllUI()
             },
-            { mouseCard = self.gridVC.demoCards.dropFirst().first; HoverCheck.moveMouse(to: mouseCard?.view) },
+            { putMouseOnCard { $0.dropFirst().first } },
             {
                 checkMouse("at rest")
                 if let window = self.window { snapWindowComposited(window, filename: "17c-grid-mouse-light-composited.png") }
@@ -1697,7 +1701,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.window?.setContentSize(NSSize(width: 1100, height: 760))
                 self.gridVC.scrollToOffset(300)
             },
-            { mouseCard = self.gridVC.demoCards.last; HoverCheck.moveMouse(to: mouseCard?.view) },
+            { putMouseOnCard { $0.last } },
             {
                 checkMouse("scrolled in a smaller window")
                 HoverCheck.moveMouse(to: nil)

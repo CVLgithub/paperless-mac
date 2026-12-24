@@ -27,20 +27,29 @@ enum HoverCheck {
         if wrong[name] == nil { wrong[name] = detail }
     }
 
-    /// Only the system can say where the mouse is, so this one is moved for real.
+    /// Only the system can say where the mouse is, so this one is moved for real. Without a view it waits in the menu bar.
     static func moveMouse(to view: NSView?) {
-        let screenHeight = NSScreen.screens.first?.frame.height ?? 0
-        var target = CGPoint(x: 1, y: screenHeight - 1)
-        if let view = view, let window = view.window {
-            let seen = view.visibleBounds, middle = NSPoint(x: seen.midX, y: seen.midY)
-            let place = window.convertPoint(toScreen: view.convert(middle, to: nil))
-            target = CGPoint(x: place.x, y: screenHeight - place.y)
-        }
+        let screen = NSScreen.screens.first?.frame ?? .zero
+        var target = CGPoint(x: screen.midX, y: 1)
+        if let place = view.flatMap(middleOnScreen) { target = CGPoint(x: place.x, y: screen.height - place.y) }
         // Two moves: an area only notices the mouse on its way in.
         for step in [CGPoint(x: target.x + 3, y: target.y + 3), target] {
             CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: step, mouseButton: .left)?
                 .post(tap: .cghidEventTap)
         }
+    }
+
+    /// Whether the mouse can get there: the window may be larger than the screen, and the Dock lies above it.
+    static func isInReach(_ view: NSView) -> Bool {
+        guard let window = view.window, let place = middleOnScreen(of: view),
+              NSScreen.screens.first?.frame.contains(place) == true else { return false }
+        return NSWindow.windowNumber(at: place, belowWindowWithWindowNumber: 0) == window.windowNumber
+    }
+
+    /// The middle of what can be seen of it.
+    private static func middleOnScreen(of view: NSView) -> NSPoint? {
+        let seen = view.visibleBounds
+        return view.window?.convertPoint(toScreen: view.convert(NSPoint(x: seen.midX, y: seen.midY), to: nil))
     }
 
     /// Call it a moment after `moveMouse`.
