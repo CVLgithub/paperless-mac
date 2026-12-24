@@ -63,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
 
-        controller.showWindow(nil)
+        controller.openWhereItWas()
         NSApp.activate(ignoringOtherApps: true)
 
         if !state.restoreSavedSessionIfAvailable() {

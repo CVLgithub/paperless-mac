@@ -124,6 +124,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var postponedLogin: PaperlessSession?
     /// Studium page + data version currently on screen; avoids refetching on unrelated state changes.
     private var shownStudiumKey: String?
+    private var frameKeeper: WindowFrameKeeper?
 
     init(state: AppState) {
         self.state = state
@@ -192,6 +193,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    /// The first showing, with the size and place of the last time. Not for pictures and measurements.
+    func openWhereItWas() {
+        WindowFrameMemory.shared.isEnabled = true
+        // Otherwise the controller moves the window a little when it shows it.
+        shouldCascadeWindows = false
+        if let window = window { WindowFrameMemory.shared.restore(window, as: .main) }
+        showWindow(nil)
+        frameKeeper = window.map { WindowFrameKeeper($0, kind: .main) }
     }
 
     private func setupLayout() {
