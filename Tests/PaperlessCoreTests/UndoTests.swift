@@ -62,8 +62,9 @@ final class DocumentChangeTests: XCTestCase {
         XCTAssertNil(DocumentDetails(PaperlessDocument(id: 1, title: "A", created: "2026-03-01", customFields: [])))
         XCTAssertNil(DocumentDetails(PaperlessDocument(id: 1, tags: [], created: "2026-03-01", customFields: [])))
         XCTAssertNil(DocumentDetails(PaperlessDocument(id: 1, title: "A", tags: [], customFields: [])))
-        // The demo knows that there is nothing.
-        XCTAssertNotNil(DocumentDetails(PaperlessDocument(id: 1, title: "A", created: "2026-03-01"), isComplete: true))
+        // The demo has all of it as well.
+        let store = DemoStore()
+        XCTAssertTrue(store.documents.allSatisfy { store.document(id: $0.id).flatMap { DocumentDetails($0) } != nil })
     }
 
     func testTreeOfTags() {
@@ -400,17 +401,12 @@ final class UndoHistoryTests: XCTestCase {
         XCTAssertEqual(history.steps.count, 20)
     }
 
-    func testUnreachableServerKeepsTheStep() {
+    func testStepThatNobodyConfirmed() {
         var history = UndoHistory()
-        let ids = (1...3).map { history.begin("Schritt \($0)") }
-        ids.forEach { history.finish($0, .trash([$0], events: [:]), isConfirmed: $0 != 2) }
-        let step = history.remove(ids[1])!
-        XCTAssertEqual(step.state, .unconfirmed)
-        history.putBack(step)
-        XCTAssertEqual(history.steps.map { $0.id }, ids)
-        let last = history.remove(ids[2])!
-        history.putBack(last)
-        XCTAssertEqual(history.steps.map { $0.id }, ids)
+        let id = history.begin("Tags ändern")
+        history.sent(id, .trash([1], events: [:]))
+        history.finish(id, isConfirmed: false)
+        XCTAssertEqual(history.step(id)?.state, .unconfirmed)
     }
 
     /// An answer for the account before must not find a step of the next one.
@@ -432,7 +428,8 @@ final class UndoHistoryTests: XCTestCase {
     func testStateThatWasReadDuringAnotherChangeIsNotTrusted() {
         let tagged = change(1, .bulk(.addTag, ["tag": .int(3)])), typed = change(1, .bulk(.setDocumentType, ["document_type": .int(2)]))
         var work = ChangesUnderWay()
-        let first = work.start([1], tagged)
+        let first = work.start([1])
+        work.send(first, tagged)
         let read = work.now()
         XCTAssertTrue(work.mayHaveDisturbed(tagged, since: read))
         XCTAssertFalse(work.mayHaveDisturbed(typed, since: read), "Another detail")
@@ -448,7 +445,11 @@ final class UndoHistoryTests: XCTestCase {
     func testUnknownChangesDisturbEverything() {
         var work = ChangesUnderWay()
         let read = work.now()
-        _ = work.start([1, 2], nil)
+        let id = work.start([1, 2])
+        // The server knows nothing of it yet, but whoever wants to take something back has to wait for it.
+        XCTAssertFalse(work.mayHaveDisturbed(change(2, .bulk(.addTag, ["tag": .int(3)])), since: read))
+        XCTAssertTrue(work.isWorking(on: [2]))
+        work.send(id, nil)
         XCTAssertTrue(work.mayHaveDisturbed(change(2, .bulk(.addTag, ["tag": .int(3)])), since: read))
         XCTAssertFalse(work.mayHaveDisturbed(change(3, .bulk(.addTag, ["tag": .int(3)])), since: read))
     }

@@ -70,6 +70,12 @@ final class InboxWork {
         look(from: place(of: id))
     }
 
+    /// It is in the inbox again.
+    func reopen(_ id: Int) {
+        run.reopen(id)
+        last?.run.reopen(id)
+    }
+
     func accept(_ offer: InboxEnding.Offer) {
         run = offer == .restOfInbox ? last?.run ?? InboxRun() : InboxRun()
         openFirst()

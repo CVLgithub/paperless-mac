@@ -385,6 +385,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                 documentVersions = DocumentVersionsView.sortNewestFirst(versions)
                 selectVersion(documentVersions[0].id)
             }
+        } else if doc != currentDocument, !isSavingDocument, doc.customFields != nil, doc.content != nil,
+                  doc.versions == currentDocument?.versions {
+            // The server has something else now, as after an undo. What was typed stays, the rest follows. A document
+            // out of a list knows too little for that.
+            currentDocument = doc
+            return adoptServerDraft(DocumentDraft.from(doc), sent: originalDraft)
         }
         showDraft()
     }

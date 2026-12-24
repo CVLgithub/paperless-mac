@@ -73,11 +73,9 @@ public struct DocumentDetails: Equatable {
     private(set) var values: [DocumentDetail: AnyCodableValue]
 
     /// Nothing if a part was left out of the answer: unknown must never be taken for empty.
-    /// - Parameter isComplete: What is missing is known to be empty. Only the demo can say that.
-    public init?(_ document: PaperlessDocument, isComplete: Bool = false) {
+    public init?(_ document: PaperlessDocument) {
         guard let title = document.title, let created = document.effectiveCreatedDateString, created.count >= 10,
-              let tags = document.tags ?? (isComplete ? [] : nil),
-              let fields = document.customFields ?? (isComplete ? [] : nil) else { return nil }
+              let tags = document.tags, let fields = document.customFields else { return nil }
         id = document.id
         isReadOnly = document.isReadOnly
         func number(_ value: Int?) -> AnyCodableValue { value.map { .int($0) } ?? .null }
@@ -128,9 +126,10 @@ public struct TagTree {
     /// All tags there are.
     public let ids: Set<Int>
 
-    public init(_ tags: [Tag]) {
+    /// - Parameter isNested: The demo treats every tag on its own.
+    public init(_ tags: [Tag], isNested: Bool = true) {
         ids = Set(tags.map { $0.id })
-        for tag in tags {
+        for tag in tags where isNested {
             guard let parent = tag.parent else { continue }
             parents[tag.id] = parent
             children[parent, default: []].append(tag.id)

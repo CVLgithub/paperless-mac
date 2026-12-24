@@ -1493,6 +1493,7 @@ final class PreviewWindowController: NSWindowController,
         if toastPresenter == nil {
             toastBanner.isHidden = true
             toastBanner.onDismiss = { [weak self] in self?.state.dismissToast() }
+            toastBanner.onUndo = { [weak self] in self?.state.undoToastStep() }
             toastBanner.translatesAutoresizingMaskIntoConstraints = false
             viewerContainer.addSubview(toastBanner)
             NSLayoutConstraint.activate([
@@ -1502,7 +1503,7 @@ final class PreviewWindowController: NSWindowController,
             ])
             toastPresenter = FadingPresenter(toastBanner, travel: CGPoint(x: 0, y: 14))
         }
-        toastBanner.show(message: message, isError: state.toastIsError)
+        toastBanner.show(message: message, isError: state.toastIsError, offersUndo: state.toastStep != nil)
         toastPresenter?.setVisible(true)
     }
 

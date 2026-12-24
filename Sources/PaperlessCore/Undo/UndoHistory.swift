@@ -77,11 +77,6 @@ public struct UndoHistory {
         steps.firstIndex { $0.id == id }.map { steps.remove(at: $0) }
     }
 
-    /// The server could not be reached. It keeps its place among the others.
-    public mutating func putBack(_ step: UndoStep) {
-        steps.insert(step, at: steps.firstIndex { $0.id > step.id } ?? steps.count)
-    }
-
     /// Numbers are not used again: an answer for another account must not find a new step.
     public mutating func removeAll() { steps = [] }
 
@@ -91,14 +86,20 @@ public struct UndoHistory {
     }
 }
 
-/// Own changes the server is working on. Whatever is read of the same details meanwhile may be from before or
-/// after them, so it must not be taken for an old state.
+/// Own changes on their way. Whatever is read of the same details meanwhile may be from before or after them, so
+/// it must not be taken for an old state.
 public struct ChangesUnderWay {
+    private enum Scope {
+        /// Still being prepared, so the server knows nothing of it.
+        case notSent
+        case unknown
+        case only([Int: Set<DocumentDetail>])
+    }
+
     private struct Entry {
         let id: Int
         let documentIDs: Set<Int>
-        /// Nothing if it is not known what changes.
-        let details: [Int: Set<DocumentDetail>]?
+        var scope = Scope.notSent
         var end: Int?
     }
 
@@ -113,36 +114,43 @@ public struct ChangesUnderWay {
         return clock
     }
 
-    /// - Parameter changes: What will change, or nothing if that is not known.
-    public mutating func start(_ documentIDs: [Int], _ changes: [DocumentChange]?) -> Int {
+    public mutating func start(_ documentIDs: Set<Int>) -> Int {
         clock += 1
-        let details = changes.map { Dictionary($0.map { ($0.id, $0.details) }, uniquingKeysWith: { $0.union($1) }) }
-        entries.append(Entry(id: clock, documentIDs: Set(documentIDs), details: details, end: nil))
+        entries.append(Entry(id: clock, documentIDs: documentIDs))
         return clock
+    }
+
+    /// - Parameter changes: What will change, or nothing if that is not known.
+    public mutating func send(_ id: Int, _ changes: [DocumentChange]?) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[index].scope = changes.map { .only(Dictionary($0.map { ($0.id, $0.details) }, uniquingKeysWith: { $0.union($1) })) }
+            ?? .unknown
     }
 
     public mutating func finish(_ id: Int) {
         clock += 1
         if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].end = clock }
         // Nothing takes so long that more than these could still matter.
-        let ended = entries.filter { $0.end != nil }
-        let old = Set(ended.dropLast(200).map { $0.id })
+        let old = Set(entries.filter { $0.end != nil }.dropLast(200).map { $0.id })
         entries.removeAll { old.contains($0.id) }
     }
 
-    /// Whether the server may still change something about these documents.
+    /// Whether anything about these documents is on its way.
     public func isWorking(on documentIDs: Set<Int>) -> Bool {
         entries.contains { $0.end == nil && !$0.documentIDs.isDisjoint(with: documentIDs) }
     }
 
-    /// Whether what was read since a moment can be trusted for exactly these details.
+    /// Whether exactly these details may have been something else at the server when they were read.
     public func mayHaveDisturbed(_ changes: [DocumentChange], since moment: Int) -> Bool {
         entries.contains { entry in
             if let end = entry.end, end < moment { return false }
             return changes.contains { change in
                 guard entry.documentIDs.contains(change.id) else { return false }
-                guard let details = entry.details else { return true }
-                return !(details[change.id] ?? []).isDisjoint(with: change.details)
+                switch entry.scope {
+                case .notSent: return false
+                case .unknown: return true
+                case .only(let details): return !(details[change.id] ?? []).isDisjoint(with: change.details)
+                }
             }
         }
     }

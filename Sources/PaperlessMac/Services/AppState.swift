@@ -228,6 +228,8 @@ final class AppState {
     // Toast feedback
     private(set) var toastMessage: String?
     private(set) var toastIsError: Bool = false
+    /// The action the message tells about, if it can be taken back.
+    private(set) var toastStep: Int?
     private var toastClearWorkItem: DispatchWorkItem?
 
     private var tagByID: [Int: Tag] = [:]
@@ -238,6 +240,7 @@ final class AppState {
     private var savedViewByID: [Int: SavedView] = [:]
     private(set) var inboxTags = InboxTags([])
     private(set) lazy var inbox = InboxWork(state: self)
+    private(set) lazy var undo = UndoWork(state: self)
     private(set) lazy var documentActions = DocumentActions(state: self)
 
     // Active Navigation & Filters
@@ -692,25 +695,38 @@ final class AppState {
     // MARK: - Toast Notifications
 
     func showToast(_ message: String, isError: Bool = false) {
+        let step = !isError && Thread.isMainThread ? undo.takeOffer() : nil
         DispatchQueue.main.async {
-            self.toastClearWorkItem?.cancel()
             self.toastMessage = message
             self.toastIsError = isError
+            self.toastStep = step.flatMap { self.undo.canTakeBack($0) ? $0 : nil }
             NotificationCenter.default.post(name: .paperlessToastDidChange, object: self)
-            let work = DispatchWorkItem { [weak self] in
-                self?.toastMessage = nil
-                NotificationCenter.default.post(name: .paperlessToastDidChange, object: self)
-            }
-            self.toastClearWorkItem = work
-            // What went wrong takes longer to read, and nobody waits for it.
-            DispatchQueue.main.asyncAfter(deadline: .now() + (isError ? 8 : 3.5), execute: work)
+            // What went wrong takes longer to read, and nobody waits for it. A button takes its time as well.
+            self.clearToast(after: isError || self.toastStep != nil ? 8 : 3.5)
         }
+    }
+
+    private func clearToast(after delay: TimeInterval) {
+        toastClearWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            if self.toastStep != nil, ToastBannerView.isAnyInUse { return self.clearToast(after: 1) }
+            self.dismissToast()
+        }
+        toastClearWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func dismissToast() {
         toastClearWorkItem?.cancel()
         toastMessage = nil
+        toastStep = nil
         NotificationCenter.default.post(name: .paperlessToastDidChange, object: self)
+    }
+
+    /// The button in the message.
+    func undoToastStep() {
+        if let step = toastStep { undo.takeBack(step) }
     }
 
     // MARK: - Session & Mode Switching
@@ -828,6 +844,8 @@ final class AppState {
         initialLoad = nil
         listWaiters = []
         inbox.reset()
+        undo.reset()
+        if toastStep != nil { dismissToast() }
         isRefreshingList = false
         isSessionExpired = false
         pendingOriginalDeletions = 0
@@ -2161,56 +2179,79 @@ final class AppState {
         apiClient.fetchDocument(id: id, versionId: versionId, fullPerms: false, completion: deliver(to: completion))
     }
 
+    /// - Parameter isUndoable: Not for a part of something larger that would be wrong without it.
     func patchDocument(
         id: Int,
         patch: DocumentPatch,
         versionId: Int? = nil,
+        isUndoable: Bool = true,
         completion: @escaping (Result<PaperlessDocument, PaperlessAPIError>) -> Void
     ) {
+        let ticket = undo.begin([id], .patch(patch), isUndoable: isUndoable && versionId == nil)
         if isDemoMode {
-            DispatchQueue.main.async {
-                if let updated = self.demoStore.patchDocument(id: id, patch: patch) {
-                    self.replaceDocumentInMemory(updated)
-                    self.refreshDocuments()
-                    completion(.success(updated))
-                } else {
-                    completion(.failure(.http(status: 404, message: "Dokument nicht gefunden.")))
+            undo.prepare(ticket, cancelled: { completion(.failure(.cancelled)) }, send: {
+                DispatchQueue.main.async {
+                    if let updated = self.demoStore.patchDocument(id: id, patch: patch) {
+                        self.undo.finish(ticket, answer: updated)
+                        self.replaceDocumentInMemory(updated)
+                        self.refreshDocuments()
+                        self.undo.offering(ticket) { completion(.success(updated)) }
+                    } else {
+                        self.undo.fail(ticket)
+                        completion(.failure(.http(status: 404, message: "Dokument nicht gefunden.")))
+                    }
                 }
-            }
+            })
             return
         }
         let known = openDocument?.id == id ? openDocument : documents.first { $0.id == id }
         let completeAnswer: (Result<PaperlessDocument, PaperlessAPIError>) -> Result<PaperlessDocument, PaperlessAPIError> = {
             $0.map { $0.keepingChangeRight(of: known) }
         }
-        apiClient.patchDocument(
-            id: id,
-            patch: patch,
-            versionId: versionId,
-            completion: deliver(to: { completion(completeAnswer($0)) }, onSuccess: { state, answer in
-                state.showSavedDocument(
-                    answer.keepingChangeRight(of: known), previous: known, textChanged: patch.content != .unchanged
-                )
-            })
-        )
+        let answer = deliver(to: { (result: Result<PaperlessDocument, PaperlessAPIError>) in
+            if case .failure = result { self.undo.fail(ticket) }
+            self.undo.offering(ticket) { completion(completeAnswer(result)) }
+        }, onSuccess: { state, answer in
+            state.undo.finish(ticket, answer: answer)
+            state.showSavedDocument(
+                answer.keepingChangeRight(of: known), previous: known, textChanged: patch.content != .unchanged
+            )
+        })
+        undo.prepare(ticket, cancelled: { answer(.failure(.cancelled)) }, send: {
+            self.apiClient.patchDocument(id: id, patch: patch, versionId: versionId, completion: answer)
+        })
     }
 
-    func deleteDocument(id: Int, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
+    /// - Parameter isUndoable: Not for an original something new was made of.
+    func deleteDocument(
+        id: Int, isUndoable: Bool = true, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) {
+        let ticket = undo.beginTrash([id], isUndoable: isUndoable)
         if isDemoMode {
-            DispatchQueue.main.async {
-                _ = self.demoStore.moveToTrash(documentId: id)
-                if self.openDocument?.id == id { self.openDocument = nil }
-                self.selectedDocumentIDs.remove(id)
-                self.refreshDocuments()
-                completion(.success(()))
-            }
+            undo.prepare(ticket, cancelled: { completion(.failure(.cancelled)) }, send: {
+                DispatchQueue.main.async {
+                    _ = self.demoStore.moveToTrash(documentId: id)
+                    self.undo.finish(ticket)
+                    if self.openDocument?.id == id { self.openDocument = nil }
+                    self.selectedDocumentIDs.remove(id)
+                    self.refreshDocuments()
+                    self.undo.offering(ticket) { completion(.success(())) }
+                }
+            })
             return
         }
-        apiClient.deleteDocument(id: id, completion: deliver(to: completion) { state, _ in
+        let answer = deliver(to: { (result: Result<Void, PaperlessAPIError>) in
+            if case .failure = result { self.undo.fail(ticket) }
+            self.undo.offering(ticket) { completion(result) }
+        }, onSuccess: { state, _ in
+            state.undo.finish(ticket)
             if state.openDocument?.id == id { state.openDocument = nil }
             state.listMemory = [:]
             state.takeOffList([id])
             state.countersDidChange()
+        })
+        undo.prepare(ticket, cancelled: { answer(.failure(.cancelled)) }, send: {
+            self.apiClient.deleteDocument(id: id, completion: answer)
         })
     }
 
@@ -2655,12 +2696,16 @@ final class AppState {
             completion(.failure(Self.selectionChanged))
             return
         }
+        let ticket = undo.begin(ids, .bulk(method, parameters))
         if isDemoMode {
-            DispatchQueue.main.async {
-                let res = self.demoStore.bulkEdit(documentIds: ids, method: method, parameters: parameters)
-                self.refreshDocuments()
-                completion(.success(res))
-            }
+            undo.prepare(ticket, cancelled: { completion(.failure(.cancelled)) }, send: {
+                DispatchQueue.main.async {
+                    let res = self.demoStore.bulkEdit(documentIds: ids, method: method, parameters: parameters)
+                    self.undo.finish(ticket)
+                    self.refreshDocuments()
+                    self.undo.offering(ticket) { completion(.success(res)) }
+                }
+            })
             return
         }
         let rules = listRules, changed = Set(ids)
@@ -2669,8 +2714,12 @@ final class AppState {
             let known = DocumentTraits(document)
             return rules.effect(from: known, to: known.applying(method, parameters)) == .leaves
         }
-        startBulk(.edit, ids: ids, hiding: leaving.map { $0.id }, onlyHere: true, done: done, completion: completion) {
-            self.apiClient.bulkEdit(documentIds: ids, method: method, parameters: parameters, completion: $0)
+        startBulk(
+            .edit, ids: ids, hiding: leaving.map { $0.id }, onlyHere: true, done: done, ticket: ticket, completion: completion
+        ) { answer in
+            self.undo.prepare(ticket, cancelled: { answer(.failure(.cancelled)) }, send: {
+                self.apiClient.bulkEdit(documentIds: ids, method: method, parameters: parameters, completion: answer)
+            })
         }
     }
 
@@ -2684,18 +2733,24 @@ final class AppState {
             completion(.failure(Self.selectionChanged))
             return
         }
+        let ticket = undo.beginTrash(ids)
         if isDemoMode {
-            DispatchQueue.main.async {
-                let res = self.demoStore.bulkDelete(documentIds: ids)
-                self.selectedDocumentIDs.removeAll()
-                self.isSelectionMode = false
-                self.refreshDocuments()
-                completion(.success(res))
-            }
+            undo.prepare(ticket, cancelled: { completion(.failure(.cancelled)) }, send: {
+                DispatchQueue.main.async {
+                    let res = self.demoStore.bulkDelete(documentIds: ids)
+                    self.undo.finish(ticket)
+                    self.selectedDocumentIDs.removeAll()
+                    self.isSelectionMode = false
+                    self.refreshDocuments()
+                    self.undo.offering(ticket) { completion(.success(res)) }
+                }
+            })
             return
         }
-        startBulk(.delete, ids: ids, hiding: ids, done: done, completion: completion) {
-            self.apiClient.bulkDelete(documentIds: ids, completion: $0)
+        startBulk(.delete, ids: ids, hiding: ids, done: done, ticket: ticket, completion: completion) { answer in
+            self.undo.prepare(ticket, cancelled: { answer(.failure(.cancelled)) }, send: {
+                self.apiClient.bulkDelete(documentIds: ids, completion: answer)
+            })
         }
     }
 
@@ -2781,6 +2836,7 @@ final class AppState {
     /// - Parameters:
     ///   - onlyHere: The documents still exist and only leave the list that is open now, with its filters.
     ///   - done: Shown when the server is through.
+    ///   - ticket: For actions that can be taken back.
     ///   - completion: Called when the server has accepted the action, not when it is done.
     private func startBulk(
         _ action: BulkAction,
@@ -2788,6 +2844,7 @@ final class AppState {
         hiding: [Int] = [],
         onlyHere: Bool = false,
         done: String? = nil,
+        ticket: UndoTicket? = nil,
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void,
         send: (@escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) -> Void
     ) {
@@ -2803,6 +2860,7 @@ final class AppState {
 
         send(deliver(to: { [weak self] result in
             if case .failure(let error) = result, error != .cancelled, let self = self {
+                if let ticket = ticket { self.undo.fail(ticket) }
                 self.showAgain(hidden)
                 if self.selectedDocumentIDs.isEmpty {
                     self.selectedDocumentIDs = selection
@@ -2813,7 +2871,7 @@ final class AppState {
             }
             completion(result)
         }, onSuccess: { state, answer in
-            state.follow(action, answer, ids: ids, hidden: hidden, done: done)
+            state.follow(action, answer, ids: ids, hidden: hidden, done: done, ticket: ticket)
         }))
     }
 
@@ -2824,13 +2882,25 @@ final class AppState {
     }
 
     /// Waits for what the server has only accepted so far.
-    private func follow(_ action: BulkAction, _ answer: BulkOperationResponse, ids: [Int], hidden: Int?, done: String?) {
+    private func follow(
+        _ action: BulkAction, _ answer: BulkOperationResponse, ids: [Int], hidden: Int?, done: String?, ticket: UndoTicket?
+    ) {
         refreshShownTasks()
         let epoch = sessionEpoch.current
         func finish(_ outcome: BulkAction.Outcome, done: String?, after delay: TimeInterval = 0) {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self = self, self.sessionEpoch.isCurrent(epoch) else { return }
-                self.finishBulk(action, outcome, ids: ids, hidden: hidden, done: done)
+                if let ticket = ticket {
+                    if case .failed = outcome {
+                        self.undo.fail(ticket)
+                    } else {
+                        // After a delay nobody has said that it is done.
+                        self.undo.finish(ticket, isConfirmed: outcome == .done && delay == 0)
+                    }
+                }
+                self.undo.offering(ticket) {
+                    self.finishBulk(action, outcome, ids: ids, hidden: hidden, done: done)
+                }
             }
         }
         guard let taskId = answer.taskId, !taskId.isEmpty else { return finish(.done, done: done) }
@@ -3213,6 +3283,14 @@ final class AppState {
         refreshStatistics()
     }
 
+    /// Documents have got back what an action had changed, or are back from the trash.
+    func documentsCameBack(_ ids: Set<Int>, fromTrash: Bool) {
+        listMemory = [:]
+        documentsDidChange()
+        if fromTrash { refreshTrash() }
+        if let open = openDocument?.id, ids.contains(open) { refreshOpenDocument() }
+    }
+
     /// Only one document is different now, so nothing else is loaded, unless it may belong elsewhere.
     private func showSavedDocument(_ updated: PaperlessDocument, previous: PaperlessDocument?, textChanged: Bool) {
         // An answer on its way may still be from before.
@@ -3378,7 +3456,7 @@ final class AppState {
             if case .failure(let error) = result { return finish(.failure(error)) }
             func delete() {
                 guard !self.hasNewerFile(id, since: mark) else { return finish(.failure(Self.hasNewerVersion)) }
-                self.deleteDocument(id: id, completion: finish)
+                self.deleteDocument(id: id, isUndoable: false, completion: finish)
             }
             guard let number = archiveNumber, let first = taskIds.first, !self.hasNewerFile(id, since: mark) else {
                 return delete()
