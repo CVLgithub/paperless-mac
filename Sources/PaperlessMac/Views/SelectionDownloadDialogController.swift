@@ -129,7 +129,7 @@ final class SelectionDownloadDialogController: DialogController {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Hier sichern"
-        panel.message = "In welchen Ordner sollen \(documents.count == 1 ? "die Datei" : "die Dateien")?"
+        panel.message = "In welchem Ordner möchtest du die Dateien sichern?"
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let folder = panel.url else { return }
             self?.start { $0.saveFiles(in: folder) }

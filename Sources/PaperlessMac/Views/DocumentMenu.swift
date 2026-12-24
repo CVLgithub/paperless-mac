@@ -44,6 +44,8 @@ final class DocumentMenu {
     private let state: AppState
     private let targets: DocumentTargets
     private weak var anchor: NSView?
+    /// The numbers of documents and tags mean nothing in another account. A menu can be open while it changes.
+    private let account: SessionEpoch.Ticket
     private var actions: DocumentActions { state.documentActions }
 
     /// Stays as long as its list is open.
@@ -63,6 +65,15 @@ final class DocumentMenu {
         self.state = state
         self.targets = targets
         self.anchor = anchor
+        account = state.sessionEpoch.current
+    }
+
+    private func action(
+        _ title: String, image: NSImage? = nil, mark: NSControl.StateValue = .off, handler: @escaping () -> Void
+    ) -> NSMenuItem {
+        ActionMenuItem(title, image: image, state: mark) { [state, account] in
+            if state.sessionEpoch.isCurrent(account) { handler() }
+        }
     }
 
     private func fill(_ menu: NSMenu, own: [NSMenuItem], title: String) {
@@ -71,7 +82,7 @@ final class DocumentMenu {
             menu.addItem(Self.heading(heading))
             details.forEach(menu.addItem)
             menu.addItem(.separator())
-            menu.addItem(ActionMenuItem("Herunterladen…") { self.actions.download(self.targets, in: self.window) })
+            menu.addItem(action("Herunterladen…") { self.actions.download(self.targets, in: self.window) })
             files.forEach(menu.addItem)
             menu.addItem(.separator())
             leaving.forEach(menu.addItem)
@@ -111,7 +122,7 @@ final class DocumentMenu {
         }
         let items = [
             submenu("Tags", fillTags), submenu("Korrespondent", fillCorrespondents), submenu("Dokumenttyp", fillDocumentTypes),
-            ActionMenuItem("Eigene Felder…") { self.actions.editCustomFields(of: self.targets, in: self.window) }
+            action("Eigene Felder…") { self.actions.editCustomFields(of: self.targets, in: self.window) }
         ]
         for item in items where !isAllowed {
             item.isEnabled = false
@@ -121,11 +132,11 @@ final class DocumentMenu {
     }
 
     private var files: [NSMenuItem] {
-        let link = ActionMenuItem(targets.isSeveral ? "Freigabelinks kopieren…" : "Freigabelink kopieren") {
+        let link = action(targets.isSeveral ? "Freigabelinks kopieren…" : "Freigabelink kopieren") {
             self.actions.copyShareLinks(for: self.targets, in: self.window)
         }
         link.isEnabled = actions.canCreateShareLinks
-        return [link, ActionMenuItem("Teilen…") {
+        return [link, action("Teilen…") {
             if let anchor = self.anchor { self.actions.share(self.targets, from: anchor) }
         }]
     }
@@ -133,9 +144,9 @@ final class DocumentMenu {
     private var leaving: [NSMenuItem] {
         var items: [NSMenuItem] = []
         if actions.canTakeOutOfInbox(targets) {
-            items.append(ActionMenuItem("Aus dem Posteingang nehmen") { self.actions.takeOutOfInbox(self.targets) })
+            items.append(action("Aus dem Posteingang nehmen") { self.actions.takeOutOfInbox(self.targets) })
         }
-        items.append(ActionMenuItem(targets.isSeveral ? "In Papierkorb verschieben…" : "In Papierkorb verschieben") {
+        items.append(action(targets.isSeveral ? "In Papierkorb verschieben…" : "In Papierkorb verschieben") {
             self.actions.moveToTrash(self.targets, in: self.window)
         })
         return items
@@ -204,14 +215,13 @@ final class DocumentMenu {
     private func item(
         _ title: String, _ image: NSImage?, _ mark: AssignmentChoices.Mark, _ assignment: DocumentAssignment
     ) -> NSMenuItem {
-        let state: NSControl.StateValue
+        let shown: NSControl.StateValue
         switch mark {
-        case .none: state = .off
-        case .some: state = .mixed
-        case .all: state = .on
+        case .none: shown = .off
+        case .some: shown = .mixed
+        case .all: shown = .on
         }
-        let actions = self.actions, targets = self.targets
-        return ActionMenuItem(title, image: image, state: state) { actions.assign(assignment, to: targets) }
+        return action(title, image: image, mark: shown) { self.actions.assign(assignment, to: self.targets) }
     }
 
     /// The whole list with a search field, for everything that is not in the menu.
@@ -221,13 +231,14 @@ final class DocumentMenu {
     ) {
         guard choices.hasMore else { return }
         menu.addItem(.separator())
-        menu.addItem(ActionMenuItem("Weitere…") {
+        menu.addItem(action("Weitere…") {
             guard let anchor = self.anchor, anchor.window != nil else { return }
             Self.popover.close()
             Self.popover.toggle(from: anchor, options: ChoicePopover.Options(
                 entries: ChoiceEntry.sorted(entries), selectedID: selectedID, emptyTitle: emptyTitle, searchPlaceholder: searchPlaceholder
             ), onPick: { id in
-                if let assignment = assignment(id) { self.actions.assign(assignment, to: self.targets) }
+                guard self.state.sessionEpoch.isCurrent(self.account), let assignment = assignment(id) else { return }
+                self.actions.assign(assignment, to: self.targets)
             })
         })
     }

@@ -7,8 +7,7 @@ final class DocumentActions {
     private unowned let state: AppState
     /// What is on its way to the server already: a second click asks for nothing new.
     private var running: Set<String> = []
-    /// The documents that are being dragged at the moment, however few of them the pasteboard names.
-    private(set) var dragged: DocumentTargets?
+    private var drag: (targets: DocumentTargets, account: SessionEpoch.Ticket)?
     private var sharingPicker: NSSharingServicePicker?
 
     /// The same as on the page of a document.
@@ -38,10 +37,16 @@ final class DocumentActions {
     /// Wherever the drag has ended, also outside of the app.
     var onDragEnd: (() -> Void)?
 
-    func beginDragging(_ document: PaperlessDocument) { dragged = targets(for: document) }
+    /// The documents that are being dragged at the moment, however few of them the pasteboard names. Nothing if
+    /// the account has changed on the way.
+    var dragged: DocumentTargets? {
+        drag.flatMap { state.sessionEpoch.isCurrent($0.account) ? $0.targets : nil }
+    }
+
+    func beginDragging(_ document: PaperlessDocument) { drag = (targets(for: document), state.sessionEpoch.current) }
 
     func endDragging() {
-        dragged = nil
+        drag = nil
         onDragEnd?()
     }
 
@@ -143,8 +148,10 @@ final class DocumentActions {
         edit(documents.map { $0.id }, .modifyCustomFields, change.parameters, done: done) { [weak self] error in
             end()
             guard let self = self, let error = error else { return completion(nil) }
-            // A 400 can also be about a value, and then the server says so.
-            if case .http(status: 400, message: let text) = error, !text.isEmpty { return completion(error.userMessage) }
+            // A 400 can also be about a value, and only the server knows which one.
+            if case .http(status: 400, message: let text) = error, !text.isEmpty {
+                return completion("\(Self.refusal) Antwort des Servers: \(text)")
+            }
             completion(self.isRefusal(error) ? Self.refusal : error.userMessage)
         }
     }

@@ -2658,9 +2658,9 @@ final class AppState {
             }
             return
         }
-        let rules = listRules
+        let rules = listRules, changed = Set(ids)
         let leaving = documents.filter { document in
-            guard ids.contains(document.id) else { return false }
+            guard changed.contains(document.id) else { return false }
             let known = DocumentTraits(document)
             return rules.effect(from: known, to: known.applying(method, parameters)) == .leaves
         }
