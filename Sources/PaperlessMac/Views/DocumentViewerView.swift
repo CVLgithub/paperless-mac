@@ -6,14 +6,14 @@ import PaperlessCore
 final class DocumentViewerView: NSView {
     /// Contents of the downloaded file, read off the main thread.
     enum Content {
-        case pdf(PDFDocument)
+        case pdf(PDFDocument, outline: [OutlineEntry])
         case image(PDFDocument)
         case text(String)
         case unsupported
 
         init(contentsOf url: URL) {
             if let pdf = PDFDocument(url: url) {
-                self = .pdf(pdf)
+                self = .pdf(pdf, outline: pdf.outlineEntries())
             } else if let image = NSImage(contentsOf: url), let page = PDFPage(image: image) {
                 let document = PDFDocument()
                 document.insert(page, at: 0)
@@ -29,6 +29,13 @@ final class DocumentViewerView: NSView {
     var onShowLatestVersion: (() -> Void)?
     /// The pages are on screen; also after a password was entered.
     var onPagesShown: ((_ pageCount: Int) -> Void)?
+
+    var onTwoPagesChange: ((Bool) -> Void)?
+
+    /// Two pages side by side, as far as there is room for them.
+    var showsTwoPages = false {
+        didSet { if showsTwoPages != oldValue { updateTwoPages() } }
+    }
 
     /// How much of the right side lies below the floating inspector (D10).
     var coveredWidth: CGFloat = 0 {
@@ -50,7 +57,7 @@ final class DocumentViewerView: NSView {
 
     private static let pageMargins = NSEdgeInsets(top: 20, left: 28, bottom: 20, right: 28)
 
-    private let pdfView = PDFView()
+    private let pdfView = ReadingPDFView()
     private let strip = PageStripView()
     /// The first page as the list has it, until the file is there.
     private let placeholder = PagePlaceholderView()
@@ -70,6 +77,25 @@ final class DocumentViewerView: NSView {
     private var passwordCard: PasswordCardView?
     private var lockedDocument: (document: PDFDocument, file: URL)?
 
+    /// Shown to the left of the pages.
+    private enum Side { case pages, outline }
+    /// Stays for the next document.
+    private var chosenSide = Side.pages
+    private var hasPreviews = false
+    private var outline: [OutlineEntry] = []
+    private var outlineSelection = OutlineSelection()
+    private var outlineList: OutlineListView?
+    private var sideSwitch: PillSegmentedControl<Side>?
+
+    /// Knows where reading goes on. Nothing for an older version and in a dialog.
+    private var bookmark: ReadingBookmark?
+    /// The document was opened just now, so a hint tells why it does not begin at the front.
+    private var explainsStart = false
+    /// The pages are in their place; before that the page in view says nothing.
+    private var isReading = false
+    private let resumeHint = ResumeHint()
+    private lazy var endWatcher = DocumentEndWatcher(pdfView) { [weak self] in self?.pageOrScaleChanged() }
+
     init(cornerRadius: CGFloat = GlassRadius.stage) {
         super.init(frame: .zero)
         wantsLayer = true
@@ -83,6 +109,10 @@ final class DocumentViewerView: NSView {
         pdfView.pageShadowsEnabled = true
         pdfView.autoScales = true
         pdfView.backgroundColor = RedesignTheme.bgViewerCanvas
+        pdfView.onSettled = { [weak self] in
+            self?.arrive()
+            self?.pageOrScaleChanged()
+        }
         addSubview(pdfView)
 
         strip.isHidden = true
@@ -102,7 +132,17 @@ final class DocumentViewerView: NSView {
         pill.onZoom = { [weak self] in self?.zoom(by: $0) }
         pill.onFit = { [weak self] in self?.fitPage() }
         pill.onFullScreen = { [weak self] in self?.window?.toggleFullScreen(nil) }
+        pill.onTwoPages = { [weak self] in
+            guard let self = self else { return }
+            self.showsTwoPages.toggle()
+            self.onTwoPagesChange?(self.showsTwoPages)
+        }
         addSubview(pill)
+        resumeHint.onRestart = { [weak self] in
+            self?.showPage(0)
+            self?.scrollToTop()
+        }
+        addSubview(resumeHint.view)
         loadingHint.isHidden = true
         addSubview(loadingHint)
 
@@ -144,12 +184,11 @@ final class DocumentViewerView: NSView {
             if view.frame != rounded { view.frame = rounded }
         }
         var pages = area
-        if !strip.isHidden {
-            set(strip, NSRect(x: area.minX, y: area.minY, width: PageStripView.width, height: area.height))
-            pages.origin.x += PageStripView.width
-            pages.size.width = max(0, area.width - PageStripView.width)
-        }
+        let sideWidth = placeSide(in: area, set: set)
+        pages.origin.x += sideWidth
+        pages.size.width = max(0, area.width - sideWidth)
         set(pdfView, pages)
+        followTwoPages()
         if isLoading, placeholderPresenter.isVisible { set(placeholder, placeholderFrame(in: area)) }
         if let textView = textView { set(textView, area.insetBy(dx: 12, dy: 12)) }
 
@@ -170,9 +209,16 @@ final class DocumentViewerView: NSView {
             set(card, NSRect(x: free.midX - size.width / 2, y: free.midY - size.height / 2, width: size.width, height: size.height))
         }
         let pillWidth = pill.preferredWidth
+        // The table of contents is as wide that the bar would cover its lines.
+        let isBesideOutline = outlineList?.isHidden == false
+        let middle = isBesideOutline ? max(pages.minX + 10 + pillWidth / 2, (pages.minX + free.maxX) / 2) : free.midX
         set(pill, NSRect(
-            x: free.midX - pillWidth / 2, y: area.maxY - 18 - ViewerPillView.height,
+            x: middle - pillWidth / 2, y: area.maxY - 18 - ViewerPillView.height,
             width: pillWidth, height: ViewerPillView.height
+        ))
+        let resume = resumeHint.view.intrinsicContentSize
+        set(resumeHint.view, NSRect(
+            x: middle - resume.width / 2, y: pill.frame.minY - 10 - resume.height, width: resume.width, height: resume.height
         ))
         let hintWidth = loadingHint.preferredWidth
         set(loadingHint, NSRect(
@@ -181,17 +227,44 @@ final class DocumentViewerView: NSView {
         ))
     }
 
+    /// Page previews or the table of contents, with a switch above them if there are both.
+    /// - Returns: The width of the column.
+    private func placeSide(in area: NSRect, set: (NSView, NSRect) -> Void) -> CGFloat {
+        guard let sideSwitch = sideSwitch, let list = outlineList, !sideSwitch.isHidden else {
+            guard !strip.isHidden else { return 0 }
+            set(strip, NSRect(x: area.minX, y: area.minY, width: PageStripView.width, height: area.height))
+            return PageStripView.width
+        }
+        let size = sideSwitch.fittingSize
+        let width = list.isHidden ? max(PageStripView.width, ceil(size.width) + 16) : min(OutlineListView.width, area.width * 0.4)
+        set(sideSwitch, NSRect(x: area.minX + (width - size.width) / 2, y: area.minY + 10, width: size.width, height: Self.switchHeight))
+        let top = area.minY + 10 + Self.switchHeight + 4
+        let below = NSRect(x: area.minX, y: top, width: width, height: max(0, area.maxY - top))
+        set(list, below)
+        set(strip, NSRect(x: below.midX - PageStripView.width / 2, y: below.minY, width: PageStripView.width, height: below.height))
+        return width
+    }
+
+    private static let switchHeight: CGFloat = 28
+
     // MARK: - Contents
 
     /// The file is on its way.
-    func showLoading() {
+    /// - Parameters:
+    ///   - bookmark: Knows where to begin and is told which pages are read.
+    ///   - explainsStart: Says so on the page if that is not the front.
+    func showLoading(bookmark: ReadingBookmark? = nil, explainsStart: Bool = false) {
         showMessage("Dokument wird geladen …")
         isLoading = true
+        self.bookmark = bookmark
+        self.explainsStart = explainsStart
     }
 
     /// Shows the picture of the first page where the page itself will be. Does nothing if the file was faster.
     func showPlaceholder(_ image: NSImage, pageCount: Int) {
-        guard isLoading else { return }
+        // It would be the wrong page, or in the wrong place next to an empty one.
+        guard isLoading, bookmark?.isStarted != true,
+              !(showsTwoPages && TwoPageLayout.fits(width: bounds.width - PageStripView.width, pageCount: pageCount)) else { return }
         placeholder.show(image)
         placeholderPageCount = pageCount
         messageLabel.setIsHidden(true)
@@ -231,6 +304,8 @@ final class DocumentViewerView: NSView {
     /// Takes the former document away; the text says what is going on. With `retry` a button comes along.
     func showMessage(_ text: String, retry: (() -> Void)? = nil) {
         lockedDocument = nil
+        bookmark = nil
+        stopReading()
         pdfView.document = nil
         messageLabel.setText(text)
         arrange(pages: false, message: true)
@@ -245,17 +320,20 @@ final class DocumentViewerView: NSView {
 
     func show(_ content: Content, file: URL) {
         switch content {
-        case .pdf(let document) where document.isLocked:
+        case .pdf(let document, _) where document.isLocked:
             askForPassword(document, file: file)
-        case .pdf(let document):
-            showPages(of: document, source: .mappedFile(file, password: nil))
+        case .pdf(let document, let outline):
+            showPages(of: document, source: .mappedFile(file, password: nil), outline: outline)
         case .image(let document):
-            showPages(of: document, source: nil)
+            showPages(of: document, source: nil, outline: [])
         case .text(let text):
+            bookmark?.open()
+            stopReading()
             pdfView.document = nil
             arrange(pages: false, message: false)
             showText(text)
         case .unsupported:
+            bookmark?.open()
             showMessage("Vorschau für dieses Dateiformat nicht verfügbar. Datei kann exportiert oder herausgezogen werden.")
         }
     }
@@ -274,31 +352,131 @@ final class DocumentViewerView: NSView {
         textView?.setIsHidden(true)
         passwordCard?.setIsHidden(true)
         if !pages {
-            strip.setIsHidden(true)
+            hasPreviews = false
             strip.clear()
+            showOutline([])
         }
         needsLayout = true
     }
 
-    private func showPages(of document: PDFDocument, source: PDFPageWorker.Source?) {
+    private func showPages(of document: PDFDocument, source: PDFPageWorker.Source?, outline: [OutlineEntry]) {
         lockedDocument = nil
+        stopReading()
         arrange(pages: true, message: false)
-        if let source = source, document.pageCount > 1 {
-            strip.setIsHidden(false)
-            strip.show(source, pageCount: document.pageCount)
+        let count = document.pageCount
+        if let source = source, count > 1 {
+            hasPreviews = true
+            strip.show(source, pageCount: count)
         } else {
-            strip.setIsHidden(true)
+            hasPreviews = false
             strip.clear()
         }
+        showOutline(isInDialog ? [] : outline)
         // The page width follows from the final size of the view.
         layoutSubtreeIfNeeded()
         pdfView.document = document
+        updateTwoPages()
         pdfView.autoScales = true
         useOverlayScrollers()
         scrollToTop()
+        let start = bookmark?.startPage(of: count)
+        if let start = start, let page = document.page(at: start - 1) { pdfView.go(to: page) }
         fadeOutPlaceholder(over: document.page(at: 0))
+        bookmark?.open(page: start ?? 1, of: count)
+        arrive()
+        endWatcher.begin()
+        isReading = true
         pageOrScaleChanged()
-        onPagesShown?(document.pageCount)
+        if let start = start, explainsStart { resumeHint.show(page: start) }
+        explainsStart = false
+        onPagesShown?(count)
+    }
+
+    /// This page is in view without anybody having turned to it.
+    private func arrive() {
+        if let page = pdfView.pageRead { bookmark?.arrive(at: page, of: pdfView.document?.pageCount ?? 1) }
+    }
+
+    /// The document leaves. Pages PDFKit names from now on were not read.
+    private func stopReading() {
+        isReading = false
+        resumeHint.hide()
+    }
+
+    // MARK: - Table of Contents
+
+    private func showOutline(_ entries: [OutlineEntry]) {
+        outline = entries
+        outlineSelection = OutlineSelection()
+        if !entries.isEmpty, outlineList == nil { buildOutline() }
+        outlineList?.show(entries)
+        updateSide()
+    }
+
+    private func buildOutline() {
+        let list = OutlineListView()
+        list.onSelect = { [weak self] in self?.openSection($0) }
+        addSubview(list, positioned: .below, relativeTo: placeholder)
+        outlineList = list
+        let control = PillSegmentedControl<Side>(height: Self.switchHeight, accessibilityLabel: "Neben dem Dokument")
+        control.onSelect = { [weak self] in self?.chooseSide($0) }
+        addSubview(control, positioned: .below, relativeTo: placeholder)
+        sideSwitch = control
+    }
+
+    private func chooseSide(_ side: Side) {
+        guard side != chosenSide else { return }
+        chosenSide = side
+        updateSide()
+    }
+
+    private func updateSide() {
+        let hasOutline = !outline.isEmpty
+        let showsOutline = hasOutline && chosenSide == .outline
+        sideSwitch?.setIsHidden(!hasOutline)
+        sideSwitch?.update(segments: [
+            .init(value: .pages, title: "Seiten", toolTip: "Bilder der Seiten"),
+            .init(value: .outline, title: "Inhalt", toolTip: "Inhaltsverzeichnis")
+        ], selected: chosenSide)
+        outlineList?.setIsHidden(!showsOutline)
+        strip.setIsHidden(!hasPreviews || showsOutline)
+        needsLayout = true
+    }
+
+    private func openSection(_ row: Int) {
+        guard outline.indices.contains(row), let page = outline[row].page, let landing = pdfView.go(to: outline[row]) else { return }
+        resumeHint.hide()
+        outlineSelection.click(row, page: page, landing: landing)
+        pageOrScaleChanged()
+    }
+
+    // MARK: - Two Pages
+
+    var canShowTwoPages: Bool {
+        !isInDialog && TwoPageLayout.fits(width: pdfView.bounds.width, pageCount: pdfView.document?.pageCount ?? 0)
+    }
+
+    private func updateTwoPages() {
+        let wasTwoUp = pdfView.isTwoUp, wasReading = isReading
+        // On the way PDFKit names pages nobody turned to.
+        isReading = false
+        pill.twoPages = canShowTwoPages ? showsTwoPages : nil
+        pdfView.setTwoUp(canShowTwoPages && showsTwoPages)
+        isReading = wasReading
+        if pdfView.isTwoUp != wasTwoUp { arrive() }
+        needsLayout = true
+        pageOrScaleChanged()
+    }
+
+    /// The window has become wider or narrower. PDFKit is in the middle of its own layout, so it changes afterwards.
+    private func followTwoPages() {
+        let isPossible = canShowTwoPages
+        pill.twoPages = isPossible ? showsTwoPages : nil
+        guard pdfView.document != nil, pdfView.isTwoUp != (isPossible && showsTwoPages) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.pdfView.document != nil else { return }
+            self.updateTwoPages()
+        }
     }
 
     private func showText(_ text: String) {
@@ -357,6 +535,7 @@ final class DocumentViewerView: NSView {
     // MARK: - Password
 
     private func askForPassword(_ document: PDFDocument, file: URL) {
+        stopReading()
         pdfView.document = nil
         lockedDocument = (document, file)
         arrange(pages: false, message: false)
@@ -383,7 +562,9 @@ final class DocumentViewerView: NSView {
             return
         }
         passwordCard?.reset()
-        showPages(of: locked.document, source: .mappedFile(locked.file, password: password))
+        showPages(
+            of: locked.document, source: .mappedFile(locked.file, password: password), outline: locked.document.outlineEntries()
+        )
     }
 
     /// PDFKit scales the page after it has placed it, which would hide the margin above the first one.
@@ -414,6 +595,9 @@ final class DocumentViewerView: NSView {
         let formerWidth = pill.preferredWidth
         pill.show(page: index + 1, of: max(1, document.pageCount), scale: pdfView.scaleFactor)
         if pill.preferredWidth != formerWidth { needsLayout = true }
+        guard isReading else { return }
+        if !pdfView.isSettling, let page = pdfView.pageRead { bookmark?.read(page: page, of: document.pageCount) }
+        outlineList?.setCurrentRow(outlineSelection.row(in: outline, page: index + 1))
     }
 
     private func showPage(_ index: Int) {
@@ -447,6 +631,25 @@ final class DocumentViewerView: NSView {
     /// For the check in the demo.
     var demoPill: (text: String, frame: NSRect) { (pill.shownText, pill.frame) }
     var demoStrip: (visible: [Int], drawn: [Int], current: Int) { strip.demoState }
+    var demoHint: String? { resumeHint.isVisible ? resumeHint.view.text : nil }
+    var demoIsTwoUp: Bool { pdfView.isTwoUp }
+    /// The switch, the lines and the marked one, or nothing without a table of contents.
+    var demoOutline: (lines: Int, current: Int?, isShown: Bool)? {
+        guard let list = outlineList, sideSwitch?.isHidden == false else { return nil }
+        return (list.entries.count, list.currentRow, !list.isHidden)
+    }
+    /// Nothing next to the pages, above them or below them lies on top of something else.
+    var demoIsTidy: Bool {
+        let side = [strip, sideSwitch, outlineList].compactMap { $0 }.filter { !$0.isHidden }
+        return side.allSatisfy { $0.frame.maxX <= pdfView.frame.minX + 0.5 && bounds.contains($0.frame) }
+            && zip(side, side.dropFirst()).allSatisfy { !$0.frame.intersects($1.frame) }
+            && sideSwitch.map { $0.isHidden || $0.areSegmentsTidy } != false
+            && (!resumeHint.isVisible || !resumeHint.view.frame.intersects(pill.frame))
+    }
+    func showOutlineForDemo(_ isShown: Bool) { chooseSide(isShown ? .outline : .pages) }
+    func openSectionForDemo(_ row: Int) { outlineList?.onSelect?(row) }
+    func pressHintForDemo() { resumeHint.view.button.performClick(nil) }
+    func pressTwoPagesForDemo() { pill.onTwoPages?() }
     func showPageForDemo(_ index: Int) { showPage(index) }
 
     // MARK: - Colours
@@ -495,7 +698,7 @@ private final class PagePlaceholderView: PresentableView, MovesAsOne {
 
 // MARK: - Floating Pill
 
-/// `−  100 %  +  |  Seite 1 von 2  |  full screen` (D8)
+/// `−  100 %  +  |  Seite 1 von 2  |  two pages, full screen` (D8)
 private final class ViewerPillView: NSView {
     static let height: CGFloat = 38
     private static let textFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
@@ -508,6 +711,17 @@ private final class ViewerPillView: NSView {
     var onZoom: ((CGFloat) -> Void)?
     var onFit: (() -> Void)?
     var onFullScreen: (() -> Void)?
+    var onTwoPages: (() -> Void)?
+    /// Whether two pages are side by side, or nothing if there is no room for them.
+    var twoPages: Bool? {
+        didSet {
+            guard twoPages != oldValue else { return }
+            twoPagesButton.setIsHidden(twoPages == nil)
+            twoPagesButton.isActiveState = twoPages == true
+            twoPagesButton.setAccessibilityValue(twoPages == true ? "Ein" : "Aus")
+            needsLayout = true
+        }
+    }
     var showsFullScreen = true {
         didSet {
             fullScreenButton.isHidden = !showsFullScreen
@@ -525,13 +739,14 @@ private final class ViewerPillView: NSView {
     private let zoomInButton = PillGroupItemButton(icon: .plus, iconSize: 13)
     private let divider = HairlineView()
     private let pageLabel = NSTextField(labelWithString: "")
+    private let twoPagesButton = PillGroupItemButton(icon: .pages, iconSize: 14)
     private let fullScreenButton = PillGroupItemButton(icon: .fitPage, iconSize: 15)
     private var shown: (page: Int, count: Int, percent: Int)?
 
     init() {
         super.init(frame: .zero)
         addSubview(surface)
-        for button in [zoomOutButton, zoomInButton, fullScreenButton] { button.isOnGlass = true }
+        for button in [zoomOutButton, zoomInButton, twoPagesButton, fullScreenButton] { button.isOnGlass = true }
 
         func configure(_ button: NSButton, _ name: String, _ action: Selector) {
             button.toolTip = name
@@ -542,6 +757,8 @@ private final class ViewerPillView: NSView {
         }
         configure(zoomOutButton, "Verkleinern", #selector(zoomOutClicked))
         configure(zoomInButton, "Vergrößern", #selector(zoomInClicked))
+        configure(twoPagesButton, "Zwei Seiten nebeneinander", #selector(twoPagesClicked))
+        twoPagesButton.isHidden = true
         configure(fullScreenButton, "Vollbild", #selector(fullScreenClicked))
         zoomButton.isBordered = false
         configure(zoomButton, "An Fenster anpassen", #selector(fitClicked))
@@ -573,7 +790,8 @@ private final class ViewerPillView: NSView {
     private var pageWidth: CGFloat { ValueStyle.width(of: pageLabel.stringValue, font: Self.textFont) }
 
     var preferredWidth: CGFloat {
-        2 * Self.inset + (showsFullScreen ? 3 : 2) * Self.buttonSize + Self.zoomWidth + 10 + 1 + 12 + pageWidth + 8
+        let buttons: CGFloat = 2 + (twoPages == nil ? 0 : 1) + (showsFullScreen ? 1 : 0)
+        return 2 * Self.inset + buttons * Self.buttonSize + Self.zoomWidth + 10 + 1 + 12 + pageWidth + 8
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -597,12 +815,14 @@ private final class ViewerPillView: NSView {
         let lineHeight = ValueStyle.lineHeight(of: Self.textFont)
         pageLabel.place(NSRect(x: x, y: (bounds.height - lineHeight) / 2, width: pageWidth, height: lineHeight))
         x += pageWidth + 8
+        if twoPages != nil { put(twoPagesButton, width: size, height: size) }
         put(fullScreenButton, width: size, height: size)
     }
 
     @objc private func zoomOutClicked() { onZoom?(1 / 1.2) }
     @objc private func zoomInClicked() { onZoom?(1.2) }
     @objc private func fitClicked() { onFit?() }
+    @objc private func twoPagesClicked() { onTwoPages?() }
     @objc private func fullScreenClicked() { onFullScreen?() }
 }
 

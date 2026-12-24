@@ -18,8 +18,17 @@ public struct DocumentFields: Equatable {
     /// Documents that have got a new version.
     public static let versionInbox = DocumentFields(keys: [.id, .title, .modified, .versions])
 
+    /// Only which documents there are.
+    public static let ids = DocumentFields(keys: [.id])
+
     /// What decides which study events fit a document.
     public static let eventCandidates = DocumentFields(keys: [.id, .correspondent, .documentType, .tags, .created])
+
+    /// What an action can change and undo can put back. The text is missing: a list only has its beginning.
+    public static let details = DocumentFields(keys: [
+        .id, .title, .created, .correspondent, .documentType, .storagePath, .tags, .archiveSerialNumber, .customFields,
+        .userCanChange
+    ])
 
     var parameter: String { keys.map { $0.rawValue }.joined(separator: ",") }
 }

@@ -229,6 +229,8 @@ final class AppState {
     // Toast feedback
     private(set) var toastMessage: String?
     private(set) var toastIsError: Bool = false
+    /// The action the message tells about, if it can be taken back.
+    private(set) var toastStep: Int?
     private var toastClearWorkItem: DispatchWorkItem?
 
     private var tagByID: [Int: Tag] = [:]
@@ -237,6 +239,10 @@ final class AppState {
     private var storagePathByID: [Int: StoragePath] = [:]
     private var customFieldByID: [Int: CustomField] = [:]
     private var savedViewByID: [Int: SavedView] = [:]
+    private(set) var inboxTags = InboxTags([])
+    private(set) lazy var inbox = InboxWork(state: self)
+    private(set) lazy var undo = UndoWork(state: self)
+    private(set) lazy var documentActions = DocumentActions(state: self)
 
     // Active Navigation & Filters
     private(set) var destination: SidebarDestination = .allDocuments
@@ -352,20 +358,23 @@ final class AppState {
     // Detail View
     private(set) var openDocument: PaperlessDocument? {
         didSet {
-            guard let document = openDocument else { return inspector.documentClosed() }
-            if document.id != oldValue?.id {
-                noteOpened(document)
-            } else if document.displayTitle != oldValue?.displayTitle {
-                recentDocuments.rename(id: document.id, to: document.displayTitle)
+            guard let document = openDocument else {
+                inspector.documentClosed()
+                inbox.documentClosed()
+                return
             }
+            if document.id != oldValue?.id || document.displayTitle != oldValue?.displayTitle { noteTitle(of: document) }
         }
     }
 
-    /// Opened last, here or in a window of its own.
-    private(set) var recentDocuments = RecentDocuments()
+    private var recentTitles = RecentTitles()
 
-    func noteOpened(_ document: PaperlessDocument) {
-        recentDocuments.note(id: document.id, title: document.displayTitle)
+    /// The documents opened last, as on the start page, but without asking the server.
+    var recentDocuments: [RecentTitles.Entry] { recentTitles.entries(for: reading.history.recentIDs) }
+
+    /// For the menus with the documents opened last.
+    func noteTitle(of document: PaperlessDocument) {
+        recentTitles.note(id: document.id, title: document.displayTitle)
         scheduleSnapshotSave()
     }
 
@@ -457,6 +466,8 @@ final class AppState {
     /// More finished tasks than this are only counted, not listed.
     static let maximumListedTasks = 500
     private let versionReadMarks = VersionReadMarks()
+    /// Use `reading`, which looks after the account.
+    let readingMemory = ReadingMemory.forApp()
 
     init(
         preferences: AppPreferences = AppPreferences(),
@@ -677,6 +688,12 @@ final class AppState {
         return settings.permissions.contains { $0 == codename || $0.hasSuffix("." + codename) }
     }
 
+    /// Whose documents several can be moved to the trash of at once; nothing if there is no limit.
+    var deletingUserID: Int? {
+        guard !isDemoMode, let user = uiSettings?.user, user.isSuperuser != true else { return nil }
+        return user.id
+    }
+
     var hasActiveFilters: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !selectedTagIDs.isEmpty
@@ -704,25 +721,38 @@ final class AppState {
     // MARK: - Toast Notifications
 
     func showToast(_ message: String, isError: Bool = false) {
+        let step = !isError && Thread.isMainThread ? undo.takeOffer() : nil
         DispatchQueue.main.async {
-            self.toastClearWorkItem?.cancel()
             self.toastMessage = message
             self.toastIsError = isError
+            self.toastStep = step.flatMap { self.undo.canTakeBack($0) ? $0 : nil }
             NotificationCenter.default.post(name: .paperlessToastDidChange, object: self)
-            let work = DispatchWorkItem { [weak self] in
-                self?.toastMessage = nil
-                NotificationCenter.default.post(name: .paperlessToastDidChange, object: self)
-            }
-            self.toastClearWorkItem = work
-            // What went wrong takes longer to read, and nobody waits for it.
-            DispatchQueue.main.asyncAfter(deadline: .now() + (isError ? 8 : 3.5), execute: work)
+            // What went wrong takes longer to read, and nobody waits for it. A button takes its time as well.
+            self.clearToast(after: isError || self.toastStep != nil ? 8 : 3.5)
         }
+    }
+
+    private func clearToast(after delay: TimeInterval) {
+        toastClearWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            if self.toastStep != nil, ToastBannerView.isAnyInUse { return self.clearToast(after: 1) }
+            self.dismissToast()
+        }
+        toastClearWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func dismissToast() {
         toastClearWorkItem?.cancel()
         toastMessage = nil
+        toastStep = nil
         NotificationCenter.default.post(name: .paperlessToastDidChange, object: self)
+    }
+
+    /// The button in the message.
+    func undoToastStep() {
+        if let step = toastStep { undo.takeBack(step) }
     }
 
     // MARK: - Session & Mode Switching
@@ -815,6 +845,7 @@ final class AppState {
         activeListTask?.cancel()
         studiumClient.resetApiState()
         clearLoadedData()
+        forgetReading()
         isDemoMode = false
         session = nil
         openDocument = nil
@@ -838,6 +869,9 @@ final class AppState {
         apiClient?.cancelUploads()
         initialLoad = nil
         listWaiters = []
+        inbox.reset()
+        undo.reset()
+        if toastStep != nil { dismissToast() }
         isRefreshingList = false
         isSessionExpired = false
         pendingOriginalDeletions = 0
@@ -892,7 +926,7 @@ final class AppState {
         statistics = nil
         uiSettings = nil
         inboxCount = 0
-        recentDocuments = RecentDocuments()
+        recentTitles = RecentTitles()
         taskCounts = PaperlessTaskStatusCounts(all: 0, needsAttention: 0, inProgress: 0, completed: 0)
         activeTasks = []
         allTasks = []
@@ -905,6 +939,8 @@ final class AppState {
         studiumBadgesByDocID = [:]
         rebuildLookupTables()
         NotificationCenter.default.post(name: .paperlessSessionDidChange, object: self)
+        // Whatever is still open belongs to the former account.
+        readingMemory.select(.nobody)
     }
 
     private func syncFromDemoStore() {
@@ -996,7 +1032,7 @@ final class AppState {
             statistics = known
             inboxCount = known.documentsInbox ?? 0
         }
-        if let earlier = snapshot.recentDocuments { recentDocuments.append(earlier: earlier) }
+        if let earlier = snapshot.recentTitles { recentTitles.add(earlier: earlier) }
         if documents.isEmpty, isLoading, destination == .allDocuments, !hasActiveFilters, hasDefaultSorting {
             showDocuments(snapshot.documents, count: snapshot.documentCount)
         }
@@ -1012,9 +1048,11 @@ final class AppState {
         snapshotSaveItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self = self, let owner = self.snapshotSession, let list = self.snapshotDocuments else { return }
+            var titles = self.recentTitles
+            titles.keep(only: Array(self.reading.history.recentIDs.prefix(Self.recentRequestLimit)))
             let content = (
                 self.tags, self.correspondents, self.documentTypes, self.storagePaths,
-                self.customFields, self.savedViews, self.savedViewSettings, self.statistics, self.recentDocuments
+                self.customFields, self.savedViews, self.savedViewSettings, self.statistics, titles
             )
             let store = self.snapshotStore
             self.snapshotQueue.async {
@@ -1029,7 +1067,7 @@ final class AppState {
                     savedViews: content.5,
                     savedViewSettings: content.6,
                     statistics: content.7,
-                    recentDocuments: content.8
+                    recentTitles: content.8
                 )
                 try? store.save(snapshot, for: owner)
             }
@@ -1056,7 +1094,7 @@ final class AppState {
     /// Hands an answer over on the main thread. Answers that arrive after a login, logout or
     /// server change belong to another account: nothing is stored and the caller sees a
     /// cancelled request.
-    private func deliver<Value>(
+    func deliver<Value>(
         to completion: @escaping (Result<Value, PaperlessAPIError>) -> Void,
         onSuccess: ((AppState, Value) -> Void)? = nil
     ) -> (Result<Value, PaperlessAPIError>) -> Void {
@@ -1362,7 +1400,7 @@ final class AppState {
             switch result {
             case .success(let doc): self.openDocumentDetail(doc)
             case .failure(let error):
-                if case .http(status: 404, message: _) = error { self.recentDocuments.remove([id]) }
+                if case .http(status: 404, message: _) = error { self.reading.removeFromList([id]) }
                 self.showToast(error.userMessage, isError: true)
             }
         }
@@ -1622,8 +1660,15 @@ final class AppState {
     }
 
     /// Runs `work` as soon as no list is on its way any more, whatever became of it.
-    private func afterList(_ work: @escaping () -> Void) {
+    func afterList(_ work: @escaping () -> Void) {
         if isRefreshingList { listWaiters.append(work) } else { work() }
+    }
+
+    /// Asks for the next page unless one is on its way, and runs `work` once it is there, came to nothing or was
+    /// replaced by another list.
+    func afterNextPage(_ work: @escaping () -> Void) {
+        loadNextPageIfNeeded()
+        if isLoadingMore || isRefreshingList { listWaiters.append(work) } else { work() }
     }
 
     private func listDidAnswer() {
@@ -1909,6 +1954,7 @@ final class AppState {
             completion: receive { state, result in
                 guard state.listGeneration == generation else { return }
                 state.isLoadingMore = false
+                defer { state.listDidAnswer() }
                 switch result {
                 case .success(let page):
                     state.loadedDocuments.append(page.results, count: page.count)
@@ -1983,6 +2029,7 @@ final class AppState {
     func uploadFiles(
         _ urls: [URL],
         fields: PostDocumentFields = PostDocumentFields(),
+        onResult: ((URL, Result<String, PaperlessAPIError>) -> Void)? = nil,
         completion: ((Int, Int) -> Void)? = nil
     ) {
         guard !urls.isEmpty else {
@@ -2002,6 +2049,7 @@ final class AppState {
                 fields: fields
             ) { result in
                 if case .success = result { succeeded += 1 } else { failed += 1 }
+                onResult?(url, result)
                 group.leave()
             }
         }
@@ -2159,7 +2207,7 @@ final class AppState {
         notifyChange(.uploads)
     }
 
-    private func removeUploadItem(id: UUID) {
+    func removeUploadItem(id: UUID) {
         activeUploads.removeAll { $0.id == id }
         notifyChange(.uploads)
     }
@@ -2199,58 +2247,81 @@ final class AppState {
         apiClient.fetchDocument(id: id, versionId: versionId, fullPerms: false, completion: deliver(to: completion))
     }
 
+    /// - Parameter isUndoable: Not for a part of something larger that would be wrong without it.
     func patchDocument(
         id: Int,
         patch: DocumentPatch,
         versionId: Int? = nil,
+        isUndoable: Bool = true,
         completion: @escaping (Result<PaperlessDocument, PaperlessAPIError>) -> Void
     ) {
+        let ticket = undo.begin([id], .patch(patch), isUndoable: isUndoable && versionId == nil)
         if isDemoMode {
-            DispatchQueue.main.async {
-                if let updated = self.demoStore.patchDocument(id: id, patch: patch) {
-                    self.replaceDocumentInMemory(updated)
-                    self.refreshDocuments()
-                    completion(.success(updated))
-                } else {
-                    completion(.failure(.http(status: 404, message: "Dokument nicht gefunden.")))
+            undo.prepare(ticket, cancelled: { completion(.failure(.cancelled)) }, send: {
+                DispatchQueue.main.async {
+                    if let updated = self.demoStore.patchDocument(id: id, patch: patch) {
+                        self.undo.finish(ticket, answer: updated)
+                        self.replaceDocumentInMemory(updated)
+                        self.refreshDocuments()
+                        self.undo.offering(ticket) { completion(.success(updated)) }
+                    } else {
+                        self.undo.fail(ticket)
+                        completion(.failure(.http(status: 404, message: "Dokument nicht gefunden.")))
+                    }
                 }
-            }
+            })
             return
         }
         let known = openDocument?.id == id ? openDocument : documents.first { $0.id == id }
         let completeAnswer: (Result<PaperlessDocument, PaperlessAPIError>) -> Result<PaperlessDocument, PaperlessAPIError> = {
             $0.map { $0.keepingChangeRight(of: known) }
         }
-        apiClient.patchDocument(
-            id: id,
-            patch: patch,
-            versionId: versionId,
-            completion: deliver(to: { completion(completeAnswer($0)) }, onSuccess: { state, answer in
-                state.showSavedDocument(
-                    answer.keepingChangeRight(of: known), previous: known, textChanged: patch.content != .unchanged
-                )
-            })
-        )
+        let answer = deliver(to: { (result: Result<PaperlessDocument, PaperlessAPIError>) in
+            if case .failure = result { self.undo.fail(ticket) }
+            self.undo.offering(ticket) { completion(completeAnswer(result)) }
+        }, onSuccess: { state, answer in
+            state.undo.finish(ticket, answer: answer)
+            state.showSavedDocument(
+                answer.keepingChangeRight(of: known), previous: known, textChanged: patch.content != .unchanged
+            )
+        })
+        undo.prepare(ticket, cancelled: { answer(.failure(.cancelled)) }, send: {
+            self.apiClient.patchDocument(id: id, patch: patch, versionId: versionId, completion: answer)
+        })
     }
 
-    func deleteDocument(id: Int, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void) {
+    /// - Parameter isUndoable: Not for an original something new was made of.
+    func deleteDocument(
+        id: Int, isUndoable: Bool = true, completion: @escaping (Result<Void, PaperlessAPIError>) -> Void
+    ) {
+        let ticket = undo.beginTrash([id], isUndoable: isUndoable)
         if isDemoMode {
-            DispatchQueue.main.async {
-                _ = self.demoStore.moveToTrash(documentId: id)
-                self.recentDocuments.remove([id])
-                if self.openDocument?.id == id { self.openDocument = nil }
-                self.selectedDocumentIDs.remove(id)
-                self.refreshDocuments()
-                completion(.success(()))
-            }
+            undo.prepare(ticket, cancelled: { completion(.failure(.cancelled)) }, send: {
+                DispatchQueue.main.async {
+                    _ = self.demoStore.moveToTrash(documentId: id)
+                    self.undo.finish(ticket)
+                    self.reading.removeFromList([id])
+                    if self.openDocument?.id == id { self.openDocument = nil }
+                    self.selectedDocumentIDs.remove(id)
+                    self.refreshDocuments()
+                    self.undo.offering(ticket) { completion(.success(())) }
+                }
+            })
             return
         }
-        apiClient.deleteDocument(id: id, completion: deliver(to: completion) { state, _ in
+        let answer = deliver(to: { (result: Result<Void, PaperlessAPIError>) in
+            if case .failure = result { self.undo.fail(ticket) }
+            self.undo.offering(ticket) { completion(result) }
+        }, onSuccess: { state, _ in
+            state.undo.finish(ticket)
             if state.openDocument?.id == id { state.openDocument = nil }
-            state.recentDocuments.remove([id])
+            state.reading.removeFromList([id])
             state.listMemory = [:]
             state.takeOffList([id])
             state.countersDidChange()
+        })
+        undo.prepare(ticket, cancelled: { answer(.failure(.cancelled)) }, send: {
+            self.apiClient.deleteDocument(id: id, completion: answer)
         })
     }
 
@@ -2605,7 +2676,7 @@ final class AppState {
         }.sorted { ($0.latestAdded ?? "") > ($1.latestAdded ?? "") }
     }
 
-    private var versionReadAccount: String {
+    var versionReadAccount: String {
         guard !isDemoMode, let session = session else { return VersionReadMarks.demoAccount }
         return VersionReadMarks.account(
             serverURL: session.serverURL, username: preferences.username ?? session.username
@@ -2682,54 +2753,75 @@ final class AppState {
     /// Whoever asked waits for an answer, also if there is nothing left to do.
     private static let selectionChanged = PaperlessAPIError.http(status: 409, message: "Die Auswahl hat sich geändert.")
 
+    /// - Parameter documentIDs: Other documents than the selected ones, or only some of them.
     func performBulkEdit(
+        of documentIDs: [Int]? = nil,
         method: DocumentBulkEditMethod,
         parameters: [String: AnyCodableValue],
         done: String? = nil,
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
-        let ids = Array(selectedDocumentIDs).sorted()
+        let ids = (documentIDs ?? Array(selectedDocumentIDs)).sorted()
         guard !ids.isEmpty else {
             completion(.failure(Self.selectionChanged))
             return
         }
+        let ticket = undo.begin(ids, .bulk(method, parameters))
         if isDemoMode {
-            DispatchQueue.main.async {
-                let res = self.demoStore.bulkEdit(documentIds: ids, method: method, parameters: parameters)
-                self.refreshDocuments()
-                completion(.success(res))
-            }
+            undo.prepare(ticket, cancelled: { completion(.failure(.cancelled)) }, send: {
+                DispatchQueue.main.async {
+                    let res = self.demoStore.bulkEdit(documentIds: ids, method: method, parameters: parameters)
+                    self.undo.finish(ticket)
+                    self.refreshDocuments()
+                    self.undo.offering(ticket) { completion(.success(res)) }
+                }
+            })
             return
         }
-        let rules = listRules
+        let rules = listRules, changed = Set(ids)
         let leaving = documents.filter { document in
-            guard selectedDocumentIDs.contains(document.id) else { return false }
+            guard changed.contains(document.id) else { return false }
             let known = DocumentTraits(document)
             return rules.effect(from: known, to: known.applying(method, parameters)) == .leaves
         }
-        startBulk(.edit, ids: ids, hiding: leaving.map { $0.id }, onlyHere: true, done: done, completion: completion) {
-            self.apiClient.bulkEdit(documentIds: ids, method: method, parameters: parameters, completion: $0)
+        startBulk(
+            .edit, ids: ids, hiding: leaving.map { $0.id }, onlyHere: true, done: done, ticket: ticket, completion: completion
+        ) { answer in
+            self.undo.prepare(ticket, cancelled: { answer(.failure(.cancelled)) }, send: {
+                self.apiClient.bulkEdit(documentIds: ids, method: method, parameters: parameters, completion: answer)
+            })
         }
     }
 
-    func performBulkDelete(done: String? = nil, completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
-        let ids = Array(selectedDocumentIDs).sorted()
+    func performBulkDelete(
+        of documentIDs: [Int]? = nil,
+        done: String? = nil,
+        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
+    ) {
+        let ids = (documentIDs ?? Array(selectedDocumentIDs)).sorted()
         guard !ids.isEmpty else {
             completion(.failure(Self.selectionChanged))
             return
         }
+        let ticket = undo.beginTrash(ids)
         if isDemoMode {
-            DispatchQueue.main.async {
-                let res = self.demoStore.bulkDelete(documentIds: ids)
-                self.selectedDocumentIDs.removeAll()
-                self.isSelectionMode = false
-                self.refreshDocuments()
-                completion(.success(res))
-            }
+            undo.prepare(ticket, cancelled: { completion(.failure(.cancelled)) }, send: {
+                DispatchQueue.main.async {
+                    let res = self.demoStore.bulkDelete(documentIds: ids)
+                    self.undo.finish(ticket)
+                    self.reading.removeFromList(Set(ids))
+                    self.selectedDocumentIDs.removeAll()
+                    self.isSelectionMode = false
+                    self.refreshDocuments()
+                    self.undo.offering(ticket) { completion(.success(res)) }
+                }
+            })
             return
         }
-        startBulk(.delete, ids: ids, hiding: ids, done: done, completion: completion) {
-            self.apiClient.bulkDelete(documentIds: ids, completion: $0)
+        startBulk(.delete, ids: ids, hiding: ids, done: done, ticket: ticket, completion: completion) { answer in
+            self.undo.prepare(ticket, cancelled: { answer(.failure(.cancelled)) }, send: {
+                self.apiClient.bulkDelete(documentIds: ids, completion: answer)
+            })
         }
     }
 
@@ -2815,6 +2907,7 @@ final class AppState {
     /// - Parameters:
     ///   - onlyHere: The documents still exist and only leave the list that is open now, with its filters.
     ///   - done: Shown when the server is through.
+    ///   - ticket: For actions that can be taken back.
     ///   - completion: Called when the server has accepted the action, not when it is done.
     private func startBulk(
         _ action: BulkAction,
@@ -2822,6 +2915,7 @@ final class AppState {
         hiding: [Int] = [],
         onlyHere: Bool = false,
         done: String? = nil,
+        ticket: UndoTicket? = nil,
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void,
         send: (@escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) -> Void
     ) {
@@ -2837,6 +2931,7 @@ final class AppState {
 
         send(deliver(to: { [weak self] result in
             if case .failure(let error) = result, error != .cancelled, let self = self {
+                if let ticket = ticket { self.undo.fail(ticket) }
                 self.showAgain(hidden)
                 if self.selectedDocumentIDs.isEmpty {
                     self.selectedDocumentIDs = selection
@@ -2847,7 +2942,8 @@ final class AppState {
             }
             completion(result)
         }, onSuccess: { state, answer in
-            state.follow(action, answer, ids: ids, hidden: hidden, done: done)
+            if case .delete = action { state.reading.removeFromList(Set(ids)) }
+            state.follow(action, answer, ids: ids, hidden: hidden, done: done, ticket: ticket)
         }))
     }
 
@@ -2858,13 +2954,25 @@ final class AppState {
     }
 
     /// Waits for what the server has only accepted so far.
-    private func follow(_ action: BulkAction, _ answer: BulkOperationResponse, ids: [Int], hidden: Int?, done: String?) {
+    private func follow(
+        _ action: BulkAction, _ answer: BulkOperationResponse, ids: [Int], hidden: Int?, done: String?, ticket: UndoTicket?
+    ) {
         refreshShownTasks()
         let epoch = sessionEpoch.current
         func finish(_ outcome: BulkAction.Outcome, done: String?, after delay: TimeInterval = 0) {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self = self, self.sessionEpoch.isCurrent(epoch) else { return }
-                self.finishBulk(action, outcome, ids: ids, hidden: hidden, done: done)
+                if let ticket = ticket {
+                    if case .failed = outcome {
+                        self.undo.fail(ticket)
+                    } else {
+                        // After a delay nobody has said that it is done.
+                        self.undo.finish(ticket, isConfirmed: outcome == .done && delay == 0)
+                    }
+                }
+                self.undo.offering(ticket) {
+                    self.finishBulk(action, outcome, ids: ids, hidden: hidden, done: done)
+                }
             }
         }
         guard let taskId = answer.taskId, !taskId.isEmpty else { return finish(.done, done: done) }
@@ -2901,8 +3009,10 @@ final class AppState {
         if let open = openDocument?.id, ids.contains(open) { refreshOpenDocument() }
     }
 
-    func fetchSelectionData(completion: @escaping (Result<SelectionData, PaperlessAPIError>) -> Void) {
-        let ids = Array(selectedDocumentIDs).sorted()
+    func fetchSelectionData(
+        of documentIDs: [Int]? = nil, completion: @escaping (Result<SelectionData, PaperlessAPIError>) -> Void
+    ) {
+        let ids = (documentIDs ?? Array(selectedDocumentIDs)).sorted()
         if isDemoMode {
             DispatchQueue.main.async {
                 completion(.success(self.demoStore.selectionData(documentIds: ids)))
@@ -3245,12 +3355,24 @@ final class AppState {
         refreshStatistics()
     }
 
+    /// Documents have got back what an action had changed, or are back from the trash.
+    func documentsCameBack(_ ids: Set<Int>, fromTrash: Bool) {
+        listMemory = [:]
+        documentsDidChange()
+        if fromTrash { refreshTrash() }
+        if let open = openDocument?.id, ids.contains(open) { refreshOpenDocument() }
+    }
+
     /// Only one document is different now, so nothing else is loaded, unless it may belong elsewhere.
     private func showSavedDocument(_ updated: PaperlessDocument, previous: PaperlessDocument?, textChanged: Bool) {
         // An answer on its way may still be from before.
         let isListCurrent = !isLoading && !isRefreshingList && documents.contains { $0.id == updated.id }
         let effect = previous.map {
             listRules.effect(from: DocumentTraits($0), to: DocumentTraits(updated), textChanged: textChanged)
+        }
+        if let previous = previous, inboxTags.contain(previous) != inboxTags.contain(updated) {
+            // The server tells the number a little later.
+            inboxCount = max(0, inboxCount + (inboxTags.contain(updated) ? 1 : -1))
         }
         replaceDocumentInMemory(updated)
         listMemory = [:]
@@ -3266,20 +3388,23 @@ final class AppState {
         DocumentListRules(
             request: documentQuery?.request ?? .nothing,
             sortField: sortField,
-            inboxTagIDs: Set(tags.filter { $0.isInboxTag == true }.map { $0.id })
+            inboxTagIDs: inboxTags.ids
         )
     }
 
     private func refreshStatistics(answered: @escaping () -> Void = {}) {
         guard !isDemoMode, session != nil else { return }
+        let generation = savedViewCounts.generation
         apiClient.fetchStatistics(completion: reporting(answered, receive { state, result in
+            // Documents have changed since. The numbers from after that are on their way.
+            guard state.savedViewCounts.generation == generation else { return }
             if case .success(let stats) = result { state.show(stats) }
         }))
     }
 
     private func show(_ stats: Statistics) {
-        guard assign(\.statistics, stats) else { return }
-        inboxCount = stats.documentsInbox ?? 0
+        let isNewCount = assign(\.inboxCount, stats.documentsInbox ?? 0)
+        guard assign(\.statistics, stats) || isNewCount else { return }
         scheduleSnapshotSave()
         notifyChange(.counters)
     }
@@ -3403,7 +3528,7 @@ final class AppState {
             if case .failure(let error) = result { return finish(.failure(error)) }
             func delete() {
                 guard !self.hasNewerFile(id, since: mark) else { return finish(.failure(Self.hasNewerVersion)) }
-                self.deleteDocument(id: id, completion: finish)
+                self.deleteDocument(id: id, isUndoable: false, completion: finish)
             }
             guard let number = archiveNumber, let first = taskIds.first, !self.hasNewerFile(id, since: mark) else {
                 return delete()
@@ -3872,7 +3997,7 @@ final class AppState {
     }
 
     /// The previews of several views arrive one after the other; one request is enough for all of them.
-    private func loadStudiumBadges(forPreviews previews: [PaperlessDocument]) {
+    func loadStudiumBadges(forPreviews previews: [PaperlessDocument]) {
         let ids = previews.map { $0.id }
         guard !previewDocumentIDs.isSuperset(of: ids) || !badgeRequestedIDs.isSuperset(of: ids) else { return }
         previewDocumentIDs.formUnion(ids)
@@ -4347,6 +4472,9 @@ final class AppState {
         isSelectionMode = false
     }
 
+    /// What the shown list asks for, `nil` on pages without one.
+    var listRequest: DocumentQuery.Request? { documentQuery?.request }
+
     /// `nil` on pages without a document list.
     private var documentQuery: DocumentQuery? {
         let page: DocumentQuery.Page
@@ -4398,6 +4526,7 @@ final class AppState {
         storagePathByID = Dictionary(storagePaths.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         customFieldByID = Dictionary(customFields.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         savedViewByID = Dictionary(savedViews.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        inboxTags = InboxTags(tags)
     }
 
     /// Reports a change. Everything reported in one pass of the run loop is announced together.

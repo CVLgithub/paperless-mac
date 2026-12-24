@@ -66,6 +66,7 @@ enum VectorIcons {
         case mail
         case openExternal
         case pages
+        case phone
         // PDF Editor tools (X6)
         case cursor
         case textTool
@@ -476,6 +477,8 @@ enum VectorIcons {
             return Drawing(lines: "R2.25 M1.75 2.75 H14.25 V13.25 H1.75 Z M6 2.75 V13.25")
         case .characters:
             return Drawing(lines: "M1.5 2.5 H7.5 M10.5 2.5 H14.5 M1.5 6 H4.5 M7.5 6 H14.5 M1.5 9.5 H10.5 M1.5 13 H7.5")
+        case .phone:
+            return Drawing(lines: "R2 M4.5 1.5 H11.5 V14.5 H4.5 Z M7 12.25 H9")
         case .barcode:
             return Drawing(
                 lines: "M1.5 4.5 V1.5 H4.5 M11.5 1.5 H14.5 V4.5 M14.5 11.5 V14.5 H11.5 M4.5 14.5 H1.5 V11.5 M4.5 4.5 "

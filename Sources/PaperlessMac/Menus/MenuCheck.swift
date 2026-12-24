@@ -11,7 +11,7 @@ extension MainWindowController {
         }
         var failures: [String] = []
         var statusItem: StatusItemController?
-        var wantedEvent = ""
+        var wantedEvent = "", opened: [PaperlessDocument] = []
 
         func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
             if !isRight { failures.append("\(name) \(detail())") }
@@ -106,23 +106,29 @@ extension MainWindowController {
             },
             {},
             {
-                let first = self.state.openDocument
+                opened = [self.state.openDocument].compactMap { $0 }
                 press(item("Dokument", "Datei-Info anzeigen"))
                 check("file information", self.shownDetail?.demoPage == .info)
                 check("grid while a document is open", item("Ansicht", "Rasteransicht")?.isEnabled == false)
                 press(item("Dokument", "Nächstes Dokument"))
                 check("next document", self.state.openDocument?.id == self.state.documents.dropFirst().first?.id)
+                opened.insert(contentsOf: [self.state.openDocument].compactMap { $0 }, at: 0)
+            },
+            {},
+            {
                 let recent = titles(item("Ablage", "Zuletzt geöffnet")?.submenu)
-                check("recent documents", Array(recent.prefix(2)) == [self.state.openDocument, first].compactMap {
-                    $0.map { MenuBarContent.shortened($0.displayTitle) }
+                check("recent documents", opened.count == 2 && Array(recent.prefix(2)) == opened.map {
+                    MenuBarContent.shortened($0.displayTitle)
                 }, "\(recent)")
+                check("recent documents in both places", self.state.recentDocuments.map { $0.id }
+                        == Array(self.state.reading.history.recentIDs.prefix(ReadingHistory.recentLimit)))
             },
             {
                 let pictures = [("Ablage", "a"), ("Ansicht", "b"), ("Gehe zu", "c"), ("Dokument", "d"), ("Studium", "e")]
                 for (title, letter) in pictures {
                     guard let menu = item(title)?.submenu, let content = window.contentView else { continue }
                     let area = NSRect(x: window.frame.minX, y: window.frame.maxY - 840, width: 760, height: 840)
-                    photograph(menu, "50\(letter)-menu.png", area: area) {
+                    photograph(menu, "56\(letter)-menu.png", area: area) {
                         menu.popUp(positioning: nil, at: NSPoint(x: 40, y: content.isFlipped ? 40 : content.bounds.maxY - 40), in: content)
                     }
                 }
@@ -157,7 +163,7 @@ extension MainWindowController {
 
                 if let button = shown.demoButton, let place = button.window?.frame {
                     let area = NSRect(x: place.minX - 80, y: place.maxY - 720, width: 560, height: 720)
-                    photograph(shown.demoMenu, "50f-menu-bar-item.png", area: area) { button.performClick(nil) }
+                    photograph(shown.demoMenu, "56f-menu-bar-item.png", area: area) { button.performClick(nil) }
                 }
                 window.close()
             },

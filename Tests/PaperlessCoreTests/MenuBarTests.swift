@@ -182,36 +182,41 @@ final class MenuBarTests: XCTestCase {
 
     // MARK: - Recent Documents
 
-    func testRecentDocumentsNewestFirstWithoutDoubles() {
-        var recent = RecentDocuments()
-        for id in 1...12 { recent.note(id: id, title: "Dokument \(id)") }
-        XCTAssertEqual(recent.entries.map { $0.id }, Array((3...12).reversed()))
-        recent.note(id: 5, title: "Neuer Titel")
-        XCTAssertEqual(recent.entries.first, RecentDocuments.Entry(id: 5, title: "Neuer Titel"))
-        XCTAssertEqual(recent.entries.count, RecentDocuments.limit)
+    func testRecentTitlesFollowTheListOfOpenedDocuments() {
+        var titles = RecentTitles()
+        for id in 1...12 { titles.note(id: id, title: "Dokument \(id)") }
+        titles.note(id: 5, title: "Neuer Titel")
+        XCTAssertEqual(
+            titles.entries(for: [5, 99, 2]), [.init(id: 5, title: "Neuer Titel"), .init(id: 2, title: "Dokument 2")],
+            "Die Reihenfolge kommt von außen, und ohne Titel fehlt ein Dokument."
+        )
+        XCTAssertEqual(titles.entries(for: Array(1...12)).count, ReadingHistory.recentLimit)
+        XCTAssertEqual(titles.entries(for: Array(1...12), limit: 3).map { $0.id }, [1, 2, 3])
+        XCTAssertEqual(titles.entries(for: []), [])
 
-        recent.rename(id: 12, to: "Umbenannt")
-        XCTAssertEqual(recent.entries[1], RecentDocuments.Entry(id: 12, title: "Umbenannt"))
-        recent.rename(id: 99, to: "Fremd")
-        recent.remove([5, 12])
-        XCTAssertEqual(recent.entries.map { $0.id }, [11, 10, 9, 8, 7, 6, 4, 3])
+        titles.keep(only: [2, 5, 99])
+        XCTAssertEqual(titles.entries(for: Array(1...12)).map { $0.id }, [2, 5])
     }
 
-    func testEarlierDocumentsComeBehindTheNewOnes() {
-        var recent = RecentDocuments([.init(id: 2, title: "Neu"), .init(id: 1, title: "Eins")])
-        recent.append(earlier: RecentDocuments([.init(id: 3, title: "Drei"), .init(id: 2, title: "Alt")]))
-        XCTAssertEqual(recent.entries, [.init(id: 2, title: "Neu"), .init(id: 1, title: "Eins"), .init(id: 3, title: "Drei")])
+    func testEarlierTitlesDoNotReplaceNewerOnes() {
+        var titles = RecentTitles(), earlier = RecentTitles()
+        titles.note(id: 1, title: "Neu")
+        earlier.note(id: 1, title: "Alt")
+        earlier.note(id: 2, title: "Zwei")
+        titles.add(earlier: earlier)
+        XCTAssertEqual(titles.entries(for: [1, 2]).map { $0.title }, ["Neu", "Zwei"])
     }
 
-    func testSnapshotKeepsRecentDocumentsAndReadsOlderFiles() throws {
-        let recent = RecentDocuments([.init(id: 7, title: "Mietvertrag")])
-        let data = try JSONEncoder().encode(ServerSnapshot(recentDocuments: recent))
-        XCTAssertEqual(try JSONDecoder().decode(ServerSnapshot.self, from: data).recentDocuments, recent)
+    func testSnapshotKeepsRecentTitlesAndReadsOlderFiles() throws {
+        var recent = RecentTitles()
+        recent.note(id: 7, title: "Mietvertrag")
+        let data = try JSONEncoder().encode(ServerSnapshot(recentTitles: recent))
+        XCTAssertEqual(try JSONDecoder().decode(ServerSnapshot.self, from: data).recentTitles, recent)
 
         var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        fields["recentDocuments"] = nil
+        XCTAssertNotNil(fields.removeValue(forKey: "recentTitles"))
         let older = try JSONSerialization.data(withJSONObject: fields)
-        XCTAssertNil(try JSONDecoder().decode(ServerSnapshot.self, from: older).recentDocuments)
+        XCTAssertNil(try JSONDecoder().decode(ServerSnapshot.self, from: older).recentTitles)
     }
 
     // MARK: - Setting

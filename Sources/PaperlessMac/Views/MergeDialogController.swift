@@ -372,7 +372,7 @@ final class MergeDialogController: DialogController {
             case .merged(let file, let document):
                 self.merged = (file, document.pageCount, mark)
                 self.viewer.alphaValue = 1
-                self.viewer.show(.pdf(document), file: file)
+                self.viewer.show(.pdf(document, outline: []), file: file)
                 self.discardOutdated()
             case .unsuitable(let found):
                 self.problems = found

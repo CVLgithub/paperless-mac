@@ -171,6 +171,7 @@ final class MainMenuController {
                     self.window()?.bringToFront()
                     self.window()?.presentUploadDialog()
                 }),
+                makeScanItem(),
                 filled("Zuletzt geöffnet") { [unowned self] in self.listRecentDocuments(in: $0) }
             ],
             [
@@ -210,15 +211,25 @@ final class MainMenuController {
         ])
     }
 
+    /// AppKit gives it its title and the devices nearby.
+    private func makeScanItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Vom iPhone oder iPad scannen", action: nil, keyEquivalent: "")
+        item.identifier = NSMenuItem.importFromDeviceIdentifier
+        return item
+    }
+
     private func listRecentDocuments(in menu: NSMenu) {
-        let recent = state.recentDocuments.entries
+        let recent = state.recentDocuments
         guard !recent.isEmpty else { return menu.addItem(.note("Noch keine Dokumente")) }
-        for entry in recent {
-            menu.addItem(CommandItem(
-                MenuBarContent.shortened(entry.title), when: { [unowned self] in self.isFree },
-                run: { [unowned self] in self.window()?.openDocument(id: entry.id) }
-            ))
-        }
+        menu.add([
+            recent.map { entry in
+                CommandItem(
+                    MenuBarContent.shortened(entry.title), when: { [unowned self] in self.isFree },
+                    run: { [unowned self] in self.window()?.openDocument(id: entry.id) }
+                )
+            },
+            [CommandItem("Liste leeren") { [unowned self] in self.state.reading.clearList() }]
+        ])
     }
 
     private func exportDocument() {
@@ -298,7 +309,14 @@ final class MainMenuController {
                     self.window()?.presentSaveViewDialog()
                 })
             ],
-            [zoom("Vergrößern", "+", .closer), zoom("Verkleinern", "-", .farther), zoom("Passend zoomen", "9", .fit)],
+            [
+                zoom("Vergrößern", "+", .closer), zoom("Verkleinern", "-", .farther), zoom("Passend zoomen", "9", .fit),
+                CommandItem("Zwei Seiten nebeneinander", when: { [unowned self] in
+                    self.pdfWindow?.canBeTwoUp ?? self.detail?.canShowTwoPages ?? false
+                }, update: { [unowned self] in
+                    $0.setChecked(self.state.showsTwoPages)
+                }, run: { [unowned self] in self.state.showsTwoPages.toggle() })
+            ],
             [
                 CommandItem("Seitenleiste ausblenden", key: "s", modifiers: [.command, .option], when: { [unowned self] in
                     self.window()?.isShown == true
@@ -405,6 +423,9 @@ final class MainMenuController {
     private func makeDocumentMenu() -> NSMenu {
         NSMenu(title: "Dokument", groups: [
             [
+                CommandItem("Vorschau", key: "y", when: { [unowned self] in
+                    self.isListShown && self.window()?.canPreview == true
+                }, run: { [unowned self] in self.window()?.togglePreview() }),
                 detailCommand("In eigenem Fenster öffnen", key: "O", modifiers: [.command, .shift], run: { [unowned self] _ in
                     self.window()?.perform(.preview)
                 }),
@@ -415,6 +436,7 @@ final class MainMenuController {
                     self.state.canNavigateNextDocument
                 }, run: { [unowned self] _ in self.state.openNextDocument() })
             ],
+            makeInboxItems(),
             [
                 detailCommand("Archivversion anzeigen", when: { $0.hasArchiveVersion }, isChecked: { !$0.isShowingOriginal }, run: {
                     $0.showVariant(original: false)
@@ -448,6 +470,29 @@ final class MainMenuController {
                 }, run: { [unowned self] in self.moveToTrash() })
             ]
         ])
+    }
+
+    /// Works through the inbox document by document.
+    private func makeInboxItems() -> [NSMenuItem] {
+        func command(
+            _ title: String, _ modifiers: NSEvent.ModifierFlags, run: @escaping (DocumentDetailViewController) -> Void
+        ) -> NSMenuItem {
+            CommandItem(title, key: "\r", modifiers: modifiers, when: { [unowned self] in
+                self.isFree && self.window()?.pageForKeys?.canGoOnInInbox == true
+            }, run: { [unowned self] in
+                if let page = self.window()?.pageForKeys { run(page) }
+            })
+        }
+        return [
+            CommandItem("Posteingang abarbeiten", when: { [unowned self] in
+                self.isFree && self.state.inboxCount > 0
+            }, run: { [unowned self] in
+                self.window()?.bringToFront()
+                self.state.inbox.start()
+            }),
+            command("Erledigt und nächstes öffnen", .command) { $0.finishInboxDocument() },
+            command("Überspringen", [.command, .shift]) { $0.skipInboxDocument() }
+        ]
     }
 
     private var shownDocumentID: Int? {

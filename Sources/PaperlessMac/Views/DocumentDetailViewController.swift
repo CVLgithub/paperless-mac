@@ -62,6 +62,16 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             case .date(let date): return "Datum: \(GermanDateInput.displayText(for: date))"
             }
         }
+
+        var value: SuggestedValue {
+            switch self {
+            case .correspondent(let id, _): return .correspondent(id)
+            case .documentType(let id, _): return .documentType(id)
+            case .storagePath(let id, _): return .storagePath(id)
+            case .tag(let id, _): return .tag(id)
+            case .date(let date): return .date(date)
+            }
+        }
     }
 
     private static let viewerQueue = DispatchQueue(label: "de.cvl.paperless-mac.viewer", qos: .userInitiated)
@@ -124,7 +134,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     // What the inspector shows. It is rebuilt only where this differs from the draft.
     private var shownLookups: Lookups?
     private var lookupEntries: (correspondents: [ChoiceEntry], documentTypes: [ChoiceEntry], storagePaths: [ChoiceEntry]) = ([], [], [])
-    private var shownSuggestions: [Suggestion]?
+    private var shownSuggestions: (items: [Suggestion], fitsAll: Bool)?
     private var shownCustomFields: (values: [CustomFieldInstance]?, definitions: [CustomField])?
     private var customFieldInputs: [Int: TextValueView] = [:]
     private var shownInspector: (isOpen: Bool, isFloating: Bool)?
@@ -137,6 +147,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     // MARK: - Views
 
     private let rootView = DetailRootView()
+    /// Only for documents in the inbox.
+    private let inboxStrip = InboxStripView()
     private let viewer = DocumentViewerView()
     private let inspector = FloatingSurfaceView(kind: .panel, shadow: .panel, cornerRadius: GlassRadius.stage)
     /// It comes in from the edge of the window and leaves there, side by side with the edge of the document.
@@ -237,8 +249,13 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     // MARK: - Lifecycle
 
     override func loadView() {
+        rootView.addSubview(inboxStrip)
         rootView.addSubview(viewer)
         rootView.addSubview(inspector)
+        inboxStrip.isHidden = true
+        inboxStrip.onFinish = { [weak self] in self?.finishInboxDocument() }
+        inboxStrip.onSkip = { [weak self] in self?.skipInboxDocument() }
+        state.inbox.onSearchChange = { [weak self] in self?.updateInboxStrip() }
         rootView.onLayout = { [weak self] in self?.placeColumns() }
         rootView.onAppearanceChange = { [weak self] in self?.applyColors() }
         view = rootView
@@ -251,6 +268,8 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             self?.shownPageCount = pages
             self?.updateFileRow()
         }
+        viewer.showsTwoPages = state.showsTwoPages
+        viewer.onTwoPagesChange = { [weak self] in self?.state.showsTwoPages = $0 }
 
         setupDetailsPage()
         updateInspectorVisibility()
@@ -263,7 +282,13 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             name: .paperlessDocumentFileDidChange,
             object: state
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(twoPagesDidChange), name: .paperlessTwoPagesDidChange, object: state
+        )
     }
+
+    /// Chosen in this window or in one of the PDF windows.
+    @objc private func twoPagesDidChange() { viewer.showsTwoPages = state.showsTwoPages }
 
     // MARK: - Public API
 
@@ -360,6 +385,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                 documentVersions = DocumentVersionsView.sortNewestFirst(versions)
                 selectVersion(documentVersions[0].id)
             }
+        } else if doc != currentDocument, !isSavingDocument, doc.customFields != nil, doc.content != nil,
+                  doc.versions == currentDocument?.versions {
+            // The server has something else now, as after an undo. What was typed stays, the rest follows. A document
+            // out of a list knows too little for that.
+            currentDocument = doc
+            return adoptServerDraft(DocumentDraft.from(doc), sent: originalDraft)
         }
         showDraft()
     }
@@ -383,6 +414,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
 
     var canDiscardChanges: Bool { hasUnsavedChanges && !isSavingDocument }
     var showsPages: Bool { viewer.showsPages }
+    var canShowTwoPages: Bool { viewer.canShowTwoPages }
 
     func zoom(_ step: ZoomStep) { viewer.zoom(step) }
 
@@ -418,8 +450,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private func placeColumns() {
         let layout = DetailLayout.compute(
             size: view.bounds.size, inspectorWidth: RedesignTheme.inspectorWidth,
-            isInspectorOpen: state.isInspectorOpen, isFloating: state.isInspectorFloating
+            isInspectorOpen: state.isInspectorOpen, isFloating: state.isInspectorFloating,
+            stripHeight: inboxStrip.isHidden ? 0 : InboxStripView.height
         )
+        let strip = view.roundedToPixels(layout.strip)
+        if !inboxStrip.isHidden, inboxStrip.frame != strip { inboxStrip.frame = strip }
         let stage = view.roundedToPixels(layout.stage), column = view.roundedToPixels(layout.inspector)
         if viewer.frame != stage { viewer.frame = stage }
         if inspector.frame != column { inspector.frame = column }
@@ -1008,13 +1043,15 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         updateCounts()
         scrollToTop()
 
-        loadFileAndDetails(for: document)
+        loadFileAndDetails(for: document, isOpening: true)
     }
 
     /// Whoever opens a document wants to see it: its file has the server and the connection to itself
     /// until it begins to arrive, but the rest does not wait for long. In the demo nothing has to wait.
-    private func loadFileAndDetails(for document: PaperlessDocument) {
-        let file: LoadSteps.Load = { [weak self] in self?.loadViewerFile(for: document, answered: $0) }
+    private func loadFileAndDetails(for document: PaperlessDocument, isOpening: Bool = false) {
+        let file: LoadSteps.Load = { [weak self] in
+            self?.loadViewerFile(for: document, isOpening: isOpening, answered: $0)
+        }
         let details: LoadSteps.Load = { [weak self] answered in
             guard let self = self, self.currentDocument?.id == document.id else { return }
             self.fetchRemoteDocumentDetails(for: document)
@@ -1041,10 +1078,20 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         }
     }
 
-    private func loadViewerFile(for document: PaperlessDocument, answered: @escaping () -> Void = {}) {
+    /// Where reading goes on. An older version has other pages, and so has an original that is no PDF.
+    private func bookmark(for document: PaperlessDocument) -> ReadingBookmark? {
+        guard effectiveVersionParamForAPI() == nil,
+              !showOriginal || document.mimeType == "application/pdf" else { return nil }
+        return state.reading.bookmark(for: document.id)
+    }
+
+    /// - Parameter isOpening: The document was closed before, so the viewer says where it goes on.
+    private func loadViewerFile(
+        for document: PaperlessDocument, isOpening: Bool = false, answered: @escaping () -> Void = {}
+    ) {
         loadedLocalFileURL = nil
         shownPageCount = nil
-        viewer.showLoading()
+        viewer.showLoading(bookmark: bookmark(for: document), explainsStart: isOpening)
         updateFileRow()
 
         viewerGeneration += 1
@@ -1074,7 +1121,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             case .failure(let error):
                 self.viewer.showMessage(error.userMessage) { [weak self] in
                     guard let self = self, let doc = self.currentDocument else { return }
-                    self.loadViewerFile(for: doc)
+                    self.loadViewerFile(for: doc, isOpening: isOpening)
                 }
             }
         }
@@ -1373,6 +1420,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             hasChanges: hasUnsavedChanges, isSaving: isSavingDocument, hasNext: state.canNavigateNextDocument,
             isReadOnly: currentDocument?.isReadOnly == true
         )
+        updateInboxStrip()
         guard next != shownEditingState else { return }
         shownEditingState = next
         (studiumView as? StudiumDocumentEventView)?.setHasUnsavedChanges(next.hasChanges)
@@ -1382,9 +1430,9 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     // MARK: - Suggestions
 
     private func showSuggestions() {
-        let items = currentSuggestions()
-        guard items != shownSuggestions else { return }
-        shownSuggestions = items
+        let items = currentSuggestions(), fitsAll = items.count > 1 && filledDraft(with: items) != draft
+        if let shown = shownSuggestions, shown == (items, fitsAll) { return }
+        shownSuggestions = (items, fitsAll)
         clearStack(suggestionsStack)
         suggestionsContainer.setIsHidden(items.isEmpty)
         guard !items.isEmpty else { return }
@@ -1404,6 +1452,23 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         for item in items {
             suggestionsStack.addArrangedSubview(DetailChipButton(title: item.label) { [weak self] in self?.apply(item) })
         }
+        guard fitsAll else { return }
+        let all = PillTextButton(title: "Alle Vorschläge übernehmen", style: .accentSoft, height: 25)
+        all.isOnGlass = true
+        all.toolTip = "Füllt leere Felder und ergänzt Tags. Was schon da ist, bleibt, und gespeichert wird noch nichts."
+        all.onClick = { [weak self] in self?.applyAllSuggestions() }
+        suggestionsStack.addArrangedSubview(all)
+    }
+
+    /// `nil` if there is nothing to fill or the user may only look at the document.
+    private func filledDraft(with items: [Suggestion]) -> DocumentDraft? {
+        guard currentDocument?.isReadOnly == false else { return draft }
+        return draft?.filled(with: items.map { $0.value }, inbox: state.inboxTags)
+    }
+
+    private func applyAllSuggestions() {
+        draft = filledDraft(with: currentSuggestions())
+        showDraft()
     }
 
     private func currentSuggestions() -> [Suggestion] {
@@ -1548,83 +1613,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         instance: CustomFieldInstance, definition: CustomField?, name: String
     ) -> NSView & ValueControl {
         let fieldID = instance.field
-        let dataType = definition?.dataType ?? .string
-        switch dataType {
-        case .boolean:
-            let check = CheckValueView(accessibilityLabel: name)
-            check.show(instance.value.boolValue == true)
-            check.onChange = { [weak self] in self?.setCustomFieldValue(fieldID: fieldID, value: .bool($0)) }
-            return check
-
-        case .select:
-            // Options have texts as ids, the list works with their positions.
-            let options = definition?.extraData?.selectOptions ?? []
-            let current = instance.value.stringValue ?? instance.value.intValue.map { String($0) }
-            let choice = ChoiceButton(style: .inline, placeholder: "Keine Auswahl", accessibilityLabel: name)
-            choice.show(
-                options.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element.label) },
-                selectedID: options.firstIndex { $0.id == current || $0.label == current }
-            )
-            choice.onSelect = { [weak self] index in
-                let value = index.flatMap { options.indices.contains($0) ? AnyCodableValue.string(options[$0].id) : nil }
-                self?.setCustomFieldValue(fieldID: fieldID, value: value ?? .null)
-            }
-            return choice
-
-        case .date:
-            let date = DateValueView(isOptional: true, accessibilityLabel: name)
-            date.show(iso: instance.value.isNull ? "" : instance.value.displayString)
-            date.onChange = { [weak self] in
-                self?.setCustomFieldValue(fieldID: fieldID, value: $0.isEmpty ? .null : .string($0))
-            }
-            customFieldInputs[fieldID] = date
-            return date
-
-        default:
-            let input = TextValueView(placeholder: placeholder(for: dataType, definition), accessibilityLabel: name)
-            input.show(text(of: instance.value, dataType))
-            input.onChange = { [weak self] in
-                self?.setCustomFieldValue(fieldID: fieldID, value: Self.value(of: $0, dataType))
-            }
-            customFieldInputs[fieldID] = input
-            return input
+        let control = CustomFieldControls.make(for: definition, name: name, value: instance.value) { [weak self] in
+            self?.setCustomFieldValue(fieldID: fieldID, value: $0)
         }
-    }
-
-    private func placeholder(for dataType: CustomFieldDataType, _ definition: CustomField?) -> String {
-        switch dataType {
-        case .integer: return "0"
-        case .float: return "0.0"
-        case .monetary: return "\(definition?.extraData?.defaultCurrency ?? "EUR")0.00"
-        case .url: return "https://"
-        case .documentlink: return "Dokument-IDs, z. B. 12, 18"
-        default: return "Kein Wert"
-        }
-    }
-
-    private func text(of value: AnyCodableValue, _ dataType: CustomFieldDataType) -> String {
-        switch dataType {
-        case .integer: return value.intValue.map { String($0) } ?? value.stringValue ?? ""
-        case .float: return value.doubleValue.map { String($0) } ?? value.stringValue ?? ""
-        case .documentlink:
-            return (value.arrayValue ?? []).compactMap { $0.intValue.map { String($0) } }.joined(separator: ", ")
-        default: return value.isNull ? "" : value.displayString
-        }
-    }
-
-    private static func value(of text: String, _ dataType: CustomFieldDataType) -> AnyCodableValue {
-        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.isEmpty { return dataType == .documentlink ? .array([]) : .null }
-        switch dataType {
-        case .integer:
-            return Int(raw).map { .int($0) } ?? .string(raw)
-        case .float:
-            return Double(raw.replacingOccurrences(of: ",", with: ".")).map { .double($0) } ?? .string(raw)
-        case .documentlink:
-            return .array(raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.map { .int($0) })
-        default:
-            return .string(text)
-        }
+        // Fields that are typed into, dates included.
+        customFieldInputs[fieldID] = control as? TextValueView
+        return control
     }
 
     private func removeCustomField(fieldID: Int) {
@@ -2114,16 +2108,22 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             return
         }
 
-        isSavingDocument = true
-        updateEditingState()
-        let sentDraft = draft
-
         // Saving may drop the document from the current list (e.g. inbox), so remember its neighbour.
         let nextDocument: PaperlessDocument? = {
             guard openNextAfter, let idx = state.currentDocumentIndex, idx + 1 < state.documents.count else { return nil }
             return state.documents[idx + 1]
         }()
 
+        send(patch, for: doc, done: "Dokument gespeichert.") { [weak self] in
+            if let next = nextDocument, self?.state.openDocument?.id == doc.id { self?.state.openDocumentDetail(next) }
+        }
+    }
+
+    /// Saves the edits. If that fails, the document stays open with everything typed.
+    private func send(_ patch: DocumentPatch, for doc: PaperlessDocument, done: String, onSaved: @escaping () -> Void) {
+        isSavingDocument = true
+        updateEditingState()
+        let sentDraft = draft
         // The form shows the latest version whatever the viewer shows, so its text belongs to that one.
         state.patchDocument(id: doc.id, patch: patch) { [weak self] result in
             guard let self = self else { return }
@@ -2136,15 +2136,85 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
                     self.adoptServerDraft(DocumentDraft.from(updated), sent: sentDraft)
                     self.reloadInfo()
                 }
-                self.state.showToast("Dokument gespeichert.")
-                if let next = nextDocument, self.state.openDocument?.id == updated.id {
-                    self.state.openDocumentDetail(next)
-                }
+                self.state.showToast(done)
+                onSaved()
             case .failure(let error):
-                self.state.showToast(error.userMessage, isError: true)
+                self.state.inbox.report(error)
             }
             self.updateEditingState()
         }
+    }
+
+    // MARK: - Inbox
+
+    private func updateInboxStrip() {
+        // Another document is about to be shown. It decides about the strip.
+        guard currentDocument == nil || currentDocument?.id == state.openDocument?.id else { return }
+        guard let doc = currentDocument, isInboxDocument(doc) else {
+            if !inboxStrip.isHidden {
+                inboxStrip.isHidden = true
+                view.needsLayout = true
+            }
+            return
+        }
+        inboxStrip.show(InboxStripState(
+            progress: state.inbox.progress(for: doc), isReadOnly: doc.isReadOnly,
+            isBusy: isSavingDocument || state.inbox.isLooking(from: doc.id)
+        ))
+        if inboxStrip.isHidden {
+            inboxStrip.isHidden = false
+            view.needsLayout = true
+        }
+    }
+
+    /// Also while the next one is looked for: the strip must not go and come back in between.
+    private func isInboxDocument(_ document: PaperlessDocument) -> Bool {
+        state.inboxTags.contain(document) || state.inbox.isLooking(from: document.id)
+    }
+
+    /// Whether the open document is in the inbox and nothing is on its way.
+    var canGoOnInInbox: Bool {
+        guard let doc = currentDocument, !isSavingDocument else { return false }
+        return state.inboxTags.contain(doc) && !state.inbox.isLooking(from: doc.id)
+    }
+
+    /// Saves the edits, takes the document out of the inbox in the same request and opens the next one.
+    func finishInboxDocument() {
+        guard let doc = currentDocument, canGoOnInInbox, !state.inbox.isTooSoon else { return }
+        guard !doc.isReadOnly else {
+            state.showToast("Du darfst dieses Dokument nur ansehen. Deshalb bleibt es im Posteingang.", isError: true)
+            return
+        }
+        // Undoing in a field that keeps the focus would bring this text into the next document.
+        view.window?.makeFirstResponder(nil)
+        let patch: DocumentPatch
+        switch buildPatch() {
+        case .success(let changes): patch = state.inboxTags.finishing(changes)
+        case .failure(let error): return state.showToast(error.message, isError: true)
+        }
+        // Afterwards it would be too late to stay with the document because of the note.
+        guard unsentNote.isEmpty || confirmDiscardingNote() else { return }
+        let place = state.inbox.place(of: doc.id)
+        send(patch, for: doc, done: "Dokument erledigt.") { [weak self] in self?.state.inbox.finish(doc.id, from: place) }
+    }
+
+    /// Opens the next one and leaves this one as it is.
+    func skipInboxDocument() {
+        guard let doc = currentDocument, canGoOnInInbox, !state.inbox.isKeyRepeating, confirmDiscardingChanges() else { return }
+        view.window?.makeFirstResponder(nil)
+        showDraft()
+        state.inbox.skip(doc.id)
+    }
+
+    private func confirmDiscardingNote() -> Bool {
+        let question = ConfirmDialog.Question(
+            title: "Angefangene Notiz verwerfen?",
+            message: "Die Notiz wurde noch nicht hinzugefügt. Sonst wird alles gespeichert.",
+            confirmTitle: "Weiter bearbeiten", cancelTitle: nil, sideTitle: "Verwerfen", icon: .edit
+        )
+        guard ConfirmDialog.askAndWait(question, in: view.window) == .side else { return false }
+        clearNoteInput()
+        return true
     }
 
     // MARK: - Actions of the Header (D9)
@@ -2429,6 +2499,10 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     var demoViewer: DocumentViewerView { viewer }
     var demoFileText: String { fileRow.shownText }
     var demoPage: InspectorPage { activePage }
+    var demoInboxStrip: InboxStripView? { inboxStrip.isHidden ? nil : inboxStrip }
+    var demoFitsAllSuggestions: Bool { shownSuggestions?.fitsAll == true }
+    var demoDraft: DocumentDraft? { draft }
+    func applyAllSuggestionsForDemo() { applyAllSuggestions() }
     var demoTitle: TitleEditorView { titleEditor }
     var demoInspectorFrame: NSRect { inspectorPresenter.isVisible ? inspector.frame : .zero }
     /// Which parts at the end of the page have contents.
@@ -2648,7 +2722,7 @@ private final class DetailChipButton: RingButton {
     }
 }
 
-private final class DetailActionIconButton: RingButton {
+final class DetailActionIconButton: RingButton {
     private let onClick: () -> Void
 
     init(icon: VectorIcons.Name, size: CGFloat, tint: NSColor, tooltip: String, onClick: @escaping () -> Void) {

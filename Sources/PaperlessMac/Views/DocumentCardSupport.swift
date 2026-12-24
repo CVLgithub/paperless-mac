@@ -21,14 +21,15 @@ struct DocumentCardModel: Equatable {
     let isSelectionMode: Bool
     let isChecked: Bool
 
-    init(document: PaperlessDocument, state: AppState, tagLimit: Int) {
+    /// - Parameter progress: "Seite 12 von 48" in place of the number of pages. It needs the room of the type.
+    init(document: PaperlessDocument, state: AppState, tagLimit: Int, progress: String? = nil) {
         documentID = document.id
         title = document.displayTitle
         correspondent = state.correspondentName(for: document.correspondent) ?? ""
         date = DateFormatting.formatMediumGermanDate(document.effectiveCreatedDateString)
         let type = state.documentTypeName(for: document.documentType) ?? ""
-        typeName = type.isEmpty ? nil : type
-        pages = document.pageCount.flatMap { $0 > 0 ? "\($0) S." : nil }
+        typeName = type.isEmpty || progress != nil ? nil : type
+        pages = progress ?? document.pageCount.flatMap { $0 > 0 ? "\($0) S." : nil }
         tags = state.resolvedNonInboxTags(for: document, limit: tagLimit).map {
             TagDot(name: $0.name, color: $0.color)
         }
@@ -469,6 +470,14 @@ final class DocumentEmptyStateView: NSView {
         }
         if let error = state.errorMessage, !error.isEmpty {
             return Content(title: "Dokumente konnten nicht geladen werden", subtitle: error, canRetry: true)
+        }
+        if InboxScope(state.listRequest, inbox: state.inboxTags) == .inbox {
+            let ending = state.inbox.endingOfShownList
+            return Content(
+                title: ending?.title ?? "Posteingang leer",
+                subtitle: ending?.message ?? "Hier liegt gerade nichts, um das du dich kümmern musst.",
+                canRetry: false
+            )
         }
         return Content(
             title: "Keine Dokumente gefunden",

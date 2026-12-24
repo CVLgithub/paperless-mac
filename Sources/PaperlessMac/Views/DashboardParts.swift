@@ -222,6 +222,10 @@ final class DashboardSectionView: NSView {
     private let actions: Actions
     private let onShowAll: () -> Void
     private let onRetry: () -> Void
+    private let mostColumns: Int
+    private let linkHint: String?
+    /// How far a document was read, for the badge of its card.
+    var progress: ((PaperlessDocument) -> String?)?
 
     private let iconGround = NSView()
     private let iconView = NSImageView()
@@ -246,16 +250,25 @@ final class DashboardSectionView: NSView {
         }
     }
 
+    /// - Parameters:
+    ///   - linkHint: What the link does, unless it shows all documents of the row.
+    ///   - mostColumns: Cards in the widest window.
     init(
-        state: AppState, icon: VectorIcons.Name, isAccented: Bool, linkTitle: String,
+        state: AppState, icon: VectorIcons.Name, isAccented: Bool, linkTitle: String, linkHint: String? = nil,
+        mostColumns: Int = DashboardSectionView.documentLimit,
         actions: Actions, onShowAll: @escaping () -> Void, onRetry: @escaping () -> Void
     ) {
         self.state = state
         self.isAccented = isAccented
+        self.linkHint = linkHint
+        self.mostColumns = mostColumns
         self.actions = actions
         self.onShowAll = onShowAll
         self.onRetry = onRetry
-        showAllButton = PillIconButton(icon: .chevronRight, title: linkTitle, height: 24, iconSize: 10, isIconTrailing: true)
+        showAllButton = PillIconButton(
+            icon: linkHint == nil ? .chevronRight : .close, title: linkTitle, height: 24, iconSize: linkHint == nil ? 10 : 8,
+            isIconTrailing: true
+        )
         super.init(frame: .zero)
         wantsLayer = true
 
@@ -297,7 +310,7 @@ final class DashboardSectionView: NSView {
     func show(title: String, count: Int?, content new: Content) {
         if titleLabel.stringValue != title {
             titleLabel.setSectionTitle(title)
-            let hint = "„\(title)“ vollständig anzeigen"
+            let hint = linkHint ?? "„\(title)“ vollständig anzeigen"
             showAllButton.toolTip = hint
             showAllButton.setAccessibilityLabel(hint)
             needsLayout = true
@@ -328,8 +341,10 @@ final class DashboardSectionView: NSView {
 
     func height(width: CGFloat) -> CGFloat {
         Self.headingHeight + Self.headingGap
-            + (isMessage ? Self.messageHeight : CardGridLayout(available: width).cardSize.height)
+            + (isMessage ? Self.messageHeight : grid(width: width).cardSize.height)
     }
+
+    private func grid(width: CGFloat) -> CardGridLayout { CardGridLayout(available: width, mostColumns: mostColumns) }
 
     // MARK: - Cards
 
@@ -342,7 +357,7 @@ final class DashboardSectionView: NSView {
     private func updateCards() {
         guard isNearby, bounds.width > 100 else { return }
         var documents: ArraySlice<PaperlessDocument> = []
-        if case .documents(let all) = content { documents = all.prefix(CardGridLayout(available: bounds.width).columns) }
+        if case .documents(let all) = content { documents = all.prefix(grid(width: bounds.width).columns) }
         while cards.count < documents.count {
             let card = DocumentCardItem()
             card.isOnDashboard = true
@@ -360,6 +375,7 @@ final class DashboardSectionView: NSView {
             card.configure(
                 document: document,
                 state: state,
+                progress: progress?(document),
                 onOpen: { [actions] in actions.open(document) },
                 onPreview: { [actions] in actions.preview(document) },
                 onExport: { [actions] in actions.export(document) },
@@ -380,10 +396,10 @@ final class DashboardSectionView: NSView {
     // MARK: - Layout
 
     override func setFrameSize(_ newSize: NSSize) {
-        let formerColumns = CardGridLayout(available: frame.width).columns, wasPlaced = frame.width > 100
+        let formerColumns = grid(width: frame.width).columns, wasPlaced = frame.width > 100
         if newSize != frame.size { needsLayout = true }
         super.setFrameSize(newSize)
-        if !wasPlaced || formerColumns != CardGridLayout(available: newSize.width).columns { updateCards() }
+        if !wasPlaced || formerColumns != grid(width: newSize.width).columns { updateCards() }
     }
 
     override func layout() {
@@ -422,7 +438,7 @@ final class DashboardSectionView: NSView {
             x: messageWidth + 12, y: top + (messageSize.height - retrySize.height) / 2, width: retrySize.width, height: retrySize.height
         ))
 
-        let grid = CardGridLayout(available: bounds.width)
+        let grid = self.grid(width: bounds.width)
         func frame(ofCardAt index: Int) -> NSRect {
             NSRect(
                 x: CGFloat(index) * (grid.cardSize.width + CardGridLayout.spacing), y: top,
@@ -448,6 +464,9 @@ final class DashboardSectionView: NSView {
     }
 
     @objc private func showAllClicked() { onShowAll() }
+
+    /// For the check in the demo.
+    var demoLinkButton: PillIconButton { showAllButton }
     @objc private func retryClicked() { onRetry() }
 
     override func viewDidChangeEffectiveAppearance() {

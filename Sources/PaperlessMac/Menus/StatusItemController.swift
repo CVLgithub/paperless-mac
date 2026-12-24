@@ -221,7 +221,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSWindowDelegate, NS
     }
 
     private func makeActionRows() -> [Row] {
-        let recent = state.recentDocuments.entries.map {
+        let recent = state.recentDocuments.map {
             Row(title: MenuBarContent.shortened($0.title), action: .document($0.id))
         }
         return [
@@ -276,7 +276,8 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSWindowDelegate, NS
 
     // MARK: - Dropping Files
 
-    private var mayDropFiles: Bool { (state.isDemoMode || state.session != nil) && !state.isSessionExpired && !window.isBlocked }
+    /// Also while a dialog is open: then they wait, or go into the one for uploads.
+    private var mayDropFiles: Bool { (state.isDemoMode || state.session != nil) && !state.isSessionExpired }
 
     func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         draggedFiles = mayDropFiles ? FileDropOverlayView.extractDroppableFileURLs(from: sender) : []
@@ -301,7 +302,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, NSWindowDelegate, NS
         // The drag has to be over before a dialog opens.
         DispatchQueue.main.async { [weak self] in
             self?.window.bringToFront()
-            self?.window.presentUploadDialog(initialURLs: files)
+            self?.window.importer.receive(files)
         }
         return true
     }

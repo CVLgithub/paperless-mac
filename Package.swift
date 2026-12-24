@@ -31,7 +31,9 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("PDFKit"),
+                .linkedFramework("Quartz"),
                 .linkedFramework("Security"),
+                .linkedFramework("UserNotifications"),
                 .linkedFramework("QuartzCore"),
                 .linkedFramework("ImageIO")
             ]

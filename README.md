@@ -13,23 +13,35 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 
 ### Startseite, Aufgaben & Papierkorb
 - **Startseite (Dashboard):** KPI-Karten (Dokumente, Posteingang, Tags, Korrespondenten), Posteingang-Schnellzugriff, angeheftete Dashboard-Ansichten mit Dokument-Vorschaukarten und zuletzt hinzugefügte Dokumente.
+- **Zuletzt geöffnet:** Bis zu 8 Dokumente mit der Seite, auf der du aufgehört hast („Seite 12 von 48“), getrennt je Server und Konto.
 - **Upload-Fortschritt & Aufgaben:** Topbar-Aktivitäts-Pill mit Live-Fortschritts-Popover sowie vollständige Aufgabenansicht (Filter *Alle / Aktiv / Aufmerksamkeit / Abgeschlossen*, einzeln oder gesamt quittieren, verknüpftes Dokument öffnen).
 - **Papierkorb:** Gelöschte Dokumente einzeln oder mehrfach wiederherstellen sowie mit Sicherheitsabfrage endgültig löschen oder den gesamten Papierkorb leeren.
+- **Posteingang abarbeiten:** Der Knopf auf der Startseite öffnet das erste Dokument im Posteingang. „Erledigt“ (`⌘⏎`) speichert, nimmt es aus dem Posteingang und öffnet das nächste, „Überspringen“ (`⇧⌘⏎`) lässt es unverändert. Eine Leiste zeigt, wie viele noch warten.
+- **Vorschläge auf einmal:** „Alle Vorschläge übernehmen“ im Inspektor füllt leere Felder und ergänzt Tags, ohne etwas zu überschreiben oder zu speichern. „Aus dem Posteingang nehmen“ gibt es auch im Kontextmenü und für die Auswahl.
 
 ### Upload (Drag-In), Drag-Out & Massenaktionen (Bulk)
 - **Globales Drag-In & Upload-Dialog (`⌘U`):** PDFs, Bilder oder Textdateien direkt ins App-Fenster ziehen (mit schwebendem Glas-Overlay) oder über den „Hochladen“-Button mit optionalen Metadaten (Titel, Datum, Korrespondent, Typ, Speicherpfad, ASN, Tags) hochladen.
+- **Aus anderen Apps übernehmen:** Im Finder „Öffnen mit → Paperless“, Dateien auf das Dock-Symbol ziehen, *Dienste → In Paperless hochladen* oder `⌘V` für kopierte Dateien, Bilder und PDFs. Alles landet zuerst im Upload-Dialog, auch wenn die App erst startet oder noch die Anmeldung offen ist.
+- **Vom iPhone oder iPad scannen (Continuity Camera):** Im Upload-Dialog oder im Menü *Ablage*. Die App behält einen Scan, bis der Server ein Dokument daraus gemacht hat; klappt das nicht, kommt er in den Dialog zurück. Bevor er verloren ginge, fragt sie nach und sichert ihn auf Wunsch auf dem Mac.
+- **Überwachter Ordner:** In den Einstellungen unter *Automatisch hochladen* einen Ordner wählen, zum Beispiel den des Scanners. Neue PDFs, Bilder und Texte landen von selbst in Paperless, jede Datei nur einmal und nichts, was Paperless schon hat, auf Wunsch gleich mit Tags. Erst wenn der Server ein Dokument daraus gemacht hat, kommt die Datei in den Unterordner „Hochgeladen“; gelöscht wird nie etwas. Funktioniert, solange die App läuft.
+- **Mitteilungen:** Auf Wunsch meldet macOS fertige und fehlgeschlagene Uploads, während eine andere App vorn ist. Ein Klick öffnet das Dokument.
 - **Herausziehen (Drag-Out):** Echte lokale `file://`-Dateien für Finder, Mail und Browser-Upload-Felder (mit automatischem Hintergrund-Vorladen & `NSFilePromiseProvider`-Fallback).
+- **Vorschau mit der Leertaste (Quick Look):** Im Raster und in der Liste zeigt die Leertaste das markierte Dokument im Vorschaufenster von macOS, die Pfeiltasten blättern weiter. Sind im Auswahlmodus Dokumente angehakt, zeigt sie genau diese. Auch als „Vorschau“ im Kontextmenü.
 - **Auswahlmodus & schwebende Glas-Bulk-Leiste:** In Raster- & Listenansicht umschaltbar (*Auswählen / Fertig*); unterstützt Tags hinzufügen/entfernen, Korrespondent, Dokumenttyp, Speicherpfad, Drehen (90°/180°/270°), Neu verarbeiten (OCR), Zusammenführen (mit Reihenfolge, Name und Vorschau), Als Versionen zusammenführen und in Papierkorb verschieben.
+- **Auswahl herunterladen und Felder setzen:** Die Leiste sichert die Auswahl als ZIP-Datei oder als einzelne Dateien in einen Ordner, ohne dort etwas zu überschreiben. „Eigene Felder…“ setzt oder entfernt Felder bei allen auf einmal und sagt vorher, welche Werte ersetzt werden.
+- **Kontextmenü und Ziehen:** Tags, Korrespondent, Dokumenttyp, Freigabelink und Teilen stehen im Kontextmenü; auf einem angehakten Dokument gilt es für die ganze Auswahl. Dokumente lassen sich auch auf ein Tag, einen Korrespondenten, einen Dokumenttyp oder den Papierkorb in der Seitenleiste ziehen. In Leiste und Menü bleiben Dokumente, die du nur ansehen darfst, wie sie sind und werden genannt.
+- **Rückgängig (`⌘Z`):** Papierkorb, gespeicherte Angaben, Sammeländerungen und „Erledigt“ lassen sich zurücknehmen, bis zu 20 Schritte. Jedes Dokument bekommt seinen eigenen alten Stand. Was seitdem woanders geändert wurde, bleibt, und die App sagt es.
 
 ### Vollständige Dokument-Detailansicht, Versionen & PDF-Werkzeuge
 - **Native PDFKit-Ansicht:** Seitenübersicht, schwebende Glas-Leiste unten (Seite, Zoom, Archiv/Original-Umschalter, Drucken `⌘P` via `NSPrintOperation`, PDF-Seiten-Editor, Ähnliche Dokumente `more_like_id`), Banner für ältere Versionen sowie Entsperr-Dialog für passwortgeschützte PDFs.
+- **Weiterlesen:** Dokumente öffnen sich auf der letzten Seite, dazu Inhaltsverzeichnis neben den Seiten und Doppelseite, auch im PDF-Fenster. Haupt- und PDF-Fenster öffnen sich dort, wo sie zuletzt waren.
 - **Bearbeitbarer 5-Tab-Inspektor:**
   - *Details:* Titel, Datum, Korrespondent, Dokumenttyp, Speicherpfad, ASN + „Nächste ASN“, Tags, Benutzerdefinierte Felder (alle 10 Datentypen), Vorschläge-Chips zum Übernehmen, Datei-Drag-Chip und Studium-Termin-Karte.
   - *Notizen:* Notizen lesen, anlegen und löschen.
   - *Versionen:* Versionsverlauf anzeigen, ältere Versionen öffnen, neue Version hochladen, umbenennen, löschen + **Versions-Inbox** (Glocken-Popover in der Topbar mit Ungelesen-Zähler).
   - *Inhalt (OCR):* Durchsuchbarer und bearbeitbarer OCR-Text.
   - *Info:* Datei-Metadaten, Audit-Verlauf und **Freigabelinks** (erstellen mit Ablauf & Archiv/Original, Link kopieren, löschen).
-- **PDF-Seiten-Editor (PDFKit):** Seiten im Gitter 90° links/rechts drehen, umsortieren oder löschen und als **Neue Version** oder **Neues Dokument** speichern.
+- **PDF-Seiten-Editor (PDFKit):** Seiten im Gitter 90° links/rechts drehen, umsortieren oder löschen und als **Neue Version** oder **Neues Dokument** speichern. Das Inhaltsverzeichnis folgt dabei den Seiten.
 
 ### Globale Suche, Erweiterte Filter & Verwaltung
 - **Globale Live-Suche (`⌘F`):** Popover mit Autocomplete-Chips und gruppierten Treffern (Dokumente, Gespeicherte Ansichten, Tags, Korrespondenten, Dokumenttypen, Speicherpfade, Benutzerdefinierte Felder).
@@ -42,16 +54,16 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 - **Funktionen:** Studium-Badges auf Dokumentkarten & Listenzeilen, Dokument-Termin-Zuordnung im Inspektor & Zuordnungs-Sheet (mit Live-Titelvorschau), Wochen-/Monatskalender, Terminliste mit Detailpanel (Anwesenheit, Ausgefallen, Erledigt, Offene Nummern, Lückendokumente), Probleme/Hinweise/Manuelle Zuordnungen sowie Studium-Einstellungen (Kalender-Sync, Serien & Vorlesungsfreie Zeiten mit Dry-Run-Vorschau).
 
 ### Menüs links oben
-- **Ablage, Bearbeiten, Ansicht:** Hochladen, zuletzt geöffnete Dokumente, Sichern (auch „und nächstes öffnen“), Exportieren, Teilen, Sortierung, erweiterte Filter, Zoom, Vollbild und Erscheinungsbild.
+- **Ablage, Bearbeiten, Ansicht:** Hochladen, zuletzt geöffnete Dokumente, Sichern (auch „und nächstes öffnen“), Exportieren, Teilen, Sortierung, erweiterte Filter, Zoom, Doppelseite, Vollbild und Erscheinungsbild.
 - **Gehe zu:** Alle Seiten mit Anzahl, gespeicherte Ansichten (`⌥⌘1` bis `⌥⌘9`), Stammdaten und Verwaltung.
-- **Dokument:** Vorheriges und nächstes Dokument, Archivversion oder Original, erkannter Text, Datei-Info, PDF-Werkzeuge und PDF-Seiten sowie alle Aktionen für ausgewählte Dokumente.
+- **Dokument:** Vorschau, vorheriges und nächstes Dokument, Posteingang abarbeiten, Archivversion oder Original, erkannter Text, Datei-Info, PDF-Werkzeuge und PDF-Seiten sowie alle Aktionen für ausgewählte Dokumente.
 - **Studium:** Seiten des Studiums, heutiger Tag, Woche oder Monat, Kalender-Abgleich.
 - **Hilfe:** Das Suchfeld findet jeden Befehl über seinen Namen.
 
 ### Symbol rechts oben in der Menüleiste
 - **Auf einen Blick:** Anzahl im Posteingang, beim Hochladen ein Fortschrittsring. Das Menü zeigt die neuesten Dokumente im Posteingang, die nächsten Termine, offene Punkte und zuletzt geöffnete Dokumente.
 - **Hochladen:** Dateien auf das Symbol ziehen.
-- **Ohne Fenster:** Solange das Symbol an ist, läuft die App nach dem Schließen des Fensters weiter und fragt den Server alle 5 Minuten nach neuen Zahlen. `⌘Q` beendet sie. Ausschalten unter *Einstellungen → Darstellung* oder im Menü *Ansicht*; dann endet die App wie früher mit dem letzten Fenster.
+- **Ohne Fenster:** Solange das Symbol an ist, läuft die App nach dem Schließen des Fensters weiter und fragt den Server alle 5 Minuten nach neuen Zahlen. Auch der überwachte Ordner und die Mitteilungen arbeiten dann weiter. `⌘Q` beendet sie. Ausschalten unter *Einstellungen → Darstellung* oder im Menü *Ansicht*; dann endet die App wie früher mit dem letzten Fenster.
 
 ### Einstellungen (`⌘,` oder Zahnrad unten in der Seitenleiste)
 - **Darstellung:** Erscheinungsbild (Automatisch / Hell / Dunkel), Raster oder Liste, Glas-Effekte, Symbol in der Menüleiste.
@@ -66,6 +78,8 @@ Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst d
 - `⌘U` — Dokumente hochladen
 - `⌘S` / `⇧⌘S` — Sichern / Sichern und nächstes Dokument öffnen
 - `⌘F` / `⌥⌘F` — Globale Suche fokussieren / erweiterte Filter
+- `⌘V` — Kopierte Dateien, Bilder oder PDFs hochladen (außerhalb von Textfeldern)
+- `⌘Z` — Letzte Aktion an Dokumenten zurücknehmen (in Textfeldern und im PDF-Editor gilt es dort)
 - `⌘1` / `⌘2` — Raster- / Listenansicht
 - `⌘E` / `⌘P` — Dokument exportieren / drucken
 - `⌥⌘↑` / `⌥⌘↓` — Vorheriges / nächstes Dokument
@@ -79,7 +93,8 @@ Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst d
 - `⇧⌘K` / `⇧⌘T` / `⌘T` — Studium Kalender / Termine / heute im Kalender
 - `⌥⌘←` / `⌥⌘→` — Woche oder Monat zurück / vor
 - `⌥⌘0` — Hauptfenster zeigen
-- `Esc` — Detailansicht oder Auswahlmodus schließen
+- `Leertaste` oder `⌘Y` — Vorschau des markierten Dokuments öffnen oder schließen; `Eingabetaste` öffnet es, im Auswahlmodus hakt sie es an
+- `Esc` — Vorschau, Detailansicht oder Auswahlmodus schließen
 
 ## Download & erster Start (Gatekeeper-Hinweis)
 1. Öffne im GitHub-Repository den Reiter **Actions** → wähle den neuesten grünen **Build & Test macOS 10.15 PaperlessMac**-Lauf auf dem Branch `feat/full-app-catalina` → lade das Artefakt **`PaperlessMac-macos10.15-x86_64`** herunter.

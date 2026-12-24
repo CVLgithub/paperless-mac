@@ -125,6 +125,23 @@ final class DetailLayoutTests: XCTestCase {
         )
     }
 
+    func testStripPushesDocumentAndInspectorDown() {
+        func layout(isOpen: Bool, isFloating: Bool, strip: CGFloat) -> DetailLayout {
+            DetailLayout.compute(
+                size: CGSize(width: 960, height: 560), inspectorWidth: 332, isInspectorOpen: isOpen, isFloating: isFloating,
+                stripHeight: strip
+            )
+        }
+        let column = layout(isOpen: true, isFloating: false, strip: 44)
+        XCTAssertEqual(column.strip, CGRect(x: 14, y: 8, width: 930, height: 44))
+        XCTAssertEqual(column.stage, CGRect(x: 14, y: 62, width: 584, height: 484))
+        XCTAssertEqual(column.inspector, CGRect(x: 612, y: 62, width: 332, height: 484))
+        let floating = layout(isOpen: true, isFloating: true, strip: 44)
+        XCTAssertEqual(floating.stage, CGRect(x: 14, y: 62, width: 930, height: 484))
+        XCTAssertEqual(floating.inspector, CGRect(x: 602, y: 72, width: 332, height: 464))
+        XCTAssertEqual(layout(isOpen: false, isFloating: false, strip: 0).stage, CGRect(x: 14, y: 8, width: 930, height: 538))
+    }
+
     func testColumnTakesRoomFromTheDocument() {
         let open = layout(1064, isOpen: true, isFloating: false)
         XCTAssertEqual(open.stage, CGRect(x: 14, y: 8, width: 688, height: 762))

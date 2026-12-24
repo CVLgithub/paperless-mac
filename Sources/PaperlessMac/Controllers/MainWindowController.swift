@@ -1,5 +1,6 @@
 import AppKit
 import PaperlessCore
+import Quartz
 
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     let state: AppState
@@ -34,6 +35,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         onOpenDocument: { [weak self] doc in self?.state.openDocumentDetail(doc) },
         onPreviewDocument: { [weak self] doc in self?.openPreviewWindow(for: doc) },
         onExportDocument: { [weak self] doc in self?.exportDocument(doc) }
+    )
+    private lazy var quickLook = QuickLookController(
+        state: state, window: window, source: { [weak self] in self?.quickLookSource }
     )
     private lazy var bulkActionBar = BulkActionBarView(
         state: state,
@@ -82,8 +86,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         state: state,
         onConnectRequest: { [weak self] in self?.presentLoginSheet(showsCancel: true) },
         onLogoutRequest: { [weak self] in self?.handleLogout() },
-        onDemoRequest: { [weak self] in self?.openDemo() }
+        onDemoRequest: { [weak self] in self?.openDemo() },
+        automaticUploads: automaticUploads
     )
+    /// Set before the settings are opened. The app delegate keeps it.
+    weak var automaticUploads: AutomaticUploads?
 
     private enum Page {
         case dashboard, documents, detail, tasks, trash, management
@@ -119,6 +126,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // Active Modal Sheet Controllers
     private var activeLoginController: LoginWindowController?
 
+    var isSigningIn: Bool { activeLoginController != nil }
+
+    private(set) lazy var importer = FileImporter(state: state, host: self)
+    private var openDecisions = 0
+    /// The account may change or the app may end in a moment.
+    var isLeaving: Bool { openDecisions > 0 }
+
     private var isShowingUnauthorizedAlert = false
     /// The login expired while there was no window to say so.
     private var isUnauthorizedAlertDue = false
@@ -126,6 +140,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var postponedLogin: PaperlessSession?
     /// Studium page + data version currently on screen; avoids refetching on unrelated state changes.
     private var shownStudiumKey: String?
+    private var frameKeeper: WindowFrameKeeper?
 
     init(state: AppState) {
         self.state = state
@@ -161,6 +176,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
 
         window.onEscapeKey = { [weak self] in
+            if self?.quickLook.close() == true { return true }
             if let state = self?.state, state.openDocument != nil {
                 // What floats above the document goes first.
                 if state.isInspectorFloating && state.isInspectorOpen {
@@ -176,8 +192,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             return false
         }
+        window.requestor = { [weak self] in self?.importer.requestor(forSendType: $0, returnType: $1) }
         window.onNavigateBack = { [weak self] in self?.state.goBack() }
         window.onNavigateForward = { [weak self] in self?.state.goForward() }
+        window.undoName = { [weak self] in self?.state.undo.nextName }
+        window.onUndo = { [weak self] in
+            // A key held down would take back everything there is.
+            guard let state = self?.state, !state.inbox.isKeyRepeating else { return }
+            state.undo.undoLast()
+        }
 
         openLoginClosure = { [weak self] in self?.presentLoginSheet(showsCancel: true) }
         uploadRequestClosure = { [weak self] urls in
@@ -196,6 +219,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    /// The first showing, with the size and place of the last time. Not for pictures and measurements.
+    func openWhereItWas() {
+        WindowFrameMemory.shared.isEnabled = true
+        // Otherwise the controller moves the window a little when it shows it.
+        shouldCascadeWindows = false
+        if let window = window { WindowFrameMemory.shared.restore(window, as: .main) }
+        showWindow(nil)
+        frameKeeper = window.map { WindowFrameKeeper($0, kind: .main) }
     }
 
     private func setupLayout() {
@@ -221,6 +254,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Toast banner, above the bulk bar and the bar of the viewer, where it covers no control.
         toastBanner.isHidden = true
         toastBanner.onDismiss = { [weak self] in self?.state.dismissToast() }
+        toastBanner.onUndo = { [weak self] in self?.state.undoToastStep() }
         toastBanner.translatesAutoresizingMaskIntoConstraints = false
         workspaceContainer.addSubview(toastBanner)
 
@@ -394,12 +428,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let view: NSView
         if mode == .grid {
             view = gridVC.view
+            gridVC.quickLook = quickLook
             gridVC.onScrollOffsetChanged = { [weak self] offset in
                 guard self?.state.displayMode == .grid else { return }
                 self?.positionFilterBar(forScrollOffset: offset)
             }
         } else {
             view = listVC.view
+            listVC.quickLook = quickLook
             listVC.onScrollOffsetChanged = { [weak self] offset in
                 guard self?.state.displayMode == .list else { return }
                 self?.positionFilterBar(forScrollOffset: offset)
@@ -483,7 +519,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func setupGlobalDragIn() {
-        rootView.registerForDraggedTypes([.fileURL])
+        // Documents of the app itself that are not loaded yet are promised, not named by a path.
+        rootView.registerForDraggedTypes(
+            [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+        )
+        let documentDrop = DocumentDrop(state: state, sidebar: sidebarVC) { [weak self] in self?.window }
+        rootView.documentDrop = documentDrop
+        state.documentActions.onDragEnd = { [weak documentDrop] in documentDrop?.leave() }
         rootView.mayDropFiles = { [weak self] in
             guard let self = self else { return false }
             return (self.state.isDemoMode || self.state.session != nil) && self.window?.attachedSheet == nil
@@ -502,6 +544,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func observeState() {
+        state.inbox.onEnding = { [weak self] in self?.tellInboxEnding($0) }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(stateDidChange),
@@ -528,11 +571,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func toastDidChange() {
         if let msg = state.toastMessage, !msg.isEmpty {
-            toastBanner.show(message: msg, isError: state.toastIsError)
+            let offersUndo = state.toastStep != nil
+            toastBanner.show(message: msg, isError: state.toastIsError, offersUndo: offersUndo)
             toastPresenter.setVisible(true)
             let speaker: NSResponder = NSApp.keyWindow ?? toastBanner
             NSAccessibility.post(element: speaker, notification: .announcementRequested, userInfo: [
-                .announcement: msg, .priority: NSAccessibilityPriorityLevel.high.rawValue
+                .announcement: offersUndo ? "\(msg) Rückgängig mit Befehl Z." : msg, .priority: NSAccessibilityPriorityLevel.high.rawValue
             ])
         } else {
             toastPresenter.setVisible(false)
@@ -564,6 +608,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return confirmDiscardingChanges()
     }
 
+    /// The app may go on in the menu bar, but the preview belongs to the list in the window.
+    func windowWillClose(_ notification: Notification) { quickLook.close() }
+
     func windowDidBecomeKey(_ notification: Notification) {
         guard isUnauthorizedAlertDue else { return }
         isUnauthorizedAlertDue = false
@@ -574,9 +621,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
 
-    /// Typed or drawn in any window but not on the server yet, or an original still to be deleted.
+    /// Typed or drawn in any window but not on the server yet, an original still to be deleted, or a scan the
+    /// server has not made a document of yet.
     private var hasOpenWork: Bool {
-        hasOpenInput || state.pendingOriginalDeletions > 0
+        hasOpenInput || state.pendingOriginalDeletions > 0 || importer.hasOpenUploads
     }
 
     private var hasOpenInput: Bool {
@@ -593,6 +641,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// new login. `completion` gets `true` if nothing is left to lose; it runs later if something has to
     /// be saved first.
     func confirmLeaving(completion: @escaping (Bool) -> Void) {
+        openDecisions += 1
+        let completion: (Bool) -> Void = { [weak self] mayLeave in
+            completion(mayLeave)
+            guard let self = self else { return }
+            self.openDecisions -= 1
+            self.importer.offerSoon()
+        }
         // The PDF windows come first: saving there takes a moment, and only the form of the main
         // window forgets its changes as soon as they are discarded.
         PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
@@ -649,6 +704,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// A dialog has to be answered first.
     var isBlocked: Bool { window?.attachedSheet != nil }
 
+    /// Also if the window is in the Dock or was closed.
     func bringToFront() {
         NSApp.activate(ignoringOtherApps: true)
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
@@ -694,6 +750,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func perform(_ action: DetailAction) { perform(action, from: topBar.shareAnchor) }
+    /// The page of the open document, as long as no other window has the keyboard.
+    var pageForKeys: DocumentDetailViewController? {
+        state.openDocument != nil && pageViews[.detail] != nil && window?.isKeyWindow == true ? detailVC : nil
+    }
+
+    private func tellInboxEnding(_ ending: InboxEnding) {
+        let question = ConfirmDialog.Question(
+            title: ending.title, message: ending.message, confirmTitle: ending.offer?.title ?? "Fertig",
+            cancelTitle: ending.offer == nil ? nil : "Fertig", icon: .checkCircle
+        )
+        ConfirmDialog.ask(question, in: window) { [weak self] answer in
+            if answer == .confirm, let offer = ending.offer { self?.state.inbox.accept(offer) }
+        }
+    }
 
     /// Buttons in the header that belong to the open document (D9).
     private func perform(_ action: DetailAction, from button: NSView) {
@@ -708,6 +778,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func openPreviewWindow(for document: PaperlessDocument) {
         PreviewWindowManager.shared.open(document: document, state: state)
     }
+
+    // MARK: - Quick Look
+
+    var canPreview: Bool { isShown && quickLook.canToggle }
+    func togglePreview() { quickLook.toggle() }
+
+    private var quickLookSource: QuickLookSource? {
+        guard currentPage == .documents, documentViews[state.displayMode] != nil else { return nil }
+        return state.displayMode == .grid ? gridVC : listVC
+    }
+
+    // The one place in the app that controls the window: it is behind everything that can have the focus.
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { quickLook.canTakeControl(of: panel) }
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { quickLook.beginControl(of: panel) }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { quickLook.endControl(of: panel) }
 
     private func updateCompactModes() {
         let sidebar = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
@@ -783,7 +868,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static let topBarIgnores: StateChange = [.badges, .trash, .counters, .studium]
     private static let documentsIgnore: StateChange = [.tasks, .uploads, .trash, .counters, .studium]
     private static let detailIgnores: StateChange = [
-        .selection, .listStatus, .badges, .counters, .tasks, .uploads, .trash, .versionInbox
+        .selection, .listStatus, .badges, .tasks, .uploads, .trash, .versionInbox
     ]
     private static let otherPagesIgnore: StateChange = [.selection, .badges, .uploads, .versionInbox]
     /// Its cards show badges.
@@ -827,6 +912,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             break
         }
         refreshStudiumPage(page)
+        quickLook.listDidChange()
 
         let title = (state.openDocument?.displayTitle ?? state.pageTitle) + " — Paperless"
         if window?.title != title { window?.title = title }
@@ -918,8 +1004,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func presentUploadDialog(initialURLs: [URL] = []) {
-        guard let window = window else { return }
-        UploadDialogController(state: state, initialURLs: initialURLs).present(from: window)
+        importer.show(ImportDelivery(files: initialURLs.map { ImportFile(url: $0) }))
     }
 
     func presentSaveViewDialog() {
@@ -1297,6 +1382,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 window.setContentSize(NSSize(width: 1320, height: 840))
                 window.appearance = light
                 self.state.isSidebarCollapsed = false
+                // The rows of the demo alone; the one with opened documents has its own check.
+                self.state.reading.clearList()
                 self.state.selectDestination(.dashboard)
             },
             {
@@ -1863,6 +1950,215 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard index < steps.count else {
                 failures.forEach { print("Detail page failed: \($0)") }
                 print("Detail page: \(failures.isEmpty ? "ok" : "WRONG")")
+                completion(failures.isEmpty)
+                return
+            }
+            steps[index].action()
+            state.flushPendingChanges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + steps[index].delay) { run(index + 1) }
+        }
+        run(0)
+    }
+
+    /// Going on where reading stopped, table of contents, two pages and the opened documents on the start
+    /// page, with a long invented document.
+    private func checkReading(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window, let long = state.documents.first(where: { DemoPDFGenerator.pageCount(of: $0) > 10 }),
+              let short = state.documents.first(where: { $0.id == 1002 }) else {
+            print("Reading: WRONG (documents are missing)")
+            completion(false)
+            return
+        }
+        let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
+        let pages = DemoPDFGenerator.pageCount(of: long)
+        var viewer: DocumentViewerView { detailVC.demoViewer }
+        var pdfWindow: PreviewWindowController?
+        var isWritten = false, wrongFiles: [String] = []
+        var formerMark: Int?
+        var failures: [String] = []
+
+        func check(_ name: String, _ isRight: Bool, _ detail: @autoclosure () -> String = "") {
+            if !isRight { failures.append("\(name) \(detail())") }
+        }
+        func composited(_ filename: String, of other: NSWindow? = nil) {
+            state.flushPendingChanges()
+            Self.capture(
+                ["-o", "-l", String((other ?? window).windowNumber)], to: outputDirectory.appendingPathComponent(filename)
+            )
+        }
+        func resize(_ width: CGFloat, _ height: CGFloat) { window.setContentSize(NSSize(width: width, height: height)) }
+        func isAt(_ page: Int) -> Bool { viewer.demoPill.text.contains("Seite \(page) von \(pages)") }
+        func markedPage() -> Int? { state.reading.history.mark(for: long.id)?.page }
+
+        let steps: [(delay: TimeInterval, action: () -> Void)] = [
+            (0.9, {
+                resize(1320, 840)
+                window.appearance = light
+                self.state.reading.clearList()
+                self.state.showsTwoPages = false
+                self.state.openDocumentDetail(long)
+            }),
+            (0.4, {
+                check("begins at the front", isAt(1) && viewer.demoHint == nil, "\(viewer.demoPill.text), \(viewer.demoHint ?? "–")")
+                check("table of contents", viewer.demoOutline?.lines == 7 && viewer.demoOutline?.isShown == false,
+                      "\(String(describing: viewer.demoOutline))")
+                viewer.showOutlineForDemo(true)
+                viewer.openSectionForDemo(5)
+            }),
+            (0.4, {
+                check("section", isAt(8) && viewer.demoOutline?.current == 5 && viewer.demoOutline?.isShown == true,
+                      "\(viewer.demoPill.text), \(String(describing: viewer.demoOutline))")
+                check("page is noted", markedPage() == 8, "\(markedPage() ?? 0)")
+                self.state.openDocumentDetail(short)
+            }),
+            (0.6, {
+                check("no switch without a table of contents", viewer.demoOutline == nil && viewer.demoStrip.drawn == [0, 1],
+                      "\(viewer.demoStrip)")
+                self.state.closeDocumentDetail()
+                self.state.selectDestination(.dashboard)
+            }),
+            (0.4, {
+                let cards = self.dashboardVC.demoOpenedSection?.shownCards ?? []
+                check("opened documents", cards.map { $0.shownDocumentID } == [short.id, long.id], "\(cards.map { $0.shownDocumentID })")
+                let label = cards.last?.view.accessibilityLabel() ?? ""
+                check("card says how far", label.contains("Seite 8 von \(pages)"), label)
+                snap("42-home-opened-light.png")
+                resize(960, 620)
+            }),
+            (0.4, {
+                window.layoutIfNeeded()
+                let home = self.dashboardVC
+                check("start page at 960", home.demoIsTidy && home.demoOpenedSection != nil
+                        && home.inboxButton.isHidden == (self.state.inboxCount < 1), "\(self.state.inboxCount) in the inbox")
+                snap("42g-home-opened-960-light.png")
+                resize(1320, 840)
+                self.state.openDocumentDetail(long)
+            }),
+            (0.4, {
+                check("goes on", isAt(8) && viewer.demoHint == "Weiter auf Seite 8", "\(viewer.demoPill.text), \(viewer.demoHint ?? "–")")
+                check("nothing overlaps", viewer.demoIsTidy)
+                snap("42b-reading-outline-light.png")
+                composited("42c-reading-outline-composited.png")
+                viewer.pressHintForDemo()
+            }),
+            (0.4, {
+                check("back to the front", isAt(1) && viewer.demoHint == nil, viewer.demoPill.text)
+                // Next to the inspector there is no room for two pages and the table of contents.
+                viewer.showOutlineForDemo(false)
+                window.layoutIfNeeded()
+                viewer.pressTwoPagesForDemo()
+                viewer.showPageForDemo(3)
+                window.appearance = dark
+            }),
+            (0.4, {
+                check("two pages", viewer.demoIsTwoUp && self.state.showsTwoPages)
+                check("nothing overlaps with two pages", viewer.demoIsTidy)
+                composited("42d-reading-two-pages-dark-composited.png")
+                formerMark = markedPage()
+                viewer.showOutlineForDemo(true)
+                resize(960, 620)
+            }),
+            (0.4, {
+                check("another size is not reading", markedPage() == formerMark, "\(markedPage() ?? 0) instead of \(formerMark ?? 0)")
+                check("nothing overlaps at 960", viewer.demoIsTidy)
+                check("window at 960", window.contentView?.bounds.width == 960, "\(window.contentView?.bounds.width ?? 0)")
+                snap("42e-reading-960-dark.png")
+                resize(1320, 840)
+                viewer.showOutlineForDemo(false)
+            }),
+            (0.4, { viewer.showPageForDemo(5) }),
+            (0.4, {
+                check("two pages again", viewer.demoIsTwoUp)
+                self.state.showsTwoPages = false
+                viewer.showPageForDemo(5)
+            }),
+            (0.4, {
+                check("one page again", !viewer.demoIsTwoUp && isAt(6), viewer.demoPill.text)
+                check("page before the PDF window", markedPage() == 6, "\(markedPage() ?? 0)")
+                self.state.closeDocumentDetail()
+                window.appearance = light
+                pdfWindow = PreviewWindowManager.shared.open(document: long, state: self.state)
+                pdfWindow?.window?.appearance = light
+            }),
+            (0.9, {}),
+            (0.4, {
+                guard let reader = pdfWindow, let other = reader.window else { return }
+                let shown = reader.demoReading
+                check("PDF window goes on", shown.page == 6 && shown.hint == "Weiter auf Seite 6" && shown.lines == 7, "\(shown)")
+                other.setContentSize(NSSize(width: 1000, height: 700))
+                reader.toggleOutlineForDemo()
+            }),
+            (0.4, {
+                check("another size of the PDF window is not reading", markedPage() == 6, "\(markedPage() ?? 0)")
+                pdfWindow?.openSectionForDemo(3)
+            }),
+            (0.4, {
+                guard let reader = pdfWindow, let other = reader.window else { return }
+                let shown = reader.demoReading, buttons = reader.demoReadingButtons
+                check("section in the PDF window", shown.page == 5 && shown.currentLine == 3 && markedPage() == 5, "\(shown)")
+                check("buttons of the PDF window", buttons.outline && buttons.twoPages && buttons.fits, "\(buttons)")
+                composited("42f-pdf-window-outline-composited.png", of: other)
+                self.state.showsTwoPages = true
+                check("two pages in the PDF window", reader.demoReading.isTwoUp)
+                reader.enterEditModeForDemo()
+                check("one page while editing", reader.isInEditMode && !reader.demoReading.isTwoUp)
+                reader.showPageForDemo(9)
+            }),
+            (0.4, {
+                guard let reader = pdfWindow, let other = reader.window else { return }
+                check("editing is not reading", reader.demoReading.page == 10 && markedPage() == 5, "\(reader.demoReading), \(markedPage() ?? 0)")
+                reader.leaveEditModeForDemo()
+                check("nor is the end of it", !reader.isInEditMode && markedPage() == 5, "\(markedPage() ?? 0)")
+                self.state.showsTwoPages = false
+                for width in [other.minSize.width, 730, 880] {
+                    other.setFrame(NSRect(origin: other.frame.origin, size: NSSize(width: width, height: 600)), display: true)
+                    let buttons = reader.demoReadingButtons
+                    check("buttons at \(width)", buttons.fits && buttons.outline == (width >= 730), "\(buttons)")
+                }
+                reader.setDemoSearchQuery("Seite")
+            }),
+            (0.9, {
+                guard let reader = pdfWindow, let other = reader.window else { return }
+                check("matches", reader.currentSearchMatchCount > 1)
+                for width in [other.minSize.width, 730, 879, 880] {
+                    other.setFrame(NSRect(origin: other.frame.origin, size: NSSize(width: width, height: 600)), display: true)
+                    let buttons = reader.demoReadingButtons
+                    check("buttons with matches at \(width)", buttons.fits && buttons.outline == (width >= 880), "\(buttons)")
+                }
+                other.setContentSize(NSSize(width: 900, height: 700))
+            }),
+            (0.4, { pdfWindow?.showEndForDemo() }),
+            (0.4, {
+                check("read to the end", markedPage() == pages && self.state.reading.history.mark(for: long.id)?.isStarted == false,
+                      "\(markedPage() ?? 0), \(String(describing: pdfWindow?.demoReading))")
+                PreviewWindowManager.shared.closeAll()
+                pdfWindow = nil
+                self.state.selectDestination(.dashboard)
+            }),
+            (0.4, {
+                check("the document of the PDF window comes first",
+                      self.dashboardVC.demoOpenedSection?.shownCards.first?.shownDocumentID == long.id)
+                self.dashboardVC.demoOpenedSection?.demoLinkButton.performClick(nil)
+                check("emptied", self.dashboardVC.demoOpenedSection == nil && self.state.reading.history.recentIDs.isEmpty)
+                self.state.selectDestination(.allDocuments)
+                OutlineDemoCheck.run(long, state: self.state) {
+                    wrongFiles = $0
+                    isWritten = true
+                }
+            }),
+            (2, {}),
+            (0, {
+                check("written files", isWritten)
+                failures += wrongFiles.map { "Saving: \($0)" }
+            })
+        ]
+
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                failures.forEach { print("Reading failed: \($0)") }
+                print("Reading: \(failures.isEmpty ? "ok" : "WRONG")")
                 completion(failures.isEmpty)
                 return
             }
@@ -2443,9 +2739,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Merging: order, name and pages before anything is uploaded.
         var merging: MergeDialogController?
         var merged: [PaperlessDocument] = []
-        /// The demo draws at most five pages.
         func pageCount(of documents: [PaperlessDocument]) -> Int {
-            documents.reduce(0) { $0 + max(1, min($1.pageCount ?? 2, 5)) }
+            documents.reduce(0) { $0 + DemoPDFGenerator.pageCount(of: $1) }
         }
         steps += [
             {
@@ -2489,6 +2784,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 check("nothing left to delete", self.state.pendingOriginalDeletions == 0 && !self.state.isSelectionMode)
             }
         ]
+        steps += importer.demoSteps(
+            in: window, showLogin: { self.presentLoginSheet(showsCancel: true) },
+            check: { check($0, $1, $2) }, capture: capture, press: press
+        )
 
         func run(_ index: Int) {
             guard index < steps.count else {
@@ -2710,6 +3009,36 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
+    private func checkFolderWatch(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window, let uploads = automaticUploads, let settings = settingsVC.automaticUploadSettings else {
+            print("Watched folder: WRONG (not there)")
+            return completion(false)
+        }
+        FolderWatchDemoCheck(
+            state: state, window: window, service: uploads.folder, settings: settings,
+            outputDirectory: outputDirectory, snap: snap
+        ).run(completion: completion)
+    }
+
+    private func inboxDemoViews(snap: @escaping (String) -> Void) -> InboxDemoCheck.Views {
+        InboxDemoCheck.Views(
+            page: { self.detailVC }, startButton: { self.dashboardVC.inboxButton }, bulkBar: { self.bulkActionBar }, snap: snap
+        )
+    }
+
+    private func checkSelection(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window, let drop = rootView.documentDrop else { return completion(false) }
+        SelectionDemoCheck(
+            state: state, window: window,
+            views: SelectionDemoCheck.Views(sidebar: sidebarVC, drop: drop, bulkBar: bulkActionBar, snap: snap),
+            outputDirectory: outputDirectory
+        ).run(completion: completion)
+    }
+
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
         guard let window = window else {
             completion(false)
@@ -2746,6 +3075,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             // 1. Dashboard (Light)
             window.appearance = NSAppearance(named: .aqua)
             self.state.isGlassEnabled = true
+            self.state.showsTwoPages = false
             self.state.selectDestination(.dashboard)
             self.refreshAllUI()
 
@@ -2856,15 +3186,41 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                 self.captureStep2States(snap: snap) { step2Right in
                                                                     self.captureStep3States(outputDirectory: outputDirectory, snap: snap) { step3Right in
                                                                         self.checkDetailPage(outputDirectory: outputDirectory, snap: snap) { step5Right in
-                                                                            self.checkPDFEditor(outputDirectory: outputDirectory) { step4Right in
-                                                                                let isRight = ok && fits && isCurrent && isHomeRight && areRight
-                                                                                    && step2Right && step3Right && step5Right && step4Right
-                                                                                self.checkStep7(outputDirectory: outputDirectory, snap: snap) { step7Right in
-                                                                                    let areKeysRight = self.checkHistoryKeys()
-                                                                                    print("Keys for back and forward: \(areKeysRight ? "ok" : "WRONG")")
-                                                                                    self.checkGlass(outputDirectory: outputDirectory, snap: snap) { glassRight in
-                                                                                        self.checkMenus(outputDirectory: outputDirectory) { menusRight in
-                                                                                            completion(isRight && step7Right && areKeysRight && glassRight && menusRight)
+                                                                            self.checkReading(outputDirectory: outputDirectory, snap: snap) { readingRight in
+                                                                                self.checkPDFEditor(outputDirectory: outputDirectory) { step4Right in
+                                                                                    let isRight = ok && fits && isCurrent && isHomeRight && areRight
+                                                                                        && step2Right && step3Right && step5Right && readingRight && step4Right
+                                                                                    self.checkStep7(outputDirectory: outputDirectory, snap: snap) { step7Right in
+                                                                                        let areKeysRight = self.checkHistoryKeys()
+                                                                                        print("Keys for back and forward: \(areKeysRight ? "ok" : "WRONG")")
+                                                                                        self.checkGlass(outputDirectory: outputDirectory, snap: snap) { glassRight in
+                                                                                            QuickLookDemoCheck(
+                                                                                                state: self.state, window: window, quickLook: self.quickLook,
+                                                                                                outputDirectory: outputDirectory
+                                                                                            ).run { quickLookRight in
+                                                                                                InboxDemoCheck(
+                                                                                                    state: self.state, window: window,
+                                                                                                    views: self.inboxDemoViews(snap: snap),
+                                                                                                    outputDirectory: outputDirectory
+                                                                                                ).run { inboxRight in
+                                                                                                    let areAllRight = isRight && step7Right && areKeysRight
+                                                                                                        && glassRight && quickLookRight && inboxRight
+                                                                                                    self.checkFolderWatch(outputDirectory: outputDirectory, snap: snap) { watchRight in
+                                                                                                        self.checkSelection(outputDirectory: outputDirectory, snap: snap) { selectionRight in
+                                                                                                            UndoDemoCheck(
+                                                                                                                state: self.state, window: window,
+                                                                                                                views: UndoDemoCheck.Views(
+                                                                                                                    page: { self.detailVC }, toast: self.toastBanner, snap: snap
+                                                                                                                )
+                                                                                                            ).run { undoRight in
+                                                                                                                self.checkMenus(outputDirectory: outputDirectory) {
+                                                                                                                    completion(areAllRight && watchRight && selectionRight && undoRight && $0)
+                                                                                                                }
+                                                                                                            }
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }
@@ -2895,6 +3251,8 @@ private final class CanvasRootView: NSView {
     var onDroppedFiles: (([URL]) -> Void)?
     /// Asked when files arrive over the window and once more when they are dropped.
     var mayDropFiles: (() -> Bool)?
+    /// Takes the documents of the app itself. They never become an upload.
+    var documentDrop: DocumentDrop?
     /// Read once per drag: the mouse moves a lot, and a network drive takes its time.
     private var draggedFiles: [URL] = []
 
@@ -2916,6 +3274,7 @@ private final class CanvasRootView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let drop = documentDrop, drop.isMeant(by: sender) { return drop.move(sender) }
         let isAllowed = mayDropFiles?() ?? true
         draggedFiles = isAllowed ? FileDropOverlayView.extractDroppableFileURLs(from: sender) : []
         guard !draggedFiles.isEmpty else { return [] }
@@ -2924,10 +3283,12 @@ private final class CanvasRootView: NSView {
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        draggedFiles.isEmpty ? [] : .copy
+        if let drop = documentDrop, drop.isMeant(by: sender) { return drop.move(sender) }
+        return draggedFiles.isEmpty ? [] : .copy
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
+        documentDrop?.leave()
         draggedFiles = []
         onDragExitedFiles?()
     }
@@ -2938,6 +3299,7 @@ private final class CanvasRootView: NSView {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let drop = documentDrop, drop.isMeant(by: sender) { return drop.perform(sender) }
         let urls = draggedFiles
         draggedFiles = []
         guard !urls.isEmpty, mayDropFiles?() ?? true else {
@@ -2952,15 +3314,29 @@ private final class CanvasRootView: NSView {
 final class ToastBannerView: PresentableView {
     private static let height: CGFloat = 36
     var onDismiss: (() -> Void)?
+    var onUndo: (() -> Void)?
     private let surface = FloatingSurfaceView(kind: .bar, shadow: .floating, cornerRadius: ToastBannerView.height / 2)
     /// Red ground of an error, cut to shape by the glass.
     private let errorGround = NSView()
     private let label = NSTextField(labelWithString: "")
+    private let undoButton = ToastUndoButton()
     private let closeBtn = NSButton()
     private var isError = false
+    private var endWithUndo: [NSLayoutConstraint] = []
+    private var endWithoutUndo: [NSLayoutConstraint] = []
+
+    /// One in every window that shows messages.
+    private static var all: [() -> ToastBannerView?] = []
+
+    /// Whether somebody is about to use the message: it must not go away below the mouse or the keyboard.
+    static var isAnyInUse: Bool {
+        all.contains { $0().map { !$0.isHidden && !$0.isLeaving && ($0.isUnderMouse || $0.undoButton.hasKeyboardFocus) } ?? false }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        Self.all.removeAll { $0() == nil }
+        Self.all.append { [weak self] in self }
         wantsLayer = true
         layer?.masksToBounds = false
         surface.translatesAutoresizingMaskIntoConstraints = false
@@ -2975,6 +3351,12 @@ final class ToastBannerView: PresentableView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
+        undoButton.target = self
+        undoButton.action = #selector(undoClicked)
+        undoButton.isHidden = true
+        undoButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(undoButton)
+
         closeBtn.isBordered = false
         closeBtn.image = VectorIcons.icon(.close, size: 11, template: true)
         closeBtn.target = self
@@ -2988,12 +3370,19 @@ final class ToastBannerView: PresentableView {
             heightAnchor.constraint(equalToConstant: Self.height),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            closeBtn.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8),
+            undoButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            undoButton.heightAnchor.constraint(equalToConstant: 26),
             closeBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
             closeBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeBtn.widthAnchor.constraint(equalToConstant: 18),
             closeBtn.heightAnchor.constraint(equalToConstant: 18)
         ])
+        endWithoutUndo = [closeBtn.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8)]
+        endWithUndo = [
+            undoButton.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 6),
+            closeBtn.leadingAnchor.constraint(equalTo: undoButton.trailingAnchor, constant: 4)
+        ]
+        NSLayoutConstraint.activate(endWithoutUndo)
         for ground in [surface, errorGround] {
             NSLayoutConstraint.activate([
                 ground.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -3006,9 +3395,14 @@ final class ToastBannerView: PresentableView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(message: String, isError: Bool) {
+    func show(message: String, isError: Bool, offersUndo: Bool) {
         self.isError = isError
         label.stringValue = message
+        if undoButton.isHidden == offersUndo {
+            undoButton.isHidden = !offersUndo
+            NSLayoutConstraint.deactivate(offersUndo ? endWithoutUndo : endWithUndo)
+            NSLayoutConstraint.activate(offersUndo ? endWithUndo : endWithoutUndo)
+        }
         // A long one is cut off at its end.
         toolTip = message
         applyColors()
@@ -3030,6 +3424,58 @@ final class ToastBannerView: PresentableView {
     @objc private func dismissClicked() {
         onDismiss?()
     }
+
+    @objc private func undoClicked() {
+        onUndo?()
+    }
+
+    /// For the demo run.
+    var demoUndoButton: NSButton { undoButton }
+    /// Whether the text, the button and the cross stand next to each other within the banner.
+    var demoIsTidy: Bool {
+        layoutSubtreeIfNeeded()
+        let parts: [NSRect] = [label.frame] + (undoButton.isHidden ? [] : [undoButton.frame]) + [closeBtn.frame]
+        return zip(parts, parts.dropFirst()).allSatisfy { $0.maxX <= $1.minX + 2 } && parts.allSatisfy { $0.width > 10 }
+            && parts.allSatisfy { bounds.insetBy(dx: -1, dy: -1).contains($0) }
+    }
+}
+
+/// "Rückgängig" within a message. The text gives way before it does.
+private final class ToastUndoButton: RingButton {
+    private var hover: HoverTracker?
+    private var isHovered = false { didSet { applyColors() } }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        layer?.cornerRadius = 13
+        toolTip = "Rückgängig (⌘Z)"
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .horizontal)
+        hover = HoverTracker(self) { [weak self] in self?.isHovered = $0 }
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: ceil(attributedTitle.size().width) + 20, height: 26)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        attributedTitle = NSAttributedString(string: "Rückgängig", attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: RedesignTheme.accentOnGlass
+        ])
+        layer?.backgroundColor = isHovered
+            ? RedesignTheme.resolveCGColor(RedesignTheme.hoverOnGlass, for: effectiveAppearance) : NSColor.clear.cgColor
+    }
 }
 
 private final class ListWorkspaceView: NSView {
@@ -3050,8 +3496,36 @@ private final class EscHandlingWindow: NSWindow {
     var onEscapeKey: (() -> Bool)?
     var onNavigateBack: (() -> Void)?
     var onNavigateForward: (() -> Void)?
+    /// Who takes what an iPhone or iPad scans or photographs.
+    var requestor: ((NSPasteboard.PasteboardType?, NSPasteboard.PasteboardType?) -> Any?)?
     /// CI runners have small displays; screenshots still need the real window size.
     var ignoresScreenBounds = false
+    /// The last action on documents, for the menu.
+    var undoName: (() -> String?)?
+    var onUndo: (() -> Void)?
+    private weak var undoItem: NSMenuItem?
+
+    // The window is where the menu's undo: ends up.
+    /// Whoever types means the text.
+    private var isTyping: Bool { (firstResponder as? NSTextView)?.isEditable == true }
+
+    @objc func undo(_ sender: Any?) {
+        if isTyping { firstResponder?.undoManager?.undo() } else if attachedSheet == nil { onUndo?() }
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(undo(_:)) else { return super.validateMenuItem(menuItem) }
+        undoItem = menuItem
+        let name = isTyping || attachedSheet != nil ? nil : undoName?()
+        menuItem.title = name.map { "Widerrufen: \($0)" } ?? "Widerrufen"
+        return isTyping ? firstResponder?.undoManager?.canUndo == true : name != nil
+    }
+
+    /// Other windows undo something else.
+    override func resignKey() {
+        super.resignKey()
+        undoItem?.title = "Widerrufen"
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Arrow keys always carry `.function` and `.numericPad` as well.
@@ -3067,6 +3541,17 @@ private final class EscHandlingWindow: NSWindow {
             }
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func validRequestor(
+        forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?
+    ) -> Any? {
+        // The menu of the menu bar is meant, not the context menus of documents: those get devices, too, if they can.
+        let event = NSApp.currentEvent
+        let isContextMenu = event?.type == .rightMouseDown
+            || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)
+        return (isContextMenu ? nil : requestor?(sendType, returnType))
+            ?? super.validRequestor(forSendType: sendType, returnType: returnType)
     }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
@@ -3092,7 +3577,8 @@ private final class EscHandlingWindow: NSWindow {
     override func performZoom(_ sender: Any?) { zoom(sender) }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53, onEscapeKey?() == true {
+        // Held down, the key that has closed Quick Look must not close the next thing as well.
+        if event.keyCode == 53, event.isARepeat || onEscapeKey?() == true {
             return
         }
         super.keyDown(with: event)

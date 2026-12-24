@@ -44,7 +44,12 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
     private var emptyStateCenterYConstraint: NSLayoutConstraint?
     private var simulatedHoverDocID: Int?
     private lazy var emptyState = DocumentEmptyStateView(onRetry: { [weak self] in self?.state.reloadDocuments() })
+    /// An arrow key moves the mark, not the mouse.
+    private var isMovingMark = false
+    /// In selection mode only the checked rows stand out, and this one.
+    private var previewedDocumentID: Int?
 
+    weak var quickLook: QuickLookController?
     var contentScrollView: NSScrollView { scrollView }
     var onScrollOffsetChanged: ((CGFloat) -> Void)?
     var currentScrollOffset: CGFloat { scrollView.contentView.bounds.origin.y + topContentInset }
@@ -83,7 +88,8 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         tableView.doubleAction = #selector(rowDoubleClicked)
         tableView.target = self
         tableView.setDraggingSourceOperationMask(.copy, forLocal: false)
-        tableView.onEnterOrSpace = { [weak self] in self?.openSelectedRow() }
+        tableView.onReturn = { [weak self] in self?.openSelectedRow() }
+        tableView.onSpace = { [weak self] in self?.quickLook?.toggle() }
 
         let contextMenu = NSMenu()
         contextMenu.delegate = self
@@ -305,6 +311,7 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
                 position: position,
                 state: state,
                 isRowSelected: row == tableView.selectedRow,
+                isPreviewed: doc.id == previewedDocumentID,
                 onToggleCheck: { [weak self] in self?.state.toggleDocumentSelection(doc.id) },
                 onPreview: { [weak self] in self?.onPreviewDocument(doc) }
             )
@@ -386,8 +393,11 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         guard !isRestoringSelection else { return }
         let selected = tableView.selectedRow
         updateAvailableRows()
-        if !state.isSelectionMode, selected >= 0, selected < rows.count, case .document(let doc, _) = rows[selected] {
-            DragFileManager.shared.prefetchInBackground(document: doc, state: state)
+        guard selected >= 0, selected < rows.count, case .document(let doc, _) = rows[selected] else { return }
+        if !state.isSelectionMode { DragFileManager.shared.prefetchInBackground(document: doc, state: state) }
+        // A click in selection mode checks the document and leaves the preview alone.
+        if !state.isSelectionMode || isMovingMark || NSApp.currentEvent?.type == .keyDown {
+            quickLook?.markDidMove(to: doc.id)
         }
     }
 
@@ -413,6 +423,20 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         guard row >= 0, row < rows.count, case .document(let doc, _) = rows[row] else { return nil }
         return DragFileManager.shared.makePasteboardWriter(for: doc, state: state)
     }
+
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+        forRowIndexes rowIndexes: IndexSet
+    ) {
+        guard let row = rowIndexes.first, row < rows.count, case .document(let doc, _) = rows[row] else { return }
+        state.documentActions.beginDragging(doc)
+    }
+
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
+    ) {
+        state.documentActions.endDragging()
+    }
 }
 
 extension DocumentListViewController: NSMenuDelegate {
@@ -420,16 +444,21 @@ extension DocumentListViewController: NSMenuDelegate {
         menu.removeAllItems()
         let clicked = tableView.clickedRow
         guard clicked >= 0, clicked < rows.count, case .document(let doc, _) = rows[clicked] else { return }
+        var items: [NSMenuItem] = []
 
         let openItem = NSMenuItem(title: "PDF öffnen", action: #selector(menuOpen(_:)), keyEquivalent: "")
         openItem.target = self
         openItem.representedObject = doc
-        menu.addItem(openItem)
+        items.append(openItem)
+
+        let quickLookItem = NSMenuItem.quickLook(target: self, action: #selector(menuQuickLook(_:)))
+        quickLookItem.representedObject = doc
+        items.append(quickLookItem)
 
         let previewItem = NSMenuItem(title: "In eigenem Fenster öffnen", action: #selector(menuPreview(_:)), keyEquivalent: "")
         previewItem.target = self
         previewItem.representedObject = doc
-        menu.addItem(previewItem)
+        items.append(previewItem)
 
         let checked = state.selectedDocumentIDs.contains(doc.id)
         let selectItem = NSMenuItem(
@@ -439,14 +468,12 @@ extension DocumentListViewController: NSMenuDelegate {
         )
         selectItem.target = self
         selectItem.representedObject = doc
-        menu.addItem(selectItem)
+        items.append(selectItem)
 
         let exportItem = NSMenuItem(title: "Datei exportieren…", action: #selector(menuExport(_:)), keyEquivalent: "")
         exportItem.target = self
         exportItem.representedObject = doc
-        menu.addItem(exportItem)
-
-        menu.addItem(.separator())
+        items.append(exportItem)
 
         let title = DragFileManager.shared.isCached(doc)
             ? "Im Finder zeigen"
@@ -454,18 +481,18 @@ extension DocumentListViewController: NSMenuDelegate {
         let revealItem = NSMenuItem(title: title, action: #selector(menuReveal(_:)), keyEquivalent: "")
         revealItem.target = self
         revealItem.representedObject = doc
-        menu.addItem(revealItem)
+        items.append(revealItem)
 
-        menu.addItem(.separator())
-
-        let trashItem = NSMenuItem(title: "In Papierkorb verschieben", action: #selector(menuMoveToTrash(_:)), keyEquivalent: "")
-        trashItem.target = self
-        trashItem.representedObject = doc
-        menu.addItem(trashItem)
+        let row = tableView.rowView(atRow: clicked, makeIfNecessary: false)
+        DocumentMenu.fill(menu, for: doc, own: items, state: state, anchor: row ?? tableView)
     }
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
         if let doc = sender.representedObject as? PaperlessDocument { onOpenDocument(doc) }
+    }
+
+    @objc private func menuQuickLook(_ sender: NSMenuItem) {
+        if let doc = sender.representedObject as? PaperlessDocument { quickLook?.show(doc) }
     }
 
     @objc private func menuPreview(_ sender: NSMenuItem) {
@@ -478,17 +505,6 @@ extension DocumentListViewController: NSMenuDelegate {
 
     @objc private func menuExport(_ sender: NSMenuItem) {
         if let doc = sender.representedObject as? PaperlessDocument { onExportDocument(doc) }
-    }
-
-    @objc private func menuMoveToTrash(_ sender: NSMenuItem) {
-        guard let doc = sender.representedObject as? PaperlessDocument else { return }
-        state.deleteDocument(id: doc.id) { [weak self] result in
-            if case .success = result {
-                self?.state.showToast("„\(doc.displayTitle)“ in den Papierkorb verschoben.")
-            } else if case .failure(let err) = result {
-                self?.state.showToast(err.userMessage, isError: true)
-            }
-        }
     }
 
     @objc private func menuReveal(_ sender: NSMenuItem) {
@@ -508,15 +524,57 @@ extension DocumentListViewController: NSMenuDelegate {
     }
 }
 
+extension DocumentListViewController: QuickLookSource {
+    private func row(ofDocument id: Int) -> Int? { rows.firstIndex { $0.documentID == id } }
+
+    var markedDocumentID: Int? {
+        rows.indices.contains(tableView.selectedRow) ? rows[tableView.selectedRow].documentID : nil
+    }
+
+    func mark(documentID: Int) {
+        guard let row = row(ofDocument: documentID) else { return }
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        scrollView.reveal(
+            tableView.rect(ofRow: row), topCover: RedesignTheme.topbarHeight + 12, bottomCover: state.isSelectionMode ? 84 : 12
+        )
+    }
+
+    /// Only up and down lead anywhere in a list.
+    func moveMark(with event: NSEvent) -> Bool {
+        guard event.keyCode == 125 || event.keyCode == 126 else { return false }
+        isMovingMark = true
+        tableView.keyDown(with: event)
+        isMovingMark = false
+        return true
+    }
+
+    func pressReturn() { openSelectedRow() }
+
+    func focus() { view.window?.makeFirstResponder(tableView) }
+
+    /// The small picture of the page at the beginning of the row.
+    func pageView(ofDocument id: Int) -> NSView? {
+        guard let row = row(ofDocument: id), let rowView = tableView.rowView(atRow: row, makeIfNecessary: false) else { return nil }
+        return (rowView.view(atColumn: 0) as? DocumentListRowCellView)?.pageView
+    }
+
+    func showPreviewed(documentID: Int?) {
+        guard documentID != previewedDocumentID else { return }
+        previewedDocumentID = documentID
+        if state.isSelectionMode { updateAvailableRows() }
+    }
+}
+
 private final class KeyHandlingTableView: FullWidthTableView {
-    var onEnterOrSpace: (() -> Void)?
+    var onReturn: (() -> Void)?
+    var onSpace: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 49 {
-            onEnterOrSpace?()
-            return
+        switch event.keyCode {
+        case 36: onReturn?()
+        case 49: if !event.isARepeat { onSpace?() }
+        default: super.keyDown(with: event)
         }
-        super.keyDown(with: event)
     }
 }
 
@@ -629,6 +687,7 @@ private final class DocumentListRowCellView: NSTableCellView {
 
     private var shown: RowModel?
     fileprivate var shownDocumentID: Int? { shown?.card.documentID }
+    fileprivate var pageView: NSView { thumbWrap }
     fileprivate private(set) var currentTitleColumnWidth: CGFloat = 0
     private var isHighlighted = false
     private var isRowHovered = false
@@ -941,6 +1000,7 @@ private final class DocumentListRowCellView: NSTableCellView {
         position: RowGroupPosition,
         state: AppState,
         isRowSelected: Bool,
+        isPreviewed: Bool,
         onToggleCheck: @escaping () -> Void,
         onPreview: @escaping () -> Void
     ) {
@@ -956,7 +1016,7 @@ private final class DocumentListRowCellView: NSTableCellView {
         checkbox.isChecked = card.isChecked
         updateCheckboxOpacity()
 
-        let highlighted = card.isSelectionMode ? card.isChecked : isRowSelected
+        let highlighted = card.isSelectionMode ? card.isChecked || isPreviewed : isRowSelected
         if highlighted != isHighlighted {
             isHighlighted = highlighted
             applyCardColors()

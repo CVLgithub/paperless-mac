@@ -9,6 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var returnRefresher: ReturnRefresher?
     private lazy var mainMenu = MainMenuController(state: state) { [weak self] in self?.mainWindowController }
     private var statusItem: StatusItemController?
+    private var automaticUploads: AutomaticUploads?
+    /// Opened with the app, before there was a window.
+    private var filesAtStart: [URL] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         mainMenu.install()
@@ -32,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let controller = MainWindowController(state: state)
         mainWindowController = controller
+        automaticUploads = AutomaticUploads(state: state, controller: controller, isQuiet: screenshotOutputArgument() != nil)
 
         NotificationCenter.default.addObserver(
             self,
@@ -49,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        controller.showWindow(nil)
+        controller.openWhereItWas()
         NSApp.activate(ignoringOtherApps: true)
 
         if !state.restoreSavedSessionIfAvailable() {
@@ -67,6 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: state
         )
         updateStatusItem()
+        controller.importer.receive(filesAtStart)
+        filesAtStart = []
+        controller.importer.registerService()
     }
 
     private func updateStatusItem() {
@@ -85,11 +92,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// "Open with" and files dropped on the icon in the Dock. The first ones come before the app has finished
+    /// its start.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        // AppKit may also take a path among the arguments for a file to open. Runs that make pictures or
+        // measure must not end up with a dialog.
+        let automaticRuns = ["--benchmark", "--benchmark-editor", "--render-demo-screenshots"]
+        guard !automaticRuns.contains(where: { argumentValue(after: $0) != nil }) else { return }
+        if let controller = mainWindowController {
+            controller.importer.receiveAndShow(urls)
+        } else {
+            filesAtStart += urls
+        }
+    }
+
     /// What was written for an upload that ended together with the app. It contains documents.
     private func removeLeftUploads() {
         let manager = FileManager.default, folder = manager.temporaryDirectory
         let left = ((try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { file in
-            ["paperless-upload-", "paperless-merge-"].contains { file.lastPathComponent.hasPrefix($0) }
+            ["paperless-upload-", "paperless-merge-", ImportFolder.prefix].contains { file.lastPathComponent.hasPrefix($0) }
         }
         guard !left.isEmpty else { return }
         DispatchQueue.global(qos: .utility).async { left.forEach { try? manager.removeItem(at: $0) } }
@@ -118,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var reply: NSApplication.TerminateReply?
         var isWaiting = false
         guard let controller = mainWindowController else { return .terminateNow }
+        guard controller.importer.mayQuit() else { return .terminateCancel }
         controller.confirmLeaving { mayQuit in
             if isWaiting {
                 sender.reply(toApplicationShouldTerminate: mayQuit)
