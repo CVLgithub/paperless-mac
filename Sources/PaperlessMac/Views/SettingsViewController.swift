@@ -86,6 +86,7 @@ final class SettingsViewController: NSViewController {
     private let appearanceControl = PillSegmentedControl<AppearanceMode>(accessibilityLabel: "Erscheinungsbild")
     private let displayModeControl = PillSegmentedControl<DisplayMode>(accessibilityLabel: "Dokumente anzeigen als")
     private let glassSwitch = NSSwitch()
+    private let menuBarSwitch = NSSwitch()
 
     private let accountRow = SettingsRowView(icon: .person, title: "Konto", subtitle: "Nicht verbunden")
     private let connectButton = PillTextButton(title: "Verbinden…", primary: false)
@@ -134,6 +135,12 @@ final class SettingsViewController: NSViewController {
                 title: "Glas-Effekte",
                 subtitle: "Ausschalten, falls die Oberfläche ruckelt",
                 accessories: [glassSwitch]
+            ),
+            SettingsRowView(
+                icon: .inbox,
+                title: "Symbol in der Menüleiste",
+                subtitle: "Zeigt Posteingang und Termine. Die App läuft weiter, wenn du das Fenster schließt",
+                accessories: [menuBarSwitch]
             )
         ])
 
@@ -197,6 +204,7 @@ final class SettingsViewController: NSViewController {
             selected: state.displayMode
         )
         glassSwitch.state = state.isGlassEnabled ? .on : .off
+        menuBarSwitch.state = state.isMenuBarItemShown ? .on : .off
 
         let session = state.isDemoMode ? nil : state.session
         let connected = session != nil
@@ -291,6 +299,8 @@ final class SettingsViewController: NSViewController {
         displayModeControl.onSelect = { [weak self] in self?.state.displayMode = $0 }
         glassSwitch.target = self
         glassSwitch.action = #selector(glassChanged)
+        menuBarSwitch.target = self
+        menuBarSwitch.action = #selector(menuBarChanged)
         connectButton.target = self
         connectButton.action = #selector(connectClicked)
         logoutButton.target = self
@@ -371,6 +381,7 @@ final class SettingsViewController: NSViewController {
     }
 
     @objc private func glassChanged() { state.isGlassEnabled = (glassSwitch.state == .on) }
+    @objc private func menuBarChanged() { state.isMenuBarItemShown = (menuBarSwitch.state == .on) }
     @objc private func connectClicked() { onConnectRequest() }
     @objc private func logoutClicked() { onLogoutRequest() }
 

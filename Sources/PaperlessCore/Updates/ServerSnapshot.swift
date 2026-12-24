@@ -16,6 +16,8 @@ public struct ServerSnapshot: Codable, Equatable {
     public var savedViews: [SavedView]
     public var savedViewSettings: SavedViewSettings?
     public var statistics: Statistics?
+    /// Missing in files of earlier versions of the app.
+    public var recentTitles: RecentTitles?
 
     public init(
         documents: [PaperlessDocument] = [],
@@ -27,7 +29,8 @@ public struct ServerSnapshot: Codable, Equatable {
         customFields: [CustomField] = [],
         savedViews: [SavedView] = [],
         savedViewSettings: SavedViewSettings? = nil,
-        statistics: Statistics? = nil
+        statistics: Statistics? = nil,
+        recentTitles: RecentTitles? = nil
     ) {
         self.documents = documents.map { $0.withoutText }
         self.documentCount = documentCount
@@ -39,6 +42,7 @@ public struct ServerSnapshot: Codable, Equatable {
         self.savedViews = savedViews
         self.savedViewSettings = savedViewSettings
         self.statistics = statistics
+        self.recentTitles = recentTitles
     }
 }
 

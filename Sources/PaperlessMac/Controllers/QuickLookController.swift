@@ -55,6 +55,9 @@ final class QuickLookController: NSObject {
 
     // MARK: - Opening and Closing
 
+    /// It is open, or there is something to show.
+    var canToggle: Bool { openPanel != nil || modelForMark() != nil }
+
     /// The space bar.
     func toggle() {
         if !close() { open(modelForMark()) }

@@ -134,6 +134,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     var isLeaving: Bool { openDecisions > 0 }
 
     private var isShowingUnauthorizedAlert = false
+    /// The login expired while there was no window to say so.
+    private var isUnauthorizedAlertDue = false
     /// The user wants to sign in again later, to go on with unsaved changes first.
     private var postponedLogin: PaperlessSession?
     /// Studium page + data version currently on screen; avoids refetching on unrelated state changes.
@@ -153,6 +155,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.minSize = NSSize(width: 960, height: 620)
+        // It comes back when the app went on in the menu bar.
+        window.isReleasedWhenClosed = false
         window.center()
 
         var openLoginClosure: (() -> Void)?
@@ -609,6 +613,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return confirmDiscardingChanges()
     }
 
+    /// The app may go on in the menu bar, but the preview belongs to the list in the window.
+    func windowWillClose(_ notification: Notification) { quickLook.close() }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard isUnauthorizedAlertDue else { return }
+        isUnauthorizedAlertDue = false
+        if state.isSessionExpired { sessionUnauthorized() }
+    }
+
     func confirmDiscardingChanges() -> Bool {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
@@ -688,6 +701,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         detailVC.saveCurrentDocument()
     }
 
+    // MARK: - Commands of the Menus
+
+    /// The window may be closed while the item in the menu bar keeps the app running.
+    var isShown: Bool { window?.isVisible == true }
+
+    /// A dialog has to be answered first.
+    var isBlocked: Bool { window?.attachedSheet != nil }
+
     /// Also if the window is in the Dock or was closed.
     func bringToFront() {
         NSApp.activate(ignoringOtherApps: true)
@@ -696,11 +717,44 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    /// The page of the open document, as long as it can be seen.
+    var shownDetail: DocumentDetailViewController? {
+        isShown && state.openDocument != nil && pageViews[.detail] != nil ? detailVC : nil
+    }
+
+    var shownCalendar: StudiumCalendarViewController? {
+        isShown && currentPage == .studiumCalendar && pageViews[.studiumCalendar] != nil ? studiumCalendarVC : nil
+    }
+
+    /// What can be done with the selected documents, as long as some are selected.
+    var selectionActions: BulkActionBarView? {
+        isShown && currentPage == .documents && !state.selectedDocumentIDs.isEmpty ? bulkActionBar : nil
+    }
+
+    func go(to destination: SidebarDestination) {
+        bringToFront()
+        state.selectDestination(destination)
+    }
+
     func openDocument(id: Int) {
         bringToFront()
         state.openDocumentDetail(byID: id)
     }
 
+    func showCalendar(on day: Date, selecting eventID: Int? = nil) {
+        bringToFront()
+        let isOpen = shownCalendar != nil
+        if !isOpen {
+            state.selectDestination(.studiumCalendar)
+            // The user may want to stay with unsaved changes.
+            guard currentPage == .studiumCalendar else { return }
+        }
+        studiumCalendarVC.show(day: day, selecting: eventID)
+        // A page that is just being opened loads by itself.
+        if isOpen { studiumCalendarVC.refresh() }
+    }
+
+    func perform(_ action: DetailAction) { perform(action, from: topBar.shareAnchor) }
     /// The page of the open document, as long as no other window has the keyboard.
     var pageForKeys: DocumentDetailViewController? {
         state.openDocument != nil && pageViews[.detail] != nil && window?.isKeyWindow == true ? detailVC : nil
@@ -732,6 +786,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Quick Look
 
+    var canPreview: Bool { isShown && quickLook.canToggle }
+    func togglePreview() { quickLook.toggle() }
+
     private var quickLookSource: QuickLookSource? {
         guard currentPage == .documents, documentViews[state.displayMode] != nil else { return nil }
         return state.displayMode == .grid ? gridVC : listVC
@@ -755,6 +812,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Several parallel requests usually fail at once; ask only a single time.
         guard !isShowingUnauthorizedAlert, activeLoginController == nil, let expired = state.session else { return }
         guard let win = window else { return }
+        // Without a window the item in the menu bar tells it.
+        guard win.isVisible else {
+            isUnauthorizedAlertDue = true
+            return
+        }
         // Signing out would throw them away. They stay until there is a new login or the user gives them up.
         let keepsWork = hasOpenWork
         if keepsWork, postponedLogin == expired { return }
@@ -3163,8 +3225,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                                                 views: UndoDemoCheck.Views(
                                                                                                                     page: { self.detailVC }, toast: self.toastBanner, snap: snap
                                                                                                                 )
-                                                                                                            ).run {
-                                                                                                                completion(areAllRight && watchRight && selectionRight && $0)
+                                                                                                            ).run { undoRight in
+                                                                                                                self.checkMenus(outputDirectory: outputDirectory) {
+                                                                                                                    completion(areAllRight && watchRight && selectionRight && undoRight && $0)
+                                                                                                                }
                                                                                                             }
                                                                                                         }
                                                                                                     }

@@ -60,6 +60,7 @@ extension AppState {
             let known = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             self.reading.removeFromList(Set(ids.filter { known[$0] == nil }))
             let shown = ids.compactMap { known[$0] }
+            shown.forEach(self.noteTitle)
             self.loadStudiumBadges(forPreviews: Array(shown.prefix(ReadingHistory.recentLimit)))
             completion(.success(shown))
         }

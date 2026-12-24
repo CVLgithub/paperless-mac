@@ -135,6 +135,9 @@ final class TopBarView: NSView, NSPopoverDelegate {
         window?.handleTitleBarMouseDown(event)
     }
 
+    /// Where the sharing list opens if it was asked for in the main menu.
+    var shareAnchor: NSView { shareButton.isHiddenOrHasHiddenAncestor ? self : shareButton }
+
     func focusSearch() {
         searchField.focus()
     }

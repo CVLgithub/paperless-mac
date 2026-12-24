@@ -452,7 +452,7 @@ final class DocumentViewerView: NSView {
 
     // MARK: - Two Pages
 
-    private var canShowTwoPages: Bool {
+    var canShowTwoPages: Bool {
         !isInDialog && TwoPageLayout.fits(width: pdfView.bounds.width, pageCount: pdfView.document?.pageCount ?? 0)
     }
 
@@ -605,6 +605,17 @@ final class DocumentViewerView: NSView {
         pdfView.go(to: page)
         // At the end of the document the page before may still count as the current one.
         strip.setCurrentPage(index)
+    }
+
+    var showsPages: Bool { pdfView.document != nil }
+
+    func zoom(_ step: ZoomStep) {
+        guard showsPages else { return }
+        switch step {
+        case .closer: zoom(by: 1.2)
+        case .farther: zoom(by: 1 / 1.2)
+        case .fit: fitPage()
+        }
     }
 
     private func zoom(by factor: CGFloat) {

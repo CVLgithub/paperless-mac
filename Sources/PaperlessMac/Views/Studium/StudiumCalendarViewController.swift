@@ -9,11 +9,13 @@ final class StudiumCalendarViewController: NSViewController {
     private let onOpenDocumentID: (Int) -> Void
     private let onOpenSettings: () -> Void
 
-    private var calendarView: StudiumCalendarView = .week
+    private(set) var calendarView: StudiumCalendarView = .week
     private var anchorDate: Date = Date()
     private var events: [StudiumEvent] = []
     private var unassignedDocuments: [StudiumUnassignedDocument] = []
     private var selectedEventID: Int?
+    /// To be selected as soon as it is loaded.
+    private var wantedEventID: Int?
     private var loadGeneration: Int = 0
     /// Days that were loaded before, so changing the view does not wait for the server.
     private var memory = CalendarMemory()
@@ -171,6 +173,10 @@ final class StudiumCalendarViewController: NSViewController {
                 self.memory.store(response, for: days)
                 self.showKnownDays(updatesPanel: true)
                 self.loadDaysAround()
+                if let wanted = self.wantedEventID {
+                    self.wantedEventID = nil
+                    if let event = self.events.first(where: { $0.id == wanted }) { self.selectEvent(event) }
+                }
 
             case .failure(let err):
                 self.errorLabel.setText(err.userMessage)
@@ -238,6 +244,7 @@ final class StudiumCalendarViewController: NSViewController {
         spinner.stopAnimation(nil)
         expireMemory()
         memory = CalendarMemory()
+        wantedEventID = nil
         events = []
         unassignedDocuments = []
         errorBanner.setIsHidden(true)
@@ -269,7 +276,7 @@ final class StudiumCalendarViewController: NSViewController {
 
         todayButton.toolTip = "Zum heutigen Tag"
         todayButton.onClick = { [weak self] in
-            self?.anchorDate = Date()
+            self?.show(day: Date())
             self?.refresh()
         }
         viewModeControl.onSelect = { [weak self] in self?.showView($0) }
@@ -308,7 +315,7 @@ final class StudiumCalendarViewController: NSViewController {
 
         calendarBodyHost.translatesAutoresizingMaskIntoConstraints = false
         calendarCard.addSubview(calendarBodyHost)
-        calendarBodyHost.onTurn = { [weak self] in self?.turnPage($0) }
+        calendarBodyHost.onTurn = { [weak self] in self?.step($0) }
         calendarBodyHost.onChangeView = { [weak self] in self?.changeView(to: $0, at: $1) }
 
         eventPanel.isHidden = true
@@ -351,7 +358,16 @@ final class StudiumCalendarViewController: NSViewController {
         updateBanner()
     }
 
-    private func showView(_ newView: StudiumCalendarView) {
+    /// Only chooses what to show. The page loads it when it is opened, or with `refresh`.
+    func show(day: Date, selecting eventID: Int? = nil) {
+        anchorDate = day
+        wantedEventID = eventID
+    }
+
+    /// For the check in the demo.
+    var demoSelectedEvent: Int? { selectedEventID }
+
+    func showView(_ newView: StudiumCalendarView) {
         guard newView != calendarView else { return }
         calendarView = newView
         updateViewModeControl()
@@ -365,15 +381,11 @@ final class StudiumCalendarViewController: NSViewController {
         )
     }
 
-    @objc private func prevClicked() {
-        turnPage(-1)
-    }
+    @objc private func prevClicked() { step(-1) }
+    @objc private func nextClicked() { step(1) }
 
-    @objc private func nextClicked() {
-        turnPage(1)
-    }
-
-    private func turnPage(_ direction: Int) {
+    /// To the week or month before or after.
+    func step(_ direction: Int) {
         anchorDate = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: direction)
         refresh()
     }
