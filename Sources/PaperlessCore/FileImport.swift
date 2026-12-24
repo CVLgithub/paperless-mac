@@ -358,7 +358,7 @@ public enum ImportText {
     }
 
     /// `„a.pdf“, „b.pdf“ und 3 weitere`
-    private static func list(_ names: [String]) -> String {
+    static func list(_ names: [String]) -> String {
         let quoted = names.map { "„\($0)“" }
         switch quoted.count {
         case 0, 1: return quoted.first ?? ""
