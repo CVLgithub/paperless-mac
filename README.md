@@ -19,6 +19,7 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 ### Upload (Drag-In), Drag-Out & Massenaktionen (Bulk)
 - **Globales Drag-In & Upload-Dialog (`⌘U`):** PDFs, Bilder oder Textdateien direkt ins App-Fenster ziehen (mit schwebendem Glas-Overlay) oder über den „Hochladen“-Button mit optionalen Metadaten (Titel, Datum, Korrespondent, Typ, Speicherpfad, ASN, Tags) hochladen.
 - **Herausziehen (Drag-Out):** Echte lokale `file://`-Dateien für Finder, Mail und Browser-Upload-Felder (mit automatischem Hintergrund-Vorladen & `NSFilePromiseProvider`-Fallback).
+- **Vorschau mit der Leertaste (Quick Look):** Im Raster und in der Liste zeigt die Leertaste das markierte Dokument im Vorschaufenster von macOS, die Pfeiltasten blättern weiter. Sind im Auswahlmodus Dokumente angehakt, zeigt sie genau diese. Auch als „Vorschau“ im Kontextmenü.
 - **Auswahlmodus & schwebende Glas-Bulk-Leiste:** In Raster- & Listenansicht umschaltbar (*Auswählen / Fertig*); unterstützt Tags hinzufügen/entfernen, Korrespondent, Dokumenttyp, Speicherpfad, Drehen (90°/180°/270°), Neu verarbeiten (OCR), Zusammenführen (mit Reihenfolge, Name und Vorschau), Als Versionen zusammenführen und in Papierkorb verschieben.
 
 ### Vollständige Dokument-Detailansicht, Versionen & PDF-Werkzeuge
@@ -59,7 +60,8 @@ Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst d
 - `⌥⌘G` — Glas-Effekte (`NSVisualEffectView`) im Live-Vergleich ein- oder ausschalten
 - `⇧⌘H` / `⇧⌘I` / `⇧⌘A` — Startseite / Posteingang / Alle Dokumente
 - `⇧⌘K` / `⇧⌘T` — Studium Kalender / Termine
-- `Esc` — Detailansicht oder Auswahlmodus schließen
+- `Leertaste` — Vorschau des markierten Dokuments öffnen oder schließen; `Eingabetaste` öffnet es, im Auswahlmodus hakt sie es an
+- `Esc` — Vorschau, Detailansicht oder Auswahlmodus schließen
 
 ## Download & erster Start (Gatekeeper-Hinweis)
 1. Öffne im GitHub-Repository den Reiter **Actions** → wähle den neuesten grünen **Build & Test macOS 10.15 PaperlessMac**-Lauf auf dem Branch `feat/full-app-catalina` → lade das Artefakt **`PaperlessMac-macos10.15-x86_64`** herunter.
