@@ -40,6 +40,8 @@ public struct PageSwipe {
     private var x = 0.0
     private var y = 0.0
     private var way: [(time: Double, x: Double)] = []
+    /// Points per second to the right at the moment the fingers left. The page goes on with it.
+    public private(set) var speed = 0.0
 
     public init() {}
 
@@ -56,6 +58,7 @@ public struct PageSwipe {
             axis = .open
             x = 0
             y = 0
+            speed = 0
             way = [(time, 0)]
             return phase == .resting ? .wait : move(dx, dy, at: time)
         case .moved:
@@ -66,7 +69,8 @@ public struct PageSwipe {
                 return .scroll
             }
             x += dx
-            return phase == .ended && isTurn(at: time, width: width) ? .turn(x < 0 ? 1 : -1) : .settle
+            speed = lastSpeed(at: time)
+            return phase == .ended && isTurn(width: width) ? .turn(x < 0 ? 1 : -1) : .settle
         }
     }
 
@@ -86,17 +90,15 @@ public struct PageSwipe {
     }
 
     /// Far enough, or fast enough to get there.
-    private func isTurn(at time: Double, width: Double) -> Bool {
-        guard abs(x) >= Self.shortest, let first = way.first else { return false }
-        let former = way.last { $0.time <= time - Self.flickTime } ?? first
-        let speed = (x - former.x) / max(time - former.time, 0.02)
+    private func isTurn(width: Double) -> Bool {
+        guard abs(x) >= Self.shortest else { return false }
         let goal = x + speed * 0.15
         return goal * x > 0 && abs(goal) >= min(max(width * 0.18, 60), 160)
     }
 
-    /// The page follows ever more slowly and never further than `limit`.
-    public static func resisted(_ way: Double, limit: Double = 140) -> Double {
-        way * limit / (abs(way) + limit)
+    private func lastSpeed(at time: Double) -> Double {
+        guard let former = way.last(where: { $0.time <= time - Self.flickTime }) ?? way.first else { return 0 }
+        return (x - former.x) / max(time - former.time, 0.02)
     }
 }
 

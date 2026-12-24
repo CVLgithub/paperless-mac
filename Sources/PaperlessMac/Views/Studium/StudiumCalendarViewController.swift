@@ -24,22 +24,14 @@ final class StudiumCalendarViewController: NSViewController {
     private var isLoadingAround = false
     private var aroundGeneration = 0
 
-    /// Everything the grid is drawn from, apart from the selection.
-    private struct GridContent: Equatable {
-        let view: StudiumCalendarView
-        let days: CalendarMemory.Days
-        let today: String
-        let events: [StudiumEvent]
-        let documents: [StudiumUnassignedDocument]
-    }
-    private var shownGrid: GridContent?
-    private var gridScrollView: NSScrollView?
-    /// Several views can stand for one event, for example over more than one day.
-    private var eventViews: [Int: [CalendarEventTile]] = [:]
-    /// Rows above the scrolling part and the scroller they have to leave room for (K4).
-    private var headRows: [CalendarGridRowView] = []
-    private var scrollingRow: CalendarGridRowView?
-    private var monthCells: [CalendarMonthDayCell] = []
+    /// Everything that is built: the page shown and, hidden, the ones a gesture or click can lead to.
+    private var pages: [CalendarGridPage] = []
+    private var shownPage: CalendarGridPage?
+    private var lastDirection = 1
+    /// When the pages for the next gesture are built.
+    private var preparation: (work: DispatchWorkItem, time: DispatchTime)?
+    /// The size they were built for.
+    private var preparedSize = NSSize.zero
 
     // Layout & Header UI
     private let rootStack = NSStackView()
@@ -220,7 +212,7 @@ final class StudiumCalendarViewController: NSViewController {
     }
 
     private func isGridShowing(_ days: CalendarMemory.Days) -> Bool {
-        shownGrid.map { $0.view == calendarView && $0.days == days } ?? false
+        shownPage.map { $0.content.view == calendarView && $0.content.days == days } ?? false
     }
 
     private func showKnownDays(updatesPanel: Bool = false) {
@@ -235,6 +227,7 @@ final class StudiumCalendarViewController: NSViewController {
             }
         }
         showCalendarGrid()
+        prepareSoon()
     }
 
     /// A failed request keeps what is shown, so data of the former account has to go right away,
@@ -250,6 +243,8 @@ final class StudiumCalendarViewController: NSViewController {
         errorBanner.setIsHidden(true)
         selectEvent(nil)
         showCalendarGrid()
+        calendarBodyHost.letGo()
+        forgetPages { $0 !== shownPage }
     }
 
     // MARK: - Setup UI
@@ -315,8 +310,20 @@ final class StudiumCalendarViewController: NSViewController {
 
         calendarBodyHost.translatesAutoresizingMaskIntoConstraints = false
         calendarCard.addSubview(calendarBodyHost)
-        calendarBodyHost.onTurn = { [weak self] in self?.step($0) }
-        calendarBodyHost.onChangeView = { [weak self] in self?.changeView(to: $0, at: $1) }
+        calendarBodyHost.onTurn = { [weak self] direction in
+            guard let self = self else { return }
+            self.step(direction)
+            // The page has to be in its place before it begins to move.
+            self.view.layoutSubtreeIfNeeded()
+            self.prepareSoon(after: 0.05)
+        }
+        calendarBodyHost.onChangeView = { [weak self] in
+            self?.changeView(to: $0, at: $1)
+            self?.view.layoutSubtreeIfNeeded()
+        }
+        calendarBodyHost.onPinch = { [weak self] in self?.prepareOtherView(at: $0) }
+        calendarBodyHost.pageBeside = { [weak self] in self?.pageBeside($0) }
+        calendarBodyHost.onHide = { [weak self] in self?.prepareSoon(after: 2) }
 
         eventPanel.isHidden = true
         eventPanel.translatesAutoresizingMaskIntoConstraints = false
@@ -386,6 +393,7 @@ final class StudiumCalendarViewController: NSViewController {
 
     /// To the week or month before or after.
     func step(_ direction: Int) {
+        lastDirection = direction
         anchorDate = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: direction)
         refresh()
     }
@@ -397,8 +405,9 @@ final class StudiumCalendarViewController: NSViewController {
     }
 
     private func day(at place: NSPoint) -> Date? {
-        guard let clip = gridScrollView?.contentView, clip.bounds.contains(clip.convert(place, from: nil)) else { return nil }
-        return monthCells.first { $0.bounds.contains($0.convert(place, from: nil)) }?.date
+        guard let page = shownPage, let clip = page.scrollView?.contentView,
+              clip.bounds.contains(clip.convert(place, from: nil)) else { return nil }
+        return page.monthCells.first { $0.bounds.contains($0.convert(place, from: nil)) }?.date
     }
 
     @objc private func refreshClicked() {
@@ -425,6 +434,7 @@ final class StudiumCalendarViewController: NSViewController {
     override func viewDidLayout() {
         super.viewDidLayout()
         placeEventPanel()
+        if calendarBodyHost.bounds.size != preparedSize { prepareSoon() }
     }
 
     /// In a narrow window seven days next to the panel could not be read, so it covers some of them.
@@ -450,7 +460,7 @@ final class StudiumCalendarViewController: NSViewController {
         }
         guard formerID != selectedEventID else { return }
         for id in [formerID, selectedEventID].compactMap({ $0 }) {
-            eventViews[id]?.forEach { $0.isSelected = id == selectedEventID }
+            shownPage?.eventViews[id]?.forEach { $0.isSelected = id == selectedEventID }
         }
     }
 
@@ -465,82 +475,125 @@ final class StudiumCalendarViewController: NSViewController {
         showCalendarGrid()
     }
 
-    // MARK: - Grid Rendering
+    // MARK: - Pages
 
-    /// Builds the grid only if it would look different.
+    /// Shows another page only if it would look different.
     private func showCalendarGrid() {
-        let content = GridContent(
+        let content = CalendarGridPage.Content(
             view: calendarView,
             days: visibleDays,
             today: StudiumLogic.toDateKey(Date()),
             events: events,
             documents: unassignedDocuments
         )
-        guard content != shownGrid else { return }
-        let formerPosition = shownGrid?.view == content.view
-            ? gridScrollView?.contentView.bounds.origin.y ?? 0
-            : 0
-        shownGrid = content
-        rebuildCalendarGrid()
-
-        guard formerPosition > 0, let scrollView = gridScrollView else { return }
-        calendarBodyHost.layoutSubtreeIfNeeded()
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: formerPosition))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
+        let former = shownPage
+        guard content != former?.content else { return }
+        let isSameView = former?.content.view == content.view
+        let formerPosition = isSameView ? former?.position ?? 0 : 0
+        let new = page(with: content, around: anchorDate)
+        shownPage = new
+        calendarBodyHost.show(new, goesOn: isSameView && former?.content.days == content.days)
+        new.select(selectedEventID)
+        new.scroll(to: formerPosition)
     }
 
-    private func rebuildCalendarGrid() {
-        for sub in calendarBodyHost.subviews {
-            sub.removeFromSuperview()
+    /// The page that was built before, or a new one.
+    private func page(with content: CalendarGridPage.Content, around date: Date) -> CalendarGridPage {
+        if let page = pages.first(where: { $0.content == content }) { return page }
+        let page = CalendarGridPage(content)
+        switch content.view {
+        case .week: buildWeek(on: page, around: date)
+        case .month: buildMonth(on: page, around: date)
         }
-        eventViews = [:]
-        headRows = []
-        scrollingRow = nil
-        monthCells = []
-        gridScrollView = nil
-
-        let gridView: NSView
-        switch calendarView {
-        case .week:
-            gridView = buildWeekView()
-        case .month:
-            gridView = buildMonthView()
-        }
-
-        gridView.translatesAutoresizingMaskIntoConstraints = false
-        calendarBodyHost.addSubview(gridView)
-        NSLayoutConstraint.activate([
-            gridView.topAnchor.constraint(equalTo: calendarBodyHost.topAnchor),
-            gridView.leadingAnchor.constraint(equalTo: calendarBodyHost.leadingAnchor),
-            gridView.trailingAnchor.constraint(equalTo: calendarBodyHost.trailingAnchor),
-            gridView.bottomAnchor.constraint(equalTo: calendarBodyHost.bottomAnchor)
-        ])
-        followScroller()
+        page.followScroller()
+        pages.append(page)
+        return page
     }
 
-    /// K4: a scroller that is always visible takes its width from the scrolling part only. The rows
-    /// above give up the same width, so the columns stay on top of each other.
-    private func followScroller() {
-        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
-        guard let clip = gridScrollView?.contentView else { return }
-        clip.postsFrameChangedNotifications = true
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(scrollerDidChange), name: NSView.frameDidChangeNotification, object: clip
+    /// What is known of the days around `date`.
+    private func content(of view: StudiumCalendarView, around date: Date) -> CalendarGridPage.Content {
+        let days = StudiumLogic.visibleDays(view: view, date: date)
+        let known = memory.content(of: days)
+        return CalendarGridPage.Content(
+            view: view, days: days, today: StudiumLogic.toDateKey(Date()),
+            events: known.events, documents: known.unassignedDocuments
         )
-        scrollerDidChange()
     }
 
-    @objc private func scrollerDidChange() {
-        guard let scrollView = gridScrollView else { return }
-        let width = max(0, scrollView.bounds.width - scrollView.contentView.frame.maxX)
-        headRows.forEach { $0.trailingInset = width }
+    /// The fingers begin to pull this page into view.
+    private func pageBeside(_ direction: Int) -> CalendarPage? {
+        let date = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: direction)
+        let page = self.page(with: content(of: calendarView, around: date), around: date)
+        calendarBodyHost.keep(page)
+        page.select(selectedEventID)
+        page.scroll(to: shownPage?.position ?? 0)
+        return page
+    }
+
+    /// Two fingers begin to pinch. Only now it is known which week they may open.
+    private func prepareOtherView(at place: NSPoint) {
+        let other: StudiumCalendarView = calendarView == .week ? .month : .week
+        let date = other == .week ? day(at: place) ?? anchorDate : anchorDate
+        calendarBodyHost.keep(page(with: content(of: other, around: date), around: date))
+    }
+
+    /// Builds the pages the next gesture can lead to as soon as nothing moves under the fingers.
+    private func prepareSoon(after delay: TimeInterval = 0.3) {
+        let time = DispatchTime.now() + delay
+        if let former = preparation {
+            guard time < former.time else { return }
+            former.work.cancel()
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.preparation = nil
+            self?.prepareNextPage()
+        }
+        preparation = (work, time)
+        DispatchQueue.main.asyncAfter(deadline: time, execute: work)
+    }
+
+    /// One page at a time, so that clicks and keys never wait for more than one.
+    private func prepareNextPage() {
+        // Out of sight, the pages would only take memory.
+        guard view.window != nil, !view.isHiddenOrHasHiddenAncestor else { return forgetPages { $0 !== shownPage } }
+        guard !calendarBodyHost.isInUse, !view.inLiveResize else { return prepareSoon() }
+        preparedSize = calendarBodyHost.bounds.size
+        guard !calendarBodyHost.bounds.isEmpty else { return }
+
+        let wanted = datesAround().map { (content: content(of: $0.view, around: $0.date), date: $0.date) }
+        forgetPages { page in
+            page !== shownPage && page.isHidden && !wanted.contains { $0.content == page.content }
+        }
+        // Days that are not known yet follow as soon as they are loaded.
+        guard let next = wanted.first(where: { item in
+            memory.knows(item.content.days)
+                && !pages.contains { $0.content == item.content && calendarBodyHost.isKept($0) }
+        }) else { return }
+        let page = self.page(with: next.content, around: next.date)
+        calendarBodyHost.keep(page)
+        // A page that is just leaving keeps its size until it is gone.
+        prepareSoon(after: calendarBodyHost.isKept(page) ? 0.05 : 0.3)
+    }
+
+    /// Where one gesture can lead, the likeliest first.
+    private func datesAround() -> [(view: StudiumCalendarView, date: Date)] {
+        let beside = [lastDirection, -lastDirection].map {
+            (view: calendarView, date: StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: $0))
+        }
+        return beside + [(view: calendarView == .week ? .month : .week, date: anchorDate)]
+    }
+
+    private func forgetPages(where isForgotten: (CalendarGridPage) -> Bool) {
+        pages.filter(isForgotten).forEach { $0.removeFromSuperview() }
+        pages.removeAll(where: isForgotten)
     }
 
     /// For the check in CI: do the columns of all rows have the same edges?
     var areColumnsAligned: Bool {
         view.layoutSubtreeIfNeeded()
-        guard let edges = scrollingRow?.columnEdges(in: calendarBodyHost), edges.count == 7 else { return false }
-        return headRows.allSatisfy { row in
+        guard let page = shownPage, let edges = page.scrollingRow?.columnEdges(in: calendarBodyHost),
+              edges.count == 7 else { return false }
+        return page.headRows.allSatisfy { row in
             let own = row.columnEdges(in: calendarBodyHost)
             return own.count == 7 && zip(own, edges).allSatisfy { abs($0 - $1) <= 1 }
         }
@@ -548,7 +601,7 @@ final class StudiumCalendarViewController: NSViewController {
 
     /// For the check in CI: takes room for a scroller that is always visible.
     func setDemoScrollerWidth(_ width: CGFloat) {
-        guard let scrollView = gridScrollView else { return }
+        guard let scrollView = shownPage?.scrollView else { return }
         scrollView.contentView.setFrameSize(NSSize(
             width: scrollView.bounds.width - width, height: scrollView.contentView.frame.height
         ))
@@ -556,7 +609,7 @@ final class StudiumCalendarViewController: NSViewController {
 
     var areEventsTidy: Bool {
         view.layoutSubtreeIfNeeded()
-        let tiles = eventViews.values.flatMap { $0 }
+        let tiles = shownPage?.eventViews.values.flatMap { $0 } ?? []
         return !tiles.isEmpty && tiles.allSatisfy { $0.isTidy } && header.isTitleComplete && viewModeControl.areSegmentsTidy
     }
 
@@ -565,6 +618,34 @@ final class StudiumCalendarViewController: NSViewController {
         calendarView = view
         updateViewModeControl()
         refresh()
+    }
+
+    /// For the check in CI: what is built ahead, and what is seen.
+    var demoPages: (ready: Int, visible: Int) {
+        (pages.filter { $0 !== shownPage && calendarBodyHost.isKept($0) }.count, pages.filter { !$0.isHidden }.count)
+    }
+
+    func startDemoTurn() { calendarBodyHost.startDemoTurn() }
+
+    /// For the check in CI: milliseconds for which the screen stands still when the fingers let go, with
+    /// the next page ready and without.
+    func demoTurnTimes(_ view: StudiumCalendarView) -> (ready: Double, built: Double) {
+        showForDemo(view)
+        func turn(_ direction: Int, isReady: Bool) -> Double {
+            calendarBodyHost.letGo()
+            forgetPages { $0 !== shownPage }
+            if isReady { _ = pageBeside(direction) }
+            self.view.layoutSubtreeIfNeeded()
+            self.view.displayIfNeeded()
+            let start = CACurrentMediaTime()
+            calendarBodyHost.onTurn?(direction)
+            self.view.displayIfNeeded()
+            return (CACurrentMediaTime() - start) * 1000
+        }
+        func median(isReady: Bool) -> Double {
+            [1, -1, -1, 1, 1, -1, -1, 1, 1].map { turn($0, isReady: isReady) }.sorted()[4]
+        }
+        return (median(isReady: true), median(isReady: false))
     }
 
     /// For the check in CI: fingers on the trackpad, from the event to the days on screen. Leaves the
@@ -582,7 +663,7 @@ final class StudiumCalendarViewController: NSViewController {
                     wheel1: isMoving ? y : 0, wheel2: isMoving ? x : 0, wheel3: 0
                 ) else { continue }
                 event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
-                if let event = NSEvent(cgEvent: event) { gridScrollView?.scrollWheel(with: event) }
+                if let event = NSEvent(cgEvent: event) { shownPage?.scrollView?.scrollWheel(with: event) }
             }
         }
         func pinch(by magnification: Double, at place: NSPoint) {
@@ -599,6 +680,11 @@ final class StudiumCalendarViewController: NSViewController {
         showForDemo(.week, date: day)
         move(x: -30, y: 0)
         check("next week", .week, StudiumLogic.addDays(day, days: 7))
+        // Both weeks go on from where the fingers have pulled them: 300 points to the left.
+        let starts = calendarBodyHost.demoStarts, width = Double(calendarBodyHost.bounds.width)
+        if !Motion.isReduced, starts.count != 2 || abs(starts[0] - (width - 300)) > 1 || abs(starts[1] + 300) > 1 {
+            failures.append("jump at the turn: \(starts) of \(width)")
+        }
         move(x: 30, y: 0)
         check("week before", .week, day)
         move(x: 0, y: -30)
@@ -608,7 +694,7 @@ final class StudiumCalendarViewController: NSViewController {
         pinch(by: -0.3, at: .zero)
         check("month", .month, day)
         view.layoutSubtreeIfNeeded()
-        if let cell = monthCells.dropFirst(8).first {
+        if let cell = shownPage?.monthCells.dropFirst(8).first {
             pinch(by: 0.3, at: cell.convert(NSPoint(x: cell.bounds.midX, y: cell.bounds.midY), to: nil))
             check("week of the day under the fingers", .week, cell.date)
         } else {
@@ -618,32 +704,27 @@ final class StudiumCalendarViewController: NSViewController {
         return failures
     }
 
-    private func register(_ views: [(id: Int, view: CalendarEventTile)]) {
-        for entry in views {
-            eventViews[entry.id, default: []].append(entry.view)
-        }
-    }
+    // MARK: - Grid Rendering
 
-    private func buildWeekView() -> NSView {
-        let days = StudiumLogic.weekDays(anchorDate)
-        let todayKey = StudiumLogic.toDateKey(Date())
-        let eventsByDay = StudiumLogic.groupEventsByDay(events)
-        let docsByDay = StudiumLogic.groupDocumentsByDay(unassignedDocuments)
+    private func buildWeek(on page: CalendarGridPage, around date: Date) {
+        let days = StudiumLogic.weekDays(date)
+        let todayKey = page.content.today
+        let eventsByDay = StudiumLogic.groupEventsByDay(page.content.events)
+        let docsByDay = StudiumLogic.groupDocumentsByDay(page.content.documents)
 
-        let weekContainer = NSView()
         let vStack = NSStackView()
         vStack.orientation = .vertical
         vStack.alignment = .leading
         vStack.spacing = 0
         vStack.detachesHiddenViews = true
         vStack.translatesAutoresizingMaskIntoConstraints = false
-        weekContainer.addSubview(vStack)
+        page.addSubview(vStack)
 
         NSLayoutConstraint.activate([
-            vStack.topAnchor.constraint(equalTo: weekContainer.topAnchor),
-            vStack.leadingAnchor.constraint(equalTo: weekContainer.leadingAnchor),
-            vStack.trailingAnchor.constraint(equalTo: weekContainer.trailingAnchor),
-            vStack.bottomAnchor.constraint(equalTo: weekContainer.bottomAnchor)
+            vStack.topAnchor.constraint(equalTo: page.topAnchor),
+            vStack.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            vStack.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            vStack.bottomAnchor.constraint(equalTo: page.bottomAnchor)
         ])
 
         let gutterWidth: CGFloat = 48
@@ -654,7 +735,7 @@ final class StudiumCalendarViewController: NSViewController {
         vStack.addArrangedSubview(dayHeaderRow)
         dayHeaderRow.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
         dayHeaderRow.heightAnchor.constraint(equalToConstant: 37).isActive = true
-        headRows.append(dayHeaderRow)
+        page.headRows.append(dayHeaderRow)
 
         let cal = Calendar.current
         for (idx, day) in days.enumerated() {
@@ -683,7 +764,7 @@ final class StudiumCalendarViewController: NSViewController {
             allDayRow.translatesAutoresizingMaskIntoConstraints = false
             vStack.addArrangedSubview(allDayRow)
             allDayRow.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
-            headRows.append(allDayRow)
+            page.headRows.append(allDayRow)
 
             for dayEvents in allDayPerDay {
                 let stack = NSStackView()
@@ -698,7 +779,7 @@ final class StudiumCalendarViewController: NSViewController {
                     ) { [weak self] in
                         self?.selectEvent(ev)
                     }
-                    register([(id: ev.id, view: chip)])
+                    page.register([(id: ev.id, view: chip)])
                     stack.addArrangedSubview(chip)
                     chip.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -6).isActive = true
                 }
@@ -716,7 +797,7 @@ final class StudiumCalendarViewController: NSViewController {
             docsRow.translatesAutoresizingMaskIntoConstraints = false
             vStack.addArrangedSubview(docsRow)
             docsRow.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
-            headRows.append(docsRow)
+            page.headRows.append(docsRow)
 
             for dayDocs in docsPerDay {
                 let stack = NSStackView()
@@ -756,7 +837,7 @@ final class StudiumCalendarViewController: NSViewController {
         timeScroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         timeScroll.translatesAutoresizingMaskIntoConstraints = false
         vStack.addArrangedSubview(timeScroll)
-        gridScrollView = timeScroll
+        page.scrollView = timeScroll
         timeScroll.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
 
         let docView = StudiumFlippedView()
@@ -766,7 +847,7 @@ final class StudiumCalendarViewController: NSViewController {
         let gridRow = CalendarGridRowView(gutterWidth: gutterWidth, showBottomBorder: false)
         gridRow.translatesAutoresizingMaskIntoConstraints = false
         docView.addSubview(gridRow)
-        scrollingRow = gridRow
+        page.scrollingRow = gridRow
 
         let hourGutter = CalendarHourGutterView(
             startHour: StudiumLogic.gridStartHour,
@@ -788,7 +869,7 @@ final class StudiumCalendarViewController: NSViewController {
             ) { [weak self] ev in
                 self?.selectEvent(ev)
             }
-            register(colView.eventViews)
+            page.register(colView.eventViews)
             gridRow.addColumnView(colView)
         }
 
@@ -804,30 +885,27 @@ final class StudiumCalendarViewController: NSViewController {
             gridRow.trailingAnchor.constraint(equalTo: docView.trailingAnchor),
             gridRow.heightAnchor.constraint(equalToConstant: gridHeight)
         ])
-
-        return weekContainer
     }
 
-    private func buildMonthView() -> NSView {
-        let weeks = StudiumLogic.monthGrid(anchorDate)
-        let todayKey = StudiumLogic.toDateKey(Date())
-        let currentMonth = Calendar.current.component(.month, from: anchorDate)
-        let eventsByDay = StudiumLogic.groupEventsByDay(events)
-        let docsByDay = StudiumLogic.groupDocumentsByDay(unassignedDocuments)
+    private func buildMonth(on page: CalendarGridPage, around date: Date) {
+        let weeks = StudiumLogic.monthGrid(date)
+        let todayKey = page.content.today
+        let currentMonth = Calendar.current.component(.month, from: date)
+        let eventsByDay = StudiumLogic.groupEventsByDay(page.content.events)
+        let docsByDay = StudiumLogic.groupDocumentsByDay(page.content.documents)
 
-        let container = NSView()
         let vStack = NSStackView()
         vStack.orientation = .vertical
         vStack.alignment = .leading
         vStack.spacing = 0
         vStack.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(vStack)
+        page.addSubview(vStack)
 
         NSLayoutConstraint.activate([
-            vStack.topAnchor.constraint(equalTo: container.topAnchor),
-            vStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            vStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            vStack.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            vStack.topAnchor.constraint(equalTo: page.topAnchor),
+            vStack.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            vStack.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            vStack.bottomAnchor.constraint(equalTo: page.bottomAnchor)
         ])
 
         // Weekday header
@@ -836,7 +914,7 @@ final class StudiumCalendarViewController: NSViewController {
         vStack.addArrangedSubview(headRow)
         headRow.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
         headRow.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        headRows.append(headRow)
+        page.headRows.append(headRow)
 
         for wd in StudiumLogic.weekdaysShort {
             headRow.addColumnView(CalendarWeekdayCell(name: wd))
@@ -852,7 +930,7 @@ final class StudiumCalendarViewController: NSViewController {
         scroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         vStack.addArrangedSubview(scroll)
-        gridScrollView = scroll
+        page.scrollView = scroll
         scroll.widthAnchor.constraint(equalTo: vStack.widthAnchor).isActive = true
 
         let docView = StudiumFlippedView()
@@ -887,7 +965,7 @@ final class StudiumCalendarViewController: NSViewController {
 
         for week in weeks {
             let weekRow = CalendarGridRowView(gutterWidth: 0, showBottomBorder: false)
-            scrollingRow = scrollingRow ?? weekRow
+            page.scrollingRow = page.scrollingRow ?? weekRow
             weekRow.translatesAutoresizingMaskIntoConstraints = false
             weeksStack.addArrangedSubview(weekRow)
             weekRow.widthAnchor.constraint(equalTo: weeksStack.widthAnchor).isActive = true
@@ -915,13 +993,81 @@ final class StudiumCalendarViewController: NSViewController {
                     },
                     onOpenDocumentID: onOpenDocumentID
                 )
-                register(cell.eventViews)
-                monthCells.append(cell)
+                page.register(cell.eventViews)
+                page.monthCells.append(cell)
                 weekRow.addColumnView(cell)
             }
         }
+    }
+}
 
-        return container
+// MARK: - A Week or a Month
+
+private final class CalendarGridPage: CalendarPage {
+    /// Everything it is drawn from, apart from the selection.
+    struct Content: Equatable {
+        let view: StudiumCalendarView
+        let days: CalendarMemory.Days
+        let today: String
+        let events: [StudiumEvent]
+        let documents: [StudiumUnassignedDocument]
+    }
+
+    let content: Content
+    var scrollView: NSScrollView?
+    /// Several views can stand for one event, for example over more than one day.
+    private(set) var eventViews: [Int: [CalendarEventTile]] = [:]
+    /// Rows above the scrolling part, which leave room for its scroller (K4).
+    var headRows: [CalendarGridRowView] = []
+    var scrollingRow: CalendarGridRowView?
+    var monthCells: [CalendarMonthDayCell] = []
+
+    init(_ content: Content) {
+        self.content = content
+        super.init()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func register(_ views: [(id: Int, view: CalendarEventTile)]) {
+        for entry in views {
+            eventViews[entry.id, default: []].append(entry.view)
+        }
+    }
+
+    func select(_ selectedID: Int?) {
+        for (id, tiles) in eventViews {
+            tiles.forEach { $0.isSelected = id == selectedID }
+        }
+    }
+
+    /// Points from the top.
+    var position: CGFloat { scrollView?.contentView.bounds.origin.y ?? 0 }
+
+    func scroll(to position: CGFloat) {
+        guard position != self.position, let scrollView = scrollView else { return }
+        superview?.layoutSubtreeIfNeeded()
+        let clip = scrollView.contentView
+        let lowest = max(0, (scrollView.documentView?.frame.height ?? 0) - clip.bounds.height)
+        clip.scroll(to: NSPoint(x: 0, y: min(max(0, position), lowest)))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    /// K4: a scroller that is always visible takes its width from the scrolling part only. The rows
+    /// above give up the same width, so the columns stay on top of each other.
+    func followScroller() {
+        guard let clip = scrollView?.contentView else { return }
+        clip.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrollerDidChange), name: NSView.frameDidChangeNotification, object: clip
+        )
+        scrollerDidChange()
+    }
+
+    @objc private func scrollerDidChange() {
+        guard let scrollView = scrollView else { return }
+        let width = max(0, scrollView.bounds.width - scrollView.contentView.frame.maxX)
+        headRows.forEach { $0.trailingInset = width }
     }
 }
 

@@ -24,6 +24,9 @@ public struct Spring: Equatable {
     public var stiffness: Double { frequency * frequency }
     public var friction: Double { 2 * damping * frequency }
 
+    /// The fastest start, in ways per second, that does not carry a movement visibly past its goal.
+    public var calmStart: Double { damping * frequency }
+
     private var frequency: Double { 2 * .pi / response }
     private var swing: Double { frequency * max(1 - damping * damping, 1e-6).squareRoot() }
 
@@ -108,6 +111,18 @@ public struct SpringRun: Equatable {
         return SpringRun(
             from: visible, to: goal, speed: min(topSpeed, max(-topSpeed, along)), start: time, spring: spring
         )
+    }
+
+    /// Goes on with the speed of the fingers that let go, in units per second. However fast they were, it
+    /// does not shoot past the goal.
+    public static func thrown(
+        _ velocity: [Double], visible: [Double], to goal: [Double], at time: Double, spring: Spring
+    ) -> SpringRun {
+        let way = zip(visible, goal).map { $1 - $0 }
+        let length = way.reduce(0) { $0 + $1 * $1 }
+        let along = length > 0 ? zip(velocity, way).reduce(0) { $0 + $1.0 * $1.1 } / length : 0
+        let top = spring.calmStart
+        return SpringRun(from: visible, to: goal, speed: min(top, max(-top, along)), start: time, spring: spring)
     }
 }
 
