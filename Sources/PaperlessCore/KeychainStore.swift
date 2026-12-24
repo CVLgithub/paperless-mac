@@ -90,6 +90,7 @@ public final class AppPreferences {
         static let displayMode = "paperless.displayMode"
         static let appearance = "paperless.appearance"
         static let pdfTextSize = "paperless.pdfTextSize"
+        static let pdfTwoPages = "paperless.pdfTwoPages"
     }
 
     private let defaults: UserDefaults
@@ -159,5 +160,11 @@ public final class AppPreferences {
             return PDFTextNote.allowedSizes.contains(stored) ? stored : PDFTextNote.defaultSize
         }
         set { defaults.set(newValue, forKey: Keys.pdfTextSize) }
+    }
+
+    /// Two pages side by side in every document.
+    public var pdfTwoPages: Bool {
+        get { defaults.bool(forKey: Keys.pdfTwoPages) }
+        set { defaults.set(newValue, forKey: Keys.pdfTwoPages) }
     }
 }
