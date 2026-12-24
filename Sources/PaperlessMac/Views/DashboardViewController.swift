@@ -19,6 +19,8 @@ final class DashboardViewController: NSViewController {
     private let refreshButton = PillIconButton(icon: .refresh, title: nil, style: .surface)
     private let allDocsButton = PillIconButton(icon: .files, title: "Alle Dokumente", style: .surface)
     private let viewsButton = PillIconButton(icon: .sliders, title: "Ansichten", style: .surface)
+    /// Only if there is something to do.
+    let inboxButton = PillIconButton(icon: .inbox, title: "Posteingang abarbeiten", style: .primary)
 
     let figures = DashboardFigureStrip()
 
@@ -72,6 +74,8 @@ final class DashboardViewController: NSViewController {
         static let figuresGap: CGFloat = 24
         /// Cards with many badges use some of it.
         static let sectionGap: CGFloat = 30
+        /// Narrower pages have no room for all buttons with their whole titles.
+        static let fullTitleWidth: CGFloat = 780
         /// Rows this close to the visible part get their cards before they are scrolled into view.
         static let nearby: CGFloat = 300
     }
@@ -154,6 +158,8 @@ final class DashboardViewController: NSViewController {
         allDocsButton.toolTip = "Alle Dokumente öffnen"
         viewsButton.action = #selector(manageViewsClicked)
         viewsButton.toolTip = "Gespeicherte Ansichten verwalten"
+        inboxButton.action = #selector(inboxClicked)
+        inboxButton.toolTip = "Das erste Dokument im Posteingang öffnen"
         for button in headerButtons {
             button.target = self
             button.setAccessibilityLabel(button.toolTip)
@@ -173,7 +179,7 @@ final class DashboardViewController: NSViewController {
         refresh()
     }
 
-    private var headerButtons: [PillIconButton] { [refreshButton, allDocsButton, viewsButton] }
+    private var headerButtons: [PillIconButton] { [inboxButton, refreshButton, allDocsButton, viewsButton] }
 
     // MARK: - Layout
 
@@ -193,7 +199,8 @@ final class DashboardViewController: NSViewController {
         var y = Metrics.top
 
         var right = left + width
-        for button in headerButtons.reversed() {
+        inboxButton.setTitle(width < Metrics.fullTitleWidth ? "Abarbeiten" : "Posteingang abarbeiten")
+        for button in headerButtons.reversed() where !button.isHidden {
             let size = button.intrinsicContentSize
             button.frame = page.roundedToPixels(NSRect(
                 x: right - size.width, y: y + 4, width: size.width, height: size.height
@@ -276,6 +283,7 @@ final class DashboardViewController: NSViewController {
         ]))
 
         updateOpened()
+        inboxButton.setIsHidden(state.inboxCount < 1 || state.inboxTags.ids.isEmpty)
         updateViewSections(views)
 
         let recent = Array(state.documents.prefix(DashboardSectionView.documentLimit))
@@ -476,6 +484,10 @@ final class DashboardViewController: NSViewController {
 
     @objc private func manageViewsClicked() {
         onNavigate(.manage(.savedViews))
+    }
+
+    @objc private func inboxClicked() {
+        state.inbox.start()
     }
 }
 

@@ -1,5 +1,6 @@
 import AppKit
 import PaperlessCore
+import Quartz
 
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     let state: AppState
@@ -34,6 +35,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         onOpenDocument: { [weak self] doc in self?.state.openDocumentDetail(doc) },
         onPreviewDocument: { [weak self] doc in self?.openPreviewWindow(for: doc) },
         onExportDocument: { [weak self] doc in self?.exportDocument(doc) }
+    )
+    private lazy var quickLook = QuickLookController(
+        state: state, window: window, source: { [weak self] in self?.quickLookSource }
     )
     private lazy var bulkActionBar = BulkActionBarView(
         state: state,
@@ -119,6 +123,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // Active Modal Sheet Controllers
     private var activeLoginController: LoginWindowController?
 
+    var isSigningIn: Bool { activeLoginController != nil }
+
+    private(set) lazy var importer = FileImporter(state: state, host: self)
+    private var openDecisions = 0
+    /// The account may change or the app may end in a moment.
+    var isLeaving: Bool { openDecisions > 0 }
+
     private var isShowingUnauthorizedAlert = false
     /// The user wants to sign in again later, to go on with unsaved changes first.
     private var postponedLogin: PaperlessSession?
@@ -158,6 +169,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
 
         window.onEscapeKey = { [weak self] in
+            if self?.quickLook.close() == true { return true }
             if let state = self?.state, state.openDocument != nil {
                 // What floats above the document goes first.
                 if state.isInspectorFloating && state.isInspectorOpen {
@@ -173,6 +185,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             return false
         }
+        window.requestor = { [weak self] in self?.importer.requestor(forSendType: $0, returnType: $1) }
         window.onNavigateBack = { [weak self] in self?.state.goBack() }
         window.onNavigateForward = { [weak self] in self?.state.goForward() }
 
@@ -401,12 +414,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let view: NSView
         if mode == .grid {
             view = gridVC.view
+            gridVC.quickLook = quickLook
             gridVC.onScrollOffsetChanged = { [weak self] offset in
                 guard self?.state.displayMode == .grid else { return }
                 self?.positionFilterBar(forScrollOffset: offset)
             }
         } else {
             view = listVC.view
+            listVC.quickLook = quickLook
             listVC.onScrollOffsetChanged = { [weak self] offset in
                 guard self?.state.displayMode == .list else { return }
                 self?.positionFilterBar(forScrollOffset: offset)
@@ -509,6 +524,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func observeState() {
+        state.inbox.onEnding = { [weak self] in self?.tellInboxEnding($0) }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(stateDidChange),
@@ -575,9 +591,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
 
-    /// Typed or drawn in any window but not on the server yet, or an original still to be deleted.
+    /// Typed or drawn in any window but not on the server yet, an original still to be deleted, or a scan the
+    /// server has not made a document of yet.
     private var hasOpenWork: Bool {
-        hasOpenInput || state.pendingOriginalDeletions > 0
+        hasOpenInput || state.pendingOriginalDeletions > 0 || importer.hasOpenUploads
     }
 
     private var hasOpenInput: Bool {
@@ -594,6 +611,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// new login. `completion` gets `true` if nothing is left to lose; it runs later if something has to
     /// be saved first.
     func confirmLeaving(completion: @escaping (Bool) -> Void) {
+        openDecisions += 1
+        let completion: (Bool) -> Void = { [weak self] mayLeave in
+            completion(mayLeave)
+            guard let self = self else { return }
+            self.openDecisions -= 1
+            self.importer.offerSoon()
+        }
         // The PDF windows come first: saving there takes a moment, and only the form of the main
         // window forgets its changes as soon as they are discarded.
         PreviewWindowManager.shared.confirmDiscardingChanges { [weak self] isResolved in
@@ -642,6 +666,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         detailVC.saveCurrentDocument()
     }
 
+    /// The page of the open document, as long as no other window has the keyboard.
+    var pageForKeys: DocumentDetailViewController? {
+        state.openDocument != nil && pageViews[.detail] != nil && window?.isKeyWindow == true ? detailVC : nil
+    }
+
+    private func tellInboxEnding(_ ending: InboxEnding) {
+        let question = ConfirmDialog.Question(
+            title: ending.title, message: ending.message, confirmTitle: ending.offer?.title ?? "Fertig",
+            cancelTitle: ending.offer == nil ? nil : "Fertig", icon: .checkCircle
+        )
+        ConfirmDialog.ask(question, in: window) { [weak self] answer in
+            if answer == .confirm, let offer = ending.offer { self?.state.inbox.accept(offer) }
+        }
+    }
+
     /// Buttons in the header that belong to the open document (D9).
     private func perform(_ action: DetailAction, from button: NSView) {
         guard let document = state.openDocument, pageViews[.detail] != nil else { return }
@@ -655,6 +694,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func openPreviewWindow(for document: PaperlessDocument) {
         PreviewWindowManager.shared.open(document: document, state: state)
     }
+
+    // MARK: - Quick Look
+
+    private var quickLookSource: QuickLookSource? {
+        guard currentPage == .documents, documentViews[state.displayMode] != nil else { return nil }
+        return state.displayMode == .grid ? gridVC : listVC
+    }
+
+    // The one place in the app that controls the window: it is behind everything that can have the focus.
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { quickLook.canTakeControl(of: panel) }
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { quickLook.beginControl(of: panel) }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { quickLook.endControl(of: panel) }
 
     private func updateCompactModes() {
         let sidebar = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
@@ -725,7 +776,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private static let topBarIgnores: StateChange = [.badges, .trash, .counters, .studium]
     private static let documentsIgnore: StateChange = [.tasks, .uploads, .trash, .counters, .studium]
     private static let detailIgnores: StateChange = [
-        .selection, .listStatus, .badges, .counters, .tasks, .uploads, .trash, .versionInbox
+        .selection, .listStatus, .badges, .tasks, .uploads, .trash, .versionInbox
     ]
     private static let otherPagesIgnore: StateChange = [.selection, .badges, .uploads, .versionInbox]
     /// Its cards show badges.
@@ -769,6 +820,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             break
         }
         refreshStudiumPage(page)
+        quickLook.listDidChange()
 
         let title = (state.openDocument?.displayTitle ?? state.pageTitle) + " — Paperless"
         if window?.title != title { window?.title = title }
@@ -860,8 +912,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func presentUploadDialog(initialURLs: [URL] = []) {
-        guard let window = window else { return }
-        UploadDialogController(state: state, initialURLs: initialURLs).present(from: window)
+        importer.show(ImportDelivery(files: initialURLs.map { ImportFile(url: $0) }))
     }
 
     func presentSaveViewDialog() {
@@ -1616,7 +1667,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Lets the window server take a picture: PDFKit draws in layers that `cacheDisplay` cannot see.
-    private static func capture(_ arguments: [String], to file: URL) {
+    static func capture(_ arguments: [String], to file: URL) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         process.arguments = ["-x"] + arguments + [file.path]
@@ -2626,6 +2677,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 check("nothing left to delete", self.state.pendingOriginalDeletions == 0 && !self.state.isSelectionMode)
             }
         ]
+        steps += importer.demoSteps(
+            in: window, showLogin: { self.presentLoginSheet(showsCancel: true) },
+            check: { check($0, $1, $2) }, capture: capture, press: press
+        )
 
         func run(_ index: Int) {
             guard index < steps.count else {
@@ -2847,6 +2902,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
+    private func inboxDemoViews(snap: @escaping (String) -> Void) -> InboxDemoCheck.Views {
+        InboxDemoCheck.Views(
+            page: { self.detailVC }, startButton: { self.dashboardVC.inboxButton }, bulkBar: { self.bulkActionBar }, snap: snap
+        )
+    }
+
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
         guard let window = window else {
             completion(false)
@@ -3002,7 +3063,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                         let areKeysRight = self.checkHistoryKeys()
                                                                                         print("Keys for back and forward: \(areKeysRight ? "ok" : "WRONG")")
                                                                                         self.checkGlass(outputDirectory: outputDirectory, snap: snap) { glassRight in
-                                                                                            completion(isRight && step7Right && areKeysRight && glassRight)
+                                                                                            QuickLookDemoCheck(
+                                                                                                state: self.state, window: window, quickLook: self.quickLook,
+                                                                                                outputDirectory: outputDirectory
+                                                                                            ).run { quickLookRight in
+                                                                                                InboxDemoCheck(
+                                                                                                    state: self.state, window: window,
+                                                                                                    views: self.inboxDemoViews(snap: snap),
+                                                                                                    outputDirectory: outputDirectory
+                                                                                                ).run { inboxRight in
+                                                                                                    completion(
+                                                                                                        isRight && step7Right && areKeysRight && glassRight
+                                                                                                            && quickLookRight && inboxRight
+                                                                                                    )
+                                                                                                }
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }
@@ -3188,6 +3263,8 @@ private final class EscHandlingWindow: NSWindow {
     var onEscapeKey: (() -> Bool)?
     var onNavigateBack: (() -> Void)?
     var onNavigateForward: (() -> Void)?
+    /// Who takes what an iPhone or iPad scans or photographs.
+    var requestor: ((NSPasteboard.PasteboardType?, NSPasteboard.PasteboardType?) -> Any?)?
     /// CI runners have small displays; screenshots still need the real window size.
     var ignoresScreenBounds = false
 
@@ -3205,6 +3282,17 @@ private final class EscHandlingWindow: NSWindow {
             }
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func validRequestor(
+        forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?
+    ) -> Any? {
+        // The menu of the menu bar is meant, not the context menus of documents: those get devices, too, if they can.
+        let event = NSApp.currentEvent
+        let isContextMenu = event?.type == .rightMouseDown
+            || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)
+        return (isContextMenu ? nil : requestor?(sendType, returnType))
+            ?? super.validRequestor(forSendType: sendType, returnType: returnType)
     }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
@@ -3230,7 +3318,8 @@ private final class EscHandlingWindow: NSWindow {
     override func performZoom(_ sender: Any?) { zoom(sender) }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53, onEscapeKey?() == true {
+        // Held down, the key that has closed Quick Look must not close the next thing as well.
+        if event.keyCode == 53, event.isARepeat || onEscapeKey?() == true {
             return
         }
         super.keyDown(with: event)

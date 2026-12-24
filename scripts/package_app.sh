@@ -30,6 +30,10 @@ rm -rf "${ICONSET_DIR}"
 APP_VERSION="${APP_VERSION:-1.0.0}"
 APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-5}"
 
+# Document types: "Open with" and the Dock. The rank "Alternate" leaves the usual apps the default ones.
+# Services: without the empty context the entry has to be switched on in the system settings first. There is no
+# NSPortName, because AppKit picks the name of the port by itself (see FileImporter.registerService).
+# Imported types: Catalina does not know WebP and Markdown by itself.
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,6 +43,30 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <string>de</string>
     <key>CFBundleDisplayName</key>
     <string>Paperless</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Dokument</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.adobe.pdf</string>
+                <string>public.png</string>
+                <string>public.jpeg</string>
+                <string>public.tiff</string>
+                <string>com.compuserve.gif</string>
+                <string>org.webmproject.webp</string>
+                <string>public.plain-text</string>
+                <string>org.openxmlformats.wordprocessingml.document</string>
+                <string>org.openxmlformats.spreadsheetml.sheet</string>
+                <string>org.oasis-open.opendocument.text</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleExecutable</key>
     <string>PaperlessMac</string>
     <key>CFBundleIconFile</key>
@@ -63,9 +91,76 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>In Paperless hochladen</string>
+            </dict>
+            <key>NSMessage</key>
+            <string>uploadToPaperless</string>
+            <key>NSRequiredContext</key>
+            <dict/>
+            <key>NSSendFileTypes</key>
+            <array>
+                <string>com.adobe.pdf</string>
+                <string>public.png</string>
+                <string>public.jpeg</string>
+                <string>public.tiff</string>
+                <string>com.compuserve.gif</string>
+                <string>org.webmproject.webp</string>
+                <string>public.plain-text</string>
+                <string>org.openxmlformats.wordprocessingml.document</string>
+                <string>org.openxmlformats.spreadsheetml.sheet</string>
+                <string>org.oasis-open.opendocument.text</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.image</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>WebP-Bild</string>
+            <key>UTTypeIdentifier</key>
+            <string>org.webmproject.webp</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>webp</string>
+                </array>
+                <key>public.mime-type</key>
+                <string>image/webp</string>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.plain-text</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Markdown-Dokument</string>
+            <key>UTTypeIdentifier</key>
+            <string>net.daringfireball.markdown</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>md</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
 </dict>
 </plist>
 EOF
+plutil -lint "${APP_BUNDLE}/Contents/Info.plist"
 
 echo "=== Ad-hoc codesign ==="
 codesign --force --deep --sign - "${APP_BUNDLE}"

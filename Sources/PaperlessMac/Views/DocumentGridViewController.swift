@@ -34,7 +34,10 @@ final class DocumentGridViewController: NSViewController,
     private var hasScrolledToInitialTop = false
     private var emptyStateCenterYConstraint: NSLayoutConstraint?
     private var simulatedHoverDocID: Int?
+    /// An arrow key moves the mark, which picks nothing in selection mode.
+    private var isMovingMark = false
 
+    weak var quickLook: QuickLookController?
     var contentScrollView: NSScrollView { scrollView }
     var onScrollOffsetChanged: ((CGFloat) -> Void)?
     var currentScrollOffset: CGFloat { scrollView.contentView.bounds.origin.y + topContentInset }
@@ -76,9 +79,8 @@ final class DocumentGridViewController: NSViewController,
             forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
             withIdentifier: Self.headerID
         )
-        collectionView.onEnterOrSpace = { [weak self] in
-            self?.openSelectedDocument()
-        }
+        collectionView.onReturn = { [weak self] in self?.openSelectedDocument() }
+        collectionView.onSpace = { [weak self] in self?.quickLook?.toggle() }
         // A click on a card that is marked already would not count as a new choice.
         collectionView.onMouseDown = { [weak self] in
             guard let self = self, self.state.isSelectionMode else { return }
@@ -292,6 +294,7 @@ final class DocumentGridViewController: NSViewController,
             onExport: { [weak self] in self?.onExportDocument(doc) },
             onToggleSelect: { [weak self] in self?.state.toggleDocumentSelection(doc.id) }
         )
+        card.onQuickLook = { [weak self] in self?.quickLook?.show(doc) }
         if let hoverID = simulatedHoverDocID {
             card.setSimulatedHover(doc.id == hoverID)
         }
@@ -451,13 +454,17 @@ final class DocumentGridViewController: NSViewController,
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
         if let first = indexPaths.first, let doc = document(at: first) {
             if state.isSelectionMode {
-                // The arrow keys only move on; Space and Return pick the document.
-                if NSApp.currentEvent?.type == .keyDown { return }
+                // The arrow keys only move on; Return picks the document.
+                if isMovingMark || NSApp.currentEvent?.type == .keyDown {
+                    quickLook?.markDidMove(to: doc.id)
+                    return
+                }
                 collectionView.deselectItems(at: indexPaths)
                 state.toggleDocumentSelection(doc.id)
                 return
             }
             DragFileManager.shared.prefetchInBackground(document: doc, state: state)
+            quickLook?.markDidMove(to: doc.id)
         }
     }
 
@@ -470,8 +477,47 @@ final class DocumentGridViewController: NSViewController,
     }
 }
 
+extension DocumentGridViewController: QuickLookSource {
+    var markedDocumentID: Int? { collectionView.selectionIndexPaths.first.flatMap { document(at: $0)?.id } }
+
+    func mark(documentID: Int) {
+        for (section, group) in groups.enumerated() {
+            guard let item = group.documents.firstIndex(where: { $0.id == documentID }) else { continue }
+            let indexPath = IndexPath(item: item, section: section)
+            collectionView.selectionIndexPaths = [indexPath]
+            if let frame = collectionView.layoutAttributesForItem(at: indexPath)?.frame {
+                scrollView.reveal(
+                    frame, topCover: RedesignTheme.topbarHeight + 12, bottomCover: state.isSelectionMode ? 84 : 12
+                )
+            }
+            return
+        }
+    }
+
+    func moveMark(with event: NSEvent) -> Bool {
+        isMovingMark = true
+        collectionView.keyDown(with: event)
+        isMovingMark = false
+        return true
+    }
+
+    func pressReturn() { openSelectedDocument() }
+
+    func focus() { view.window?.makeFirstResponder(collectionView) }
+
+    func pageView(ofDocument id: Int) -> NSView? {
+        for indexPath in collectionView.indexPathsForVisibleItems() {
+            if let card = collectionView.item(at: indexPath) as? DocumentCardItem, card.shownDocumentID == id {
+                return card.pageView
+            }
+        }
+        return nil
+    }
+}
+
 private final class KeyHandlingCollectionView: NSCollectionView {
-    var onEnterOrSpace: (() -> Void)?
+    var onReturn: (() -> Void)?
+    var onSpace: (() -> Void)?
     var onMouseDown: (() -> Void)?
 
     override func mouseDown(with event: NSEvent) {
@@ -480,11 +526,11 @@ private final class KeyHandlingCollectionView: NSCollectionView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 49 {
-            onEnterOrSpace?()
-            return
+        switch event.keyCode {
+        case 36: onReturn?()
+        case 49: if !event.isARepeat { onSpace?() }
+        default: super.keyDown(with: event)
         }
-        super.keyDown(with: event)
     }
 }
 
@@ -593,6 +639,8 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var onPreview: (() -> Void)?
     private var onExport: (() -> Void)?
     private var onToggleSelect: (() -> Void)?
+    /// Where it is missing, as on the start page, the context menu has no „Vorschau“.
+    var onQuickLook: (() -> Void)?
     private var cachedTitleMeasure: (title: String, maxWidth: CGFloat, size: NSSize)?
     private var isHovered = false
     private var isSimulatedHover = false
@@ -601,6 +649,9 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var isBulkChecked: Bool { shown?.isChecked == true && !isOnDashboard }
     private var isSelecting: Bool { shown?.isSelectionMode == true && !isOnDashboard }
     var shownDocumentID: Int? { shown?.documentID }
+
+    /// The first page with what lies on it.
+    var pageView: NSView { sheetView }
 
     /// The first page as it is seen, or nothing if the card is out of sight.
     var sheetFrameInWindow: NSRect? {
@@ -1103,6 +1154,7 @@ final class DocumentCardItem: NSCollectionViewItem {
         let openItem = NSMenuItem(title: "PDF öffnen", action: #selector(ctxOpen), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
+        if onQuickLook != nil { menu.addItem(.quickLook(target: self, action: #selector(ctxQuickLook))) }
 
         let previewItem = NSMenuItem(title: "In eigenem Fenster öffnen", action: #selector(ctxPreview), keyEquivalent: "")
         previewItem.target = self
@@ -1131,6 +1183,9 @@ final class DocumentCardItem: NSCollectionViewItem {
 
         menu.addItem(.separator())
 
+        if state?.inbox.canTakeOut(doc) == true {
+            menu.addItem(.takeOutOfInbox(target: self, action: #selector(ctxTakeOutOfInbox)))
+        }
         let trashItem = NSMenuItem(title: "In Papierkorb verschieben", action: #selector(ctxMoveToTrash), keyEquivalent: "")
         trashItem.target = self
         menu.addItem(trashItem)
@@ -1139,9 +1194,14 @@ final class DocumentCardItem: NSCollectionViewItem {
     }
 
     @objc private func ctxOpen() { onOpen?() }
+    @objc private func ctxQuickLook() { onQuickLook?() }
     @objc private func ctxPreview() { onPreview?() }
     @objc private func ctxToggleSelect() { onToggleSelect?() }
     @objc private func ctxExport() { onExport?() }
+
+    @objc private func ctxTakeOutOfInbox() {
+        if let doc = document { state?.inbox.takeOut(doc) }
+    }
 
     @objc private func ctxMoveToTrash() {
         guard let doc = document, let state = state else { return }

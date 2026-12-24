@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var glassMenuItem: NSMenuItem?
     private var gridMenuItem: NSMenuItem?
     private var listMenuItem: NSMenuItem?
+    /// Opened with the app, before there was a window.
+    private var filesAtStart: [URL] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMainMenu()
@@ -75,13 +77,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             refresh: { [state] completion in state.refreshAfterReturn(completion: completion) }
         )
         syncMenuStates()
+        controller.importer.receive(filesAtStart)
+        filesAtStart = []
+        controller.importer.registerService()
+    }
+
+    /// "Open with" and files dropped on the icon in the Dock. The first ones come before the app has finished
+    /// its start.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        // AppKit may also take a path among the arguments for a file to open. Runs that make pictures or
+        // measure must not end up with a dialog.
+        let automaticRuns = ["--benchmark", "--benchmark-editor", "--render-demo-screenshots"]
+        guard !automaticRuns.contains(where: { argumentValue(after: $0) != nil }) else { return }
+        if let controller = mainWindowController {
+            controller.importer.receiveAndShow(urls)
+        } else {
+            filesAtStart += urls
+        }
     }
 
     /// What was written for an upload that ended together with the app. It contains documents.
     private func removeLeftUploads() {
         let manager = FileManager.default, folder = manager.temporaryDirectory
         let left = ((try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { file in
-            ["paperless-upload-", "paperless-merge-"].contains { file.lastPathComponent.hasPrefix($0) }
+            ["paperless-upload-", "paperless-merge-", ImportFolder.prefix].contains { file.lastPathComponent.hasPrefix($0) }
         }
         guard !left.isEmpty else { return }
         DispatchQueue.global(qos: .utility).async { left.forEach { try? manager.removeItem(at: $0) } }
@@ -111,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         var reply: NSApplication.TerminateReply?
         var isWaiting = false
         guard let controller = mainWindowController else { return .terminateNow }
+        guard controller.importer.mayQuit() else { return .terminateCancel }
         controller.confirmLeaving { mayQuit in
             if isWaiting {
                 sender.reply(toApplicationShouldTerminate: mayQuit)
@@ -174,7 +194,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: "Ablage")
         fileMenu.addItem(withTitle: "Dokumente hochladen…", action: #selector(uploadDocuments), keyEquivalent: "u")
+        // AppKit gives it its title and the devices nearby.
+        let scanItem = NSMenuItem(title: "Vom iPhone oder iPad scannen", action: nil, keyEquivalent: "")
+        scanItem.identifier = NSMenuItem.importFromDeviceIdentifier
+        fileMenu.addItem(scanItem)
         fileMenu.addItem(withTitle: "Sichern", action: #selector(saveCurrentDocument), keyEquivalent: "s")
+        fileMenu.addItem(withTitle: "Erledigt und nächstes öffnen", action: #selector(finishInboxDocument), keyEquivalent: "\r")
+        let skipItem = NSMenuItem(title: "Überspringen", action: #selector(skipInboxDocument), keyEquivalent: "\r")
+        skipItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(skipItem)
         fileMenu.addItem(withTitle: "PDF exportieren…", action: #selector(exportCurrentDocument), keyEquivalent: "e")
         fileMenu.addItem(withTitle: "Drucken…", action: #selector(printCurrentDocument), keyEquivalent: "p")
         fileMenu.addItem(.separator())
@@ -320,6 +348,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(saveCurrentDocument):
             if let preview = activePreviewController { return preview.canSave }
             return hasOpenDocument && (mainWindowController?.canSaveCurrentDocument == true) && !isBlocked
+        case #selector(finishInboxDocument), #selector(skipInboxDocument):
+            return mainWindowController?.pageForKeys?.canGoOnInInbox == true && !isBlocked
         case #selector(exportCurrentDocument):
             if let preview = activePreviewController { return preview.canExport }
             return hasOpenDocument && !isBlocked
@@ -388,6 +418,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         mainWindowController?.saveCurrentDocument()
     }
+    @objc private func finishInboxDocument() { mainWindowController?.pageForKeys?.finishInboxDocument() }
+    @objc private func skipInboxDocument() { mainWindowController?.pageForKeys?.skipInboxDocument() }
     @objc private func printCurrentDocument() {
         if let preview = activePreviewController {
             preview.printDocument()

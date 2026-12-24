@@ -471,6 +471,14 @@ final class DocumentEmptyStateView: NSView {
         if let error = state.errorMessage, !error.isEmpty {
             return Content(title: "Dokumente konnten nicht geladen werden", subtitle: error, canRetry: true)
         }
+        if InboxScope(state.listRequest, inbox: state.inboxTags) == .inbox {
+            let ending = state.inbox.endingOfShownList
+            return Content(
+                title: ending?.title ?? "Posteingang leer",
+                subtitle: ending?.message ?? "Hier liegt gerade nichts, um das du dich kümmern musst.",
+                canRetry: false
+            )
+        }
         return Content(
             title: "Keine Dokumente gefunden",
             subtitle: "Passe Suche oder Filter an, um Dokumente anzuzeigen.",
