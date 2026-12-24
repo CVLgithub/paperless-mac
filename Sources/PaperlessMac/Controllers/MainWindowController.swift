@@ -2708,6 +2708,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
+    private func checkSelection(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window, let drop = rootView.documentDrop else { return completion(false) }
+        SelectionDemoCheck(
+            state: state, window: window,
+            views: SelectionDemoCheck.Views(sidebar: sidebarVC, drop: drop, bulkBar: bulkActionBar, snap: snap),
+            outputDirectory: outputDirectory
+        ).run(completion: completion)
+    }
+
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
         guard let window = window else {
             completion(false)
@@ -2870,10 +2881,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                                 views: self.inboxDemoViews(snap: snap),
                                                                                                 outputDirectory: outputDirectory
                                                                                             ).run { inboxRight in
-                                                                                                completion(
-                                                                                                    isRight && step7Right && areKeysRight && glassRight
-                                                                                                        && quickLookRight && inboxRight
-                                                                                                )
+                                                                                                let areAllRight = isRight && step7Right && areKeysRight
+                                                                                                    && glassRight && quickLookRight && inboxRight
+                                                                                                self.checkSelection(outputDirectory: outputDirectory, snap: snap) {
+                                                                                                    completion(areAllRight && $0)
+                                                                                                }
                                                                                             }
                                                                                         }
                                                                                     }

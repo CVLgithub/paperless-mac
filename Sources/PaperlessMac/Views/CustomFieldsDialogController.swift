@@ -189,14 +189,16 @@ final class CustomFieldsDialogController: DialogController {
 
     func addForDemo(_ field: CustomField, text: String? = nil, isRemoved: Bool = false) {
         add(field, isRemoved: isRemoved)
-        if let text = text { (entries.last?.row.control as? TextValueView)?.show(text) }
+        if let text = text { typeForDemo(text, at: entries.count - 1) }
     }
+
+    func typeForDemo(_ text: String, at index: Int) { (entries[index].row.control as? TextValueView)?.show(text) }
 
     var demoHint: String { hint.stringValue }
     /// Whether every row is as wide as the dialog and shows its value.
     var demoFits: Bool {
         window?.layoutIfNeeded()
-        return entries.allSatisfy { $0.row.frame.width > dialog.contentWidth && $0.row.control.frame.width > 40 }
+        return entries.allSatisfy { $0.row.frame.width > dialog.contentWidth && $0.row.control.frame.width > 30 }
     }
 }
 

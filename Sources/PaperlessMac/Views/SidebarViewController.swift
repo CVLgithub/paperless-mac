@@ -771,8 +771,8 @@ extension SidebarViewController {
     /// - Parameter point: In the window.
     /// - Returns: What would happen if they were dropped now.
     func dragMoves(to point: NSPoint) -> SidebarDrop? {
-        var visit = drag ?? DragVisit()
         let now = ProcessInfo.processInfo.systemUptime
+        var visit = drag ?? DragVisit(lastMove: now)
         let isInside = view.bounds.contains(view.convert(point, from: nil))
         if isInside, !state.isSidebarCollapsed { scrollForDrag(at: point, after: min(0.1, now - visit.lastMove)) }
         visit.lastMove = now
@@ -836,11 +836,19 @@ extension SidebarViewController {
         }
     }
 
-    /// For the check of the demo: the middle of a row in the window, scrolled into sight.
+    /// For the check of the demo: the middle of a row in the window, or of the closed section that holds it.
     func demoPlace(of destination: SidebarDestination) -> NSPoint? {
-        guard let index = rows.firstIndex(where: { $0.key == .nav(destination) }) else { return nil }
-        tableView.scrollRowToVisible(index)
+        let section: SectionKind
+        switch destination {
+        case .correspondent: section = .correspondents
+        case .documentType: section = .documentTypes
+        default: section = .tags
+        }
+        guard let index = rows.firstIndex(where: { $0.key == .nav(destination) })
+            ?? rows.firstIndex(where: { $0.key == .header(section) }) else { return nil }
         let frame = tableView.rect(ofRow: index)
+        // Not at the edge, where the list moves on.
+        tableView.scrollToVisible(frame.insetBy(dx: 0, dy: -Self.scrollEdge))
         return tableView.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
     }
 
