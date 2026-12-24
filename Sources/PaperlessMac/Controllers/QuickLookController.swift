@@ -171,10 +171,11 @@ final class QuickLookController: NSObject {
 
     /// Call after the grid or the list shows what the state holds.
     func listDidChange() {
-        guard let former = model else { return }
+        guard let former = model else { return hideWithoutList() }
         guard let source = source(), state.destination == destination else {
             close()
-            return
+            finish()
+            return hideWithoutList()
         }
         let formerDocument = documents.first { $0.id == former.currentID }
         documents = listedDocuments
@@ -193,6 +194,14 @@ final class QuickLookController: NSObject {
             let files = DragFileManager.shared
             if files.cacheURL(for: old) != files.cacheURL(for: new) { load(keepingContent: true) }
         }
+    }
+
+    /// When a page goes, the window may lose its controller before anybody here hears about it. Then it would
+    /// stay in front of a page it has nothing to show of.
+    private func hideWithoutList() {
+        guard source() == nil, QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(),
+              panel.isVisible else { return }
+        panel.orderOut(nil)
     }
 
     private var currentDocument: PaperlessDocument? {

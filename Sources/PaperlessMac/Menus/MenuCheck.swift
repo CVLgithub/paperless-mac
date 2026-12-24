@@ -49,7 +49,9 @@ extension MainWindowController {
             opening()
         }
         func titles(_ menu: NSMenu?) -> [String] {
-            menu.map { $0.items.filter { !$0.isSeparatorItem }.map { $0.title } } ?? []
+            guard let menu = menu else { return [] }
+            if menu !== bar { open(menu) }
+            return menu.items.filter { !$0.isSeparatorItem }.map { $0.title }
         }
 
         let steps: [() -> Void] = [
@@ -75,7 +77,8 @@ extension MainWindowController {
                             var modifiers = item.keyEquivalentModifierMask
                             if letter != item.keyEquivalent { modifiers.insert(.shift) }
                             let key = "\(modifiers.rawValue) \(letter)"
-                            check("same keys:", keys[key] == nil, "\(item.title) and \(keys[key] ?? "")")
+                            // AppKit adds some items of its own, and one of them twice.
+                            check("same keys:", keys[key] == nil || keys[key] == item.title, "\(item.title) and \(keys[key] ?? "")")
                             keys[key] = item.title
                         }
                         if let submenu = item.submenu, submenu !== NSApp.servicesMenu { walk(submenu) }

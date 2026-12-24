@@ -117,7 +117,8 @@ final class QuickLookDemoCheck {
                 self.state.selectDestination(.tasks)
             }),
             (1.2, {
-                self.check("another page closes it", self.panel?.isVisible != true && self.quickLook.demoStatus.documentID == nil)
+                self.check("another page closes it", self.panel?.isVisible != true && self.quickLook.demoStatus.documentID == nil,
+                           "\(self.panel?.isVisible == true), \(self.quickLook.demoStatus)")
                 self.state.restoreFromTrash(documentIds: [self.documents[4].id]) { _ in }
             })
         ]
