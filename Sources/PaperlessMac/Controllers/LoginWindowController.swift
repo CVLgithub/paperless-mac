@@ -46,6 +46,8 @@ final class LoginWindowController: NSWindowController {
         panel.title = "Mit Paperless-ngx verbinden"
         panel.isFloatingPanel = false
         panel.hidesOnDeactivate = false
+        // Like every other dialog; the grey of the system would swallow the fields.
+        panel.backgroundColor = RedesignTheme.bgSurface
         super.init(window: panel)
         setupUI()
     }

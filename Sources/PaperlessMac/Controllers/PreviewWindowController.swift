@@ -132,6 +132,8 @@ final class PreviewWindowController: NSWindowController,
     )
     /// While typing goes on, the search waits.
     private static let searchPause: TimeInterval = 0.15
+    /// When the text to search for was last changed.
+    private var lastSearchInput = Date.distantPast
     /// With more matches than this, only those near the pages in view are highlighted.
     private static let mostHighlights = 200
 
@@ -623,8 +625,12 @@ final class PreviewWindowController: NSWindowController,
     }
 
     /// Clicks only reach what is in view.
-    func showPageForDemo(_ index: Int) {
-        if let page = pdfView.document?.page(at: index) { pdfView.go(to: PDFDestination(page: page, at: Self.topLeft(of: page))) }
+    /// - Parameter height: What is to be at the upper edge, in points of the page; without it, its beginning.
+    func showPageForDemo(_ index: Int, from height: CGFloat? = nil) {
+        if let page = pdfView.document?.page(at: index) {
+            let place = height.map { NSPoint(x: 0, y: $0) } ?? Self.topLeft(of: page)
+            pdfView.go(to: PDFDestination(page: page, at: place))
+        }
         pdfView.layoutSubtreeIfNeeded()
     }
 
@@ -2711,7 +2717,8 @@ final class PreviewWindowController: NSWindowController,
 
     // MARK: - Search
 
-    /// Begins after a short pause, so that fast typing makes one search and not one per letter.
+    /// The first letter is searched for at once: PDFKit reads the text of all pages then, which takes by far
+    /// the longest. While typing goes on, a pause makes one search out of many.
     /// - Parameter jumps: `false` keeps the page in view, for searching again after a change.
     private func performSearch(_ rawQuery: String, jumps: Bool = true) {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2722,6 +2729,10 @@ final class PreviewWindowController: NSWindowController,
 
         dropSearch()
         openSearch = (query, jumps)
+        let isFirstInput = Date().timeIntervalSince(lastSearchInput) > 2 * Self.searchPause
+        lastSearchInput = Date()
+        // After a change of the pages, the next one may follow just as quickly.
+        guard !(jumps && isFirstInput) else { return startSearch() }
         let timer = DispatchWorkItem { [weak self] in self?.startSearch() }
         searchTimer = timer
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.searchPause, execute: timer)
