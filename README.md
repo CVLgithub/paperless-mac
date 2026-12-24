@@ -21,6 +21,7 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 - **Aus anderen Apps übernehmen:** Im Finder „Öffnen mit → Paperless“, Dateien auf das Dock-Symbol ziehen, *Dienste → In Paperless hochladen* oder `⌘V` für kopierte Dateien, Bilder und PDFs. Alles landet zuerst im Upload-Dialog, auch wenn die App erst startet oder noch die Anmeldung offen ist.
 - **Vom iPhone oder iPad scannen (Continuity Camera):** Im Upload-Dialog oder im Menü *Ablage*. Bevor ein Scan verloren ginge, fragt die App nach und sichert ihn auf Wunsch auf dem Mac.
 - **Herausziehen (Drag-Out):** Echte lokale `file://`-Dateien für Finder, Mail und Browser-Upload-Felder (mit automatischem Hintergrund-Vorladen & `NSFilePromiseProvider`-Fallback).
+- **Vorschau mit der Leertaste (Quick Look):** Im Raster und in der Liste zeigt die Leertaste das markierte Dokument im Vorschaufenster von macOS, die Pfeiltasten blättern weiter. Sind im Auswahlmodus Dokumente angehakt, zeigt sie genau diese. Auch als „Vorschau“ im Kontextmenü.
 - **Auswahlmodus & schwebende Glas-Bulk-Leiste:** In Raster- & Listenansicht umschaltbar (*Auswählen / Fertig*); unterstützt Tags hinzufügen/entfernen, Korrespondent, Dokumenttyp, Speicherpfad, Drehen (90°/180°/270°), Neu verarbeiten (OCR), Zusammenführen (mit Reihenfolge, Name und Vorschau), Als Versionen zusammenführen und in Papierkorb verschieben.
 
 ### Vollständige Dokument-Detailansicht, Versionen & PDF-Werkzeuge
@@ -62,7 +63,8 @@ Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst d
 - `⌥⌘G` — Glas-Effekte (`NSVisualEffectView`) im Live-Vergleich ein- oder ausschalten
 - `⇧⌘H` / `⇧⌘I` / `⇧⌘A` — Startseite / Posteingang / Alle Dokumente
 - `⇧⌘K` / `⇧⌘T` — Studium Kalender / Termine
-- `Esc` — Detailansicht oder Auswahlmodus schließen
+- `Leertaste` — Vorschau des markierten Dokuments öffnen oder schließen; `Eingabetaste` öffnet es, im Auswahlmodus hakt sie es an
+- `Esc` — Vorschau, Detailansicht oder Auswahlmodus schließen
 
 ## Download & erster Start (Gatekeeper-Hinweis)
 1. Öffne im GitHub-Repository den Reiter **Actions** → wähle den neuesten grünen **Build & Test macOS 10.15 PaperlessMac**-Lauf auf dem Branch `feat/full-app-catalina` → lade das Artefakt **`PaperlessMac-macos10.15-x86_64`** herunter.

@@ -1,5 +1,6 @@
 import AppKit
 import PaperlessCore
+import Quartz
 
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     let state: AppState
@@ -34,6 +35,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         onOpenDocument: { [weak self] doc in self?.state.openDocumentDetail(doc) },
         onPreviewDocument: { [weak self] doc in self?.openPreviewWindow(for: doc) },
         onExportDocument: { [weak self] doc in self?.exportDocument(doc) }
+    )
+    private lazy var quickLook = QuickLookController(
+        state: state, window: window, source: { [weak self] in self?.quickLookSource }
     )
     private lazy var bulkActionBar = BulkActionBarView(
         state: state,
@@ -164,6 +168,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
 
         window.onEscapeKey = { [weak self] in
+            if self?.quickLook.close() == true { return true }
             if let state = self?.state, state.openDocument != nil {
                 // What floats above the document goes first.
                 if state.isInspectorFloating && state.isInspectorOpen {
@@ -398,12 +403,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let view: NSView
         if mode == .grid {
             view = gridVC.view
+            gridVC.quickLook = quickLook
             gridVC.onScrollOffsetChanged = { [weak self] offset in
                 guard self?.state.displayMode == .grid else { return }
                 self?.positionFilterBar(forScrollOffset: offset)
             }
         } else {
             view = listVC.view
+            listVC.quickLook = quickLook
             listVC.onScrollOffsetChanged = { [weak self] offset in
                 guard self?.state.displayMode == .list else { return }
                 self?.positionFilterBar(forScrollOffset: offset)
@@ -660,6 +667,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         PreviewWindowManager.shared.open(document: document, state: state)
     }
 
+    // MARK: - Quick Look
+
+    private var quickLookSource: QuickLookSource? {
+        guard currentPage == .documents, documentViews[state.displayMode] != nil else { return nil }
+        return state.displayMode == .grid ? gridVC : listVC
+    }
+
+    // The one place in the app that controls the window: it is behind everything that can have the focus.
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { quickLook.canTakeControl(of: panel) }
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { quickLook.beginControl(of: panel) }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { quickLook.endControl(of: panel) }
+
     private func updateCompactModes() {
         let sidebar = state.isSidebarCollapsed ? RedesignTheme.sidebarCollapsedWidth : RedesignTheme.sidebarWidth
         let width = (window?.contentView?.bounds.width ?? 0) - sidebar - 2 * RedesignTheme.shellGap
@@ -773,6 +792,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             break
         }
         refreshStudiumPage(page)
+        quickLook.listDidChange()
 
         let title = (state.openDocument?.displayTitle ?? state.pageTitle) + " — Paperless"
         if window?.title != title { window?.title = title }
@@ -1617,7 +1637,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Lets the window server take a picture: PDFKit draws in layers that `cacheDisplay` cannot see.
-    private static func capture(_ arguments: [String], to file: URL) {
+    static func capture(_ arguments: [String], to file: URL) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         process.arguments = ["-x"] + arguments + [file.path]
@@ -2812,7 +2832,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                     let areKeysRight = self.checkHistoryKeys()
                                                                                     print("Keys for back and forward: \(areKeysRight ? "ok" : "WRONG")")
                                                                                     self.checkGlass(outputDirectory: outputDirectory, snap: snap) { glassRight in
-                                                                                        completion(isRight && step7Right && areKeysRight && glassRight)
+                                                                                        QuickLookDemoCheck(
+                                                                                            state: self.state, window: window, quickLook: self.quickLook,
+                                                                                            outputDirectory: outputDirectory
+                                                                                        ).run { quickLookRight in
+                                                                                            completion(
+                                                                                                isRight && step7Right && areKeysRight && glassRight && quickLookRight
+                                                                                            )
+                                                                                        }
                                                                                     }
                                                                                 }
                                                                             }
@@ -3052,7 +3079,8 @@ private final class EscHandlingWindow: NSWindow {
     override func performZoom(_ sender: Any?) { zoom(sender) }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53, onEscapeKey?() == true {
+        // Held down, the key that has closed Quick Look must not close the next thing as well.
+        if event.keyCode == 53, event.isARepeat || onEscapeKey?() == true {
             return
         }
         super.keyDown(with: event)
