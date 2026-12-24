@@ -35,7 +35,7 @@ final class DocumentFieldsTests: XCTestCase {
 
     func testFieldsHaveTheNamesOfTheServer() throws {
         let known = Set(try fullObject().keys)
-        for fields in [DocumentFields.list, .versionInbox, .eventCandidates] {
+        for fields in [DocumentFields.list, .versionInbox, .eventCandidates, .details] {
             let names = fields.parameter.components(separatedBy: ",")
             XCTAssertEqual(Set(names).count, names.count)
             XCTAssertTrue(Set(names).isSubset(of: known), "\(Set(names).subtracting(known))")
@@ -43,6 +43,17 @@ final class DocumentFieldsTests: XCTestCase {
         }
         XCTAssertEqual(DocumentFields.versionInbox.parameter, "id,title,modified,versions")
         XCTAssertEqual(DocumentFields.eventCandidates.parameter, "id,correspondent,document_type,tags,created")
+    }
+
+    /// What can be put back has to be known completely.
+    func testDetailsAreCompleteApartFromTheText() throws {
+        let known = try XCTUnwrap(DocumentDetails(try entry(.details)))
+        var all = try XCTUnwrap(DocumentDetails(try decode(try fullObject())))
+        XCTAssertNotNil(all[.content])
+        all[.content] = nil
+        XCTAssertEqual(known, all)
+        XCTAssertTrue(known.isReadOnly)
+        XCTAssertNil(DocumentDetails(try entry(.list)), "Own fields are unknown there")
     }
 
     /// Whoever adds a property has to decide whether lists need it.

@@ -116,6 +116,9 @@ public struct InboxRun: Equatable {
 
     public mutating func skip(_ id: Int) { skippedIDs.insert(id) }
 
+    /// It is back in the inbox and comes up again.
+    public mutating func reopen(_ id: Int) { doneIDs.remove(id) }
+
     /// Downwards from where the document was, and after the last page once more from the top.
     /// - Parameter list: As it is seen, from top to bottom.
     public func next(after place: InboxPlace, in list: [PaperlessDocument], inbox: InboxTags, hasMore: Bool) -> Step {

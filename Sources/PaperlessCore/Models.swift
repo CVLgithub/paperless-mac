@@ -40,7 +40,7 @@ extension Results: Equatable where T: Equatable {}
 
 // MARK: - Dynamic JSON Value
 
-public enum AnyCodableValue: Codable, Equatable {
+public enum AnyCodableValue: Codable, Equatable, Hashable {
     case string(String)
     case int(Int)
     case double(Double)
