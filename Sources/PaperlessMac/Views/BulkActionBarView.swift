@@ -21,6 +21,7 @@ final class BulkActionBarView: PresentableView {
     private let correspondentButton = BulkActionButton(style: .ghost, icon: .person, title: "Korrespondent")
     private let documentTypeButton = BulkActionButton(style: .ghost, icon: .document, title: "Dokumenttyp")
     private let mergeButton = BulkActionButton(style: .primary, icon: .merge, title: "Zusammenführen")
+    private let downloadButton = BulkActionButton(style: .ghost, icon: .exportFile, title: "Herunterladen")
     private let trashButton = BulkActionButton(style: .danger, icon: .trash, title: "Papierkorb")
     private let moreButton = BulkActionButton(style: .iconCircle, icon: .more, title: nil)
     private let closeButton = BulkActionButton(style: .iconCircle, icon: .close, title: nil)
@@ -43,7 +44,7 @@ final class BulkActionBarView: PresentableView {
 
     /// Narrow windows show the taxonomy actions as icons (their tooltips keep the names).
     func updateCompactMode(availableWidth: CGFloat) {
-        let compact = availableWidth < 920
+        let compact = availableWidth < 960
         for button in [tagsButton, correspondentButton, documentTypeButton] {
             button.showsIconOnly = compact
         }
@@ -55,7 +56,7 @@ final class BulkActionBarView: PresentableView {
 
         let hasSelection = count > 0 && !isBusy
         for button in [
-            tagsButton, correspondentButton, documentTypeButton, moreButton, trashButton
+            tagsButton, correspondentButton, documentTypeButton, moreButton, downloadButton, trashButton
         ] {
             setEnabled(button, hasSelection)
         }
@@ -136,12 +137,18 @@ final class BulkActionBarView: PresentableView {
         mergeButton.action = #selector(mergeClicked)
         contentStack.addArrangedSubview(mergeButton)
 
+        downloadButton.showsIconOnly = true
+        downloadButton.toolTip = "Herunterladen…"
+        downloadButton.target = self
+        downloadButton.action = #selector(downloadClicked)
+        contentStack.addArrangedSubview(downloadButton)
+
         trashButton.toolTip = "In den Papierkorb verschieben"
         trashButton.target = self
         trashButton.action = #selector(trashClicked)
         contentStack.addArrangedSubview(trashButton)
 
-        moreButton.toolTip = "Weitere Aktionen (Posteingang, Speicherpfad, Drehen, OCR, Versionen)"
+        moreButton.toolTip = "Weitere Aktionen (Eigene Felder, Posteingang, Speicherpfad, Drehen, OCR, Versionen)"
         moreButton.setAccessibilityLabel("Weitere Aktionen")
         moreButton.target = self
         moreButton.action = #selector(moreClicked(_:))
@@ -230,20 +237,12 @@ final class BulkActionBarView: PresentableView {
                 let swatch = colorDotImage(NSColor.fromHex(tag.color) ?? RedesignTheme.accent)
 
                 let addItem = makeActionMenuItem(title: tag.name, image: swatch) { [weak self] in
-                    self?.runBulkEdit(
-                        method: .addTag,
-                        parameters: ["tag": .int(tag.id)],
-                        successMessage: "Tag „\(tag.name)“ hinzugefügt."
-                    )
+                    self?.assign(.addTag(tag.id))
                 }
                 addSubmenu.addItem(addItem)
 
                 let removeItem = makeActionMenuItem(title: tag.name, image: swatch) { [weak self] in
-                    self?.runBulkEdit(
-                        method: .removeTag,
-                        parameters: ["tag": .int(tag.id)],
-                        successMessage: "Tag „\(tag.name)“ entfernt."
-                    )
+                    self?.assign(.removeTag(tag.id))
                 }
                 removeSubmenu.addItem(removeItem)
             }
@@ -262,11 +261,7 @@ final class BulkActionBarView: PresentableView {
         menu.autoenablesItems = false
 
         let clearItem = makeActionMenuItem(title: "Kein Korrespondent") { [weak self] in
-            self?.runBulkEdit(
-                method: .setCorrespondent,
-                parameters: ["correspondent": .null],
-                successMessage: "Korrespondent entfernt."
-            )
+            self?.assign(.correspondent(nil))
         }
         menu.addItem(clearItem)
 
@@ -275,11 +270,7 @@ final class BulkActionBarView: PresentableView {
             for corr in state.correspondents {
                 let dot = colorDotImage(RedesignTheme.correspondentColor(for: corr.id))
                 let item = makeActionMenuItem(title: corr.name, image: dot) { [weak self] in
-                    self?.runBulkEdit(
-                        method: .setCorrespondent,
-                        parameters: ["correspondent": .int(corr.id)],
-                        successMessage: "Korrespondent „\(corr.name)“ gesetzt."
-                    )
+                    self?.assign(.correspondent(corr.id))
                 }
                 menu.addItem(item)
             }
@@ -293,11 +284,7 @@ final class BulkActionBarView: PresentableView {
         menu.autoenablesItems = false
 
         let clearItem = makeActionMenuItem(title: "Kein Dokumenttyp") { [weak self] in
-            self?.runBulkEdit(
-                method: .setDocumentType,
-                parameters: ["document_type": .null],
-                successMessage: "Dokumenttyp entfernt."
-            )
+            self?.assign(.documentType(nil))
         }
         menu.addItem(clearItem)
 
@@ -305,11 +292,7 @@ final class BulkActionBarView: PresentableView {
             menu.addItem(NSMenuItem.separator())
             for docType in state.documentTypes {
                 let item = makeActionMenuItem(title: docType.name) { [weak self] in
-                    self?.runBulkEdit(
-                        method: .setDocumentType,
-                        parameters: ["document_type": .int(docType.id)],
-                        successMessage: "Dokumenttyp „\(docType.name)“ gesetzt."
-                    )
+                    self?.assign(.documentType(docType.id))
                 }
                 menu.addItem(item)
             }
@@ -323,11 +306,7 @@ final class BulkActionBarView: PresentableView {
         menu.autoenablesItems = false
 
         let clearItem = makeActionMenuItem(title: "Kein Speicherpfad") { [weak self] in
-            self?.runBulkEdit(
-                method: .setStoragePath,
-                parameters: ["storage_path": .null],
-                successMessage: "Speicherpfad entfernt."
-            )
+            self?.assign(.storagePath(nil))
         }
         menu.addItem(clearItem)
 
@@ -335,11 +314,7 @@ final class BulkActionBarView: PresentableView {
             menu.addItem(NSMenuItem.separator())
             for path in state.storagePaths {
                 let item = makeActionMenuItem(title: path.name) { [weak self] in
-                    self?.runBulkEdit(
-                        method: .setStoragePath,
-                        parameters: ["storage_path": .int(path.id)],
-                        successMessage: "Speicherpfad „\(path.name)“ gesetzt."
-                    )
+                    self?.assign(.storagePath(path.id))
                 }
                 menu.addItem(item)
             }
@@ -354,7 +329,18 @@ final class BulkActionBarView: PresentableView {
     func openMergeDialog() -> MergeDialogController? {
         let documents = state.selectedDocumentsInListOrder
         guard documents.count >= 2 else { return nil }
-        return MergeDialogController.open(documents, state: state, in: hostWindowProvider() ?? window)
+        return MergeDialogController.open(documents, state: state, in: host)
+    }
+
+    private var documentActions: DocumentActions { state.documentActions }
+    private var host: NSWindow? { hostWindowProvider() ?? window }
+
+    @objc private func downloadClicked() {
+        documentActions.download(documentActions.selection, in: host)
+    }
+
+    private func editCustomFields() {
+        documentActions.editCustomFields(of: documentActions.selection, in: host)
     }
 
     @objc private func moreClicked(_ sender: NSButton) {
@@ -362,7 +348,7 @@ final class BulkActionBarView: PresentableView {
         menu.autoenablesItems = false
         let count = state.selectedDocumentIDs.count
 
-        if hasInboxDocuments {
+        if documentActions.canTakeOutOfInbox(documentActions.selection) {
             let inboxIcon = VectorIcons.icon(.inbox, size: 13, template: true)
             menu.addItem(makeActionMenuItem(title: "Aus dem Posteingang nehmen", image: inboxIcon) { [weak self] in
                 self?.takeOutOfInbox()
@@ -370,11 +356,19 @@ final class BulkActionBarView: PresentableView {
             menu.addItem(NSMenuItem.separator())
         }
 
+        let fieldsIcon = VectorIcons.icon(.edit, size: 13, template: true)
+        menu.addItem(makeActionMenuItem(title: "Eigene Felder…", image: fieldsIcon) { [weak self] in self?.editCustomFields() })
+
         // L8: Storage Path moved into the overflow menu.
         let storageRoot = NSMenuItem(title: "Speicherpfad", action: nil, keyEquivalent: "")
         storageRoot.image = VectorIcons.icon(.folder, size: 13, template: true)
         storageRoot.submenu = buildStoragePathSubmenu()
         menu.addItem(storageRoot)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let downloadIcon = VectorIcons.icon(.exportFile, size: 13, template: true)
+        menu.addItem(makeActionMenuItem(title: "Herunterladen…", image: downloadIcon) { [weak self] in self?.downloadClicked() })
 
         menu.addItem(NSMenuItem.separator())
 
@@ -408,69 +402,22 @@ final class BulkActionBarView: PresentableView {
         popupMenu(menu, relativeTo: sender)
     }
 
-    private var hasInboxDocuments: Bool { state.selectedDocumentsInListOrder.contains(where: state.inboxTags.contain) }
-
     func takeOutOfInbox() {
-        let documents = state.selectedDocumentsInListOrder
-        guard hasInboxDocuments else { return }
-        // The server turns down the whole selection because of a single one.
-        if let locked = documents.first(where: { $0.isReadOnly }) {
-            state.showToast("„\(locked.displayTitle)“ darfst du nur ansehen. Nimm es aus der Auswahl.", isError: true)
-            return
-        }
-        let count = documents.filter(state.inboxTags.contain).count
-        runBulkEdit(
-            method: .modifyTags, parameters: state.inboxTags.bulkRemoval,
-            successMessage: count == 1 ? "1 Dokument aus dem Posteingang genommen." : "\(count) Dokumente aus dem Posteingang genommen."
-        )
+        documentActions.takeOutOfInbox(documentActions.selection, onBusy: onBusy)
     }
 
     @objc private func trashClicked() {
-        let count = state.selectedDocumentIDs.count
-        guard count > 0 else { return }
-
-        let plural = count == 1 ? "1 Dokument" : "\(count) Dokumente"
-        ask(ConfirmDialog.Question(
-            title: "In den Papierkorb verschieben?",
-            message: "Möchtest du \(plural) in den Papierkorb verschieben? Du kannst sie dort wiederherstellen.",
-            confirmTitle: "In den Papierkorb", isDestructive: true
-        )) { [weak self] in
-            guard let self = self else { return }
-            self.setBusy(true)
-            let done = "\(plural) in den Papierkorb verschoben."
-            self.state.performBulkDelete(done: done) { [weak self] result in
-                guard let self = self else { return }
-                self.setBusy(false)
-                switch result {
-                case .success:
-                    self.tellAccepted("\(plural) \(count == 1 ? "wird" : "werden") in den Papierkorb verschoben …", done: done)
-                case .failure(let error):
-                    self.state.showToast(error.userMessage, isError: true)
-                }
-            }
-        }
+        documentActions.moveToTrash(documentActions.selection, in: host, asksForOne: true, onBusy: onBusy)
     }
 
     // MARK: - Bulk Execution Helpers
 
-    private func runBulkEdit(
-        method: DocumentBulkEditMethod,
-        parameters: [String: AnyCodableValue],
-        successMessage: String
-    ) {
-        guard !state.selectedDocumentIDs.isEmpty else { return }
-        setBusy(true)
-        state.performBulkEdit(method: method, parameters: parameters, done: successMessage) { [weak self] result in
-            guard let self = self else { return }
-            self.setBusy(false)
-            switch result {
-            case .success:
-                self.tellAccepted("Die Änderung wird übernommen …", done: successMessage)
-            case .failure(let error):
-                self.state.showToast(error.userMessage, isError: true)
-            }
-        }
+    /// By the same rules as the menu of a card.
+    func assign(_ assignment: DocumentAssignment) {
+        documentActions.assign(assignment, to: documentActions.selection, onBusy: onBusy)
     }
+
+    private var onBusy: DocumentActions.BusyHandler { { [weak self] in self?.setBusy($0) } }
 
     private func runBulkRotate(degrees: Int, label: String) {
         let count = state.selectedDocumentIDs.count
@@ -536,7 +483,7 @@ final class BulkActionBarView: PresentableView {
                 self.setBusy(false)
                 switch result {
                 case .success:
-                    self.tellAccepted("Dokumente werden als Versionen zusammengeführt …", done: done)
+                    self.documentActions.tellAccepted("Dokumente werden als Versionen zusammengeführt …", done: done)
                 case .failure(let error):
                     self.state.showToast(error.userMessage, isError: true)
                 }
@@ -546,15 +493,12 @@ final class BulkActionBarView: PresentableView {
 
     // MARK: - Helpers
 
-    /// The server has only accepted the action so far; `AppState` tells when it is done.
-    private func tellAccepted(_ running: String, done: String) {
-        state.showToast(state.isDemoMode ? done : running)
-    }
-
     private func setBusy(_ busy: Bool) {
         isBusy = busy
         refresh()
     }
+
+    var demoCanAct: Bool { !isBusy && trashButton.isEnabled }
 
     /// Oldest first, which is the order of versions.
     private func selectedDocumentsOrdered() -> [(id: Int, title: String)] {
@@ -573,7 +517,7 @@ final class BulkActionBarView: PresentableView {
 
     private func ask(_ question: ConfirmDialog.Question, contents: ConfirmContents? = nil, onConfirm: @escaping () -> Void) {
         let selection = state.selectedDocumentIDs
-        ConfirmDialog.ask(question, contents: contents, in: hostWindowProvider() ?? window) { [state] answer in
+        ConfirmDialog.ask(question, contents: contents, in: host) { [state] answer in
             guard answer == .confirm else { return }
             // The list may have been loaded again: what is no longer in it is no longer selected either.
             guard state.selectedDocumentIDs == selection else {

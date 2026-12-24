@@ -27,4 +27,32 @@ public enum FileReplacement {
         }
         try? manager.removeItem(at: old)
     }
+
+    /// Copies or moves a file into a folder under its own name, or the next free one. Never touches what is there:
+    /// the last step fails if something has got that name in the meantime, and then it takes another one.
+    /// - Parameter file: Deleted if `isTemporary`, whatever happens.
+    /// - Returns: Where it is now.
+    @discardableResult
+    public static func add(
+        _ file: URL, named name: String, to folder: URL, names: inout FreeFileNames, isTemporary: Bool = false
+    ) throws -> URL {
+        let manager = FileManager.default
+        let complete = folder.appendingPathComponent(".\(UUID().uuidString).tmp")
+        defer {
+            try? manager.removeItem(at: complete)
+            if isTemporary { try? manager.removeItem(at: file) }
+        }
+        if isTemporary { try manager.moveItem(at: file, to: complete) } else { try manager.copyItem(at: file, to: complete) }
+        var attempts = 0
+        while true {
+            let destination = folder.appendingPathComponent(names.take(name))
+            do {
+                try manager.moveItem(at: complete, to: destination)
+                return destination
+            } catch {
+                attempts += 1
+                guard attempts < 100, manager.fileExists(atPath: destination.path) else { throw error }
+            }
+        }
+    }
 }

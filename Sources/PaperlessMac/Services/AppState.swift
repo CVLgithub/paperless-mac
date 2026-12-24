@@ -238,6 +238,7 @@ final class AppState {
     private var savedViewByID: [Int: SavedView] = [:]
     private(set) var inboxTags = InboxTags([])
     private(set) lazy var inbox = InboxWork(state: self)
+    private(set) lazy var documentActions = DocumentActions(state: self)
 
     // Active Navigation & Filters
     private(set) var destination: SidebarDestination = .allDocuments
@@ -656,6 +657,12 @@ final class AppState {
     func hasPermission(_ codename: String) -> Bool {
         guard let settings = uiSettings, settings.user.isSuperuser != true else { return true }
         return settings.permissions.contains { $0 == codename || $0.hasSuffix("." + codename) }
+    }
+
+    /// Whose documents several can be moved to the trash of at once; nothing if there is no limit.
+    var deletingUserID: Int? {
+        guard !isDemoMode, let user = uiSettings?.user, user.isSuperuser != true else { return nil }
+        return user.id
     }
 
     var hasActiveFilters: Bool {
@@ -2635,13 +2642,15 @@ final class AppState {
     /// Whoever asked waits for an answer, also if there is nothing left to do.
     private static let selectionChanged = PaperlessAPIError.http(status: 409, message: "Die Auswahl hat sich geändert.")
 
+    /// - Parameter documentIDs: Other documents than the selected ones, or only some of them.
     func performBulkEdit(
+        of documentIDs: [Int]? = nil,
         method: DocumentBulkEditMethod,
         parameters: [String: AnyCodableValue],
         done: String? = nil,
         completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
     ) {
-        let ids = Array(selectedDocumentIDs).sorted()
+        let ids = (documentIDs ?? Array(selectedDocumentIDs)).sorted()
         guard !ids.isEmpty else {
             completion(.failure(Self.selectionChanged))
             return
@@ -2654,9 +2663,9 @@ final class AppState {
             }
             return
         }
-        let rules = listRules
+        let rules = listRules, changed = Set(ids)
         let leaving = documents.filter { document in
-            guard selectedDocumentIDs.contains(document.id) else { return false }
+            guard changed.contains(document.id) else { return false }
             let known = DocumentTraits(document)
             return rules.effect(from: known, to: known.applying(method, parameters)) == .leaves
         }
@@ -2665,8 +2674,12 @@ final class AppState {
         }
     }
 
-    func performBulkDelete(done: String? = nil, completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void) {
-        let ids = Array(selectedDocumentIDs).sorted()
+    func performBulkDelete(
+        of documentIDs: [Int]? = nil,
+        done: String? = nil,
+        completion: @escaping (Result<BulkOperationResponse, PaperlessAPIError>) -> Void
+    ) {
+        let ids = (documentIDs ?? Array(selectedDocumentIDs)).sorted()
         guard !ids.isEmpty else {
             completion(.failure(Self.selectionChanged))
             return
@@ -2854,8 +2867,10 @@ final class AppState {
         if let open = openDocument?.id, ids.contains(open) { refreshOpenDocument() }
     }
 
-    func fetchSelectionData(completion: @escaping (Result<SelectionData, PaperlessAPIError>) -> Void) {
-        let ids = Array(selectedDocumentIDs).sorted()
+    func fetchSelectionData(
+        of documentIDs: [Int]? = nil, completion: @escaping (Result<SelectionData, PaperlessAPIError>) -> Void
+    ) {
+        let ids = (documentIDs ?? Array(selectedDocumentIDs)).sorted()
         if isDemoMode {
             DispatchQueue.main.async {
                 completion(.success(self.demoStore.selectionData(documentIds: ids)))

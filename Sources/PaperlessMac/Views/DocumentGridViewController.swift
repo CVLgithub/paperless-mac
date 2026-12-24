@@ -36,6 +36,8 @@ final class DocumentGridViewController: NSViewController,
     private var simulatedHoverDocID: Int?
     /// An arrow key moves the mark, which picks nothing in selection mode.
     private var isMovingMark = false
+    /// The checked documents when the mouse was pressed last, in selection mode only.
+    private var checkedBeforePress: Set<Int>?
 
     weak var quickLook: QuickLookController?
     var contentScrollView: NSScrollView { scrollView }
@@ -83,7 +85,9 @@ final class DocumentGridViewController: NSViewController,
         collectionView.onSpace = { [weak self] in self?.quickLook?.toggle() }
         // A click on a card that is marked already would not count as a new choice.
         collectionView.onMouseDown = { [weak self] in
-            guard let self = self, self.state.isSelectionMode else { return }
+            guard let self = self else { return }
+            self.checkedBeforePress = self.state.isSelectionMode ? self.state.selectedDocumentIDs : nil
+            guard self.state.isSelectionMode else { return }
             self.collectionView.deselectItems(at: self.collectionView.selectionIndexPaths)
         }
 
@@ -474,6 +478,25 @@ final class DocumentGridViewController: NSViewController,
     ) -> NSPasteboardWriting? {
         guard let doc = document(at: indexPath) else { return nil }
         return DragFileManager.shared.makePasteboardWriter(for: doc, state: state)
+    }
+
+    func collectionView(
+        _ collectionView: NSCollectionView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+        forItemsAt indexPaths: Set<IndexPath>
+    ) {
+        guard let doc = indexPaths.first.flatMap({ document(at: $0) }) else { return }
+        // The press that began to drag has already checked or unchecked the card.
+        if let checked = checkedBeforePress, checked.contains(doc.id) != state.selectedDocumentIDs.contains(doc.id) {
+            state.toggleDocumentSelection(doc.id)
+        }
+        state.documentActions.beginDragging(doc)
+    }
+
+    func collectionView(
+        _ collectionView: NSCollectionView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+        dragOperation operation: NSDragOperation
+    ) {
+        state.documentActions.endDragging()
     }
 }
 
@@ -1149,16 +1172,16 @@ final class DocumentCardItem: NSCollectionViewItem {
 
     private func buildContextMenu() -> NSMenu? {
         guard let doc = document else { return nil }
-        let menu = NSMenu()
+        var items: [NSMenuItem] = []
 
         let openItem = NSMenuItem(title: "PDF öffnen", action: #selector(ctxOpen), keyEquivalent: "")
         openItem.target = self
-        menu.addItem(openItem)
-        if onQuickLook != nil { menu.addItem(.quickLook(target: self, action: #selector(ctxQuickLook))) }
+        items.append(openItem)
+        if onQuickLook != nil { items.append(.quickLook(target: self, action: #selector(ctxQuickLook))) }
 
         let previewItem = NSMenuItem(title: "In eigenem Fenster öffnen", action: #selector(ctxPreview), keyEquivalent: "")
         previewItem.target = self
-        menu.addItem(previewItem)
+        items.append(previewItem)
 
         let selectItem = NSMenuItem(
             title: isBulkChecked ? "Auswahl aufheben" : "Für Massenaktion auswählen",
@@ -1166,30 +1189,22 @@ final class DocumentCardItem: NSCollectionViewItem {
             keyEquivalent: ""
         )
         selectItem.target = self
-        if !isOnDashboard { menu.addItem(selectItem) }
+        if !isOnDashboard { items.append(selectItem) }
 
         let exportItem = NSMenuItem(title: "Datei exportieren…", action: #selector(ctxExport), keyEquivalent: "")
         exportItem.target = self
-        menu.addItem(exportItem)
-
-        menu.addItem(.separator())
+        items.append(exportItem)
 
         let prefetchTitle = DragFileManager.shared.isCached(doc)
             ? "Im Finder zeigen"
             : "Für Browser-Drag lokal laden"
         let finderItem = NSMenuItem(title: prefetchTitle, action: #selector(ctxRevealOrPrefetch), keyEquivalent: "")
         finderItem.target = self
-        menu.addItem(finderItem)
+        items.append(finderItem)
 
-        menu.addItem(.separator())
-
-        if state?.inbox.canTakeOut(doc) == true {
-            menu.addItem(.takeOutOfInbox(target: self, action: #selector(ctxTakeOutOfInbox)))
-        }
-        let trashItem = NSMenuItem(title: "In Papierkorb verschieben", action: #selector(ctxMoveToTrash), keyEquivalent: "")
-        trashItem.target = self
-        menu.addItem(trashItem)
-
+        let menu = NSMenu()
+        guard let state = state else { return nil }
+        DocumentMenu.fill(menu, for: doc, own: items, canBeSelection: !isOnDashboard, state: state, anchor: view)
         return menu
     }
 
@@ -1198,21 +1213,6 @@ final class DocumentCardItem: NSCollectionViewItem {
     @objc private func ctxPreview() { onPreview?() }
     @objc private func ctxToggleSelect() { onToggleSelect?() }
     @objc private func ctxExport() { onExport?() }
-
-    @objc private func ctxTakeOutOfInbox() {
-        if let doc = document { state?.inbox.takeOut(doc) }
-    }
-
-    @objc private func ctxMoveToTrash() {
-        guard let doc = document, let state = state else { return }
-        state.deleteDocument(id: doc.id) { result in
-            if case .success = result {
-                state.showToast("„\(doc.displayTitle)“ in den Papierkorb verschoben.")
-            } else if case .failure(let err) = result {
-                state.showToast(err.userMessage, isError: true)
-            }
-        }
-    }
 
     @objc private func ctxRevealOrPrefetch() {
         guard let doc = document, let state = state else { return }

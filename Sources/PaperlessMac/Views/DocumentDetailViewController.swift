@@ -1601,83 +1601,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         instance: CustomFieldInstance, definition: CustomField?, name: String
     ) -> NSView & ValueControl {
         let fieldID = instance.field
-        let dataType = definition?.dataType ?? .string
-        switch dataType {
-        case .boolean:
-            let check = CheckValueView(accessibilityLabel: name)
-            check.show(instance.value.boolValue == true)
-            check.onChange = { [weak self] in self?.setCustomFieldValue(fieldID: fieldID, value: .bool($0)) }
-            return check
-
-        case .select:
-            // Options have texts as ids, the list works with their positions.
-            let options = definition?.extraData?.selectOptions ?? []
-            let current = instance.value.stringValue ?? instance.value.intValue.map { String($0) }
-            let choice = ChoiceButton(style: .inline, placeholder: "Keine Auswahl", accessibilityLabel: name)
-            choice.show(
-                options.enumerated().map { ChoiceEntry(id: $0.offset, title: $0.element.label) },
-                selectedID: options.firstIndex { $0.id == current || $0.label == current }
-            )
-            choice.onSelect = { [weak self] index in
-                let value = index.flatMap { options.indices.contains($0) ? AnyCodableValue.string(options[$0].id) : nil }
-                self?.setCustomFieldValue(fieldID: fieldID, value: value ?? .null)
-            }
-            return choice
-
-        case .date:
-            let date = DateValueView(isOptional: true, accessibilityLabel: name)
-            date.show(iso: instance.value.isNull ? "" : instance.value.displayString)
-            date.onChange = { [weak self] in
-                self?.setCustomFieldValue(fieldID: fieldID, value: $0.isEmpty ? .null : .string($0))
-            }
-            customFieldInputs[fieldID] = date
-            return date
-
-        default:
-            let input = TextValueView(placeholder: placeholder(for: dataType, definition), accessibilityLabel: name)
-            input.show(text(of: instance.value, dataType))
-            input.onChange = { [weak self] in
-                self?.setCustomFieldValue(fieldID: fieldID, value: Self.value(of: $0, dataType))
-            }
-            customFieldInputs[fieldID] = input
-            return input
+        let control = CustomFieldControls.make(for: definition, name: name, value: instance.value) { [weak self] in
+            self?.setCustomFieldValue(fieldID: fieldID, value: $0)
         }
-    }
-
-    private func placeholder(for dataType: CustomFieldDataType, _ definition: CustomField?) -> String {
-        switch dataType {
-        case .integer: return "0"
-        case .float: return "0.0"
-        case .monetary: return "\(definition?.extraData?.defaultCurrency ?? "EUR")0.00"
-        case .url: return "https://"
-        case .documentlink: return "Dokument-IDs, z. B. 12, 18"
-        default: return "Kein Wert"
-        }
-    }
-
-    private func text(of value: AnyCodableValue, _ dataType: CustomFieldDataType) -> String {
-        switch dataType {
-        case .integer: return value.intValue.map { String($0) } ?? value.stringValue ?? ""
-        case .float: return value.doubleValue.map { String($0) } ?? value.stringValue ?? ""
-        case .documentlink:
-            return (value.arrayValue ?? []).compactMap { $0.intValue.map { String($0) } }.joined(separator: ", ")
-        default: return value.isNull ? "" : value.displayString
-        }
-    }
-
-    private static func value(of text: String, _ dataType: CustomFieldDataType) -> AnyCodableValue {
-        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.isEmpty { return dataType == .documentlink ? .array([]) : .null }
-        switch dataType {
-        case .integer:
-            return Int(raw).map { .int($0) } ?? .string(raw)
-        case .float:
-            return Double(raw.replacingOccurrences(of: ",", with: ".")).map { .double($0) } ?? .string(raw)
-        case .documentlink:
-            return .array(raw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.map { .int($0) })
-        default:
-            return .string(text)
-        }
+        // Fields that are typed into, dates included.
+        customFieldInputs[fieldID] = control as? TextValueView
+        return control
     }
 
     private func removeCustomField(fieldID: Int) {
@@ -2775,7 +2704,7 @@ private final class DetailChipButton: RingButton {
     }
 }
 
-private final class DetailActionIconButton: RingButton {
+final class DetailActionIconButton: RingButton {
     private let onClick: () -> Void
 
     init(icon: VectorIcons.Name, size: CGFloat, tint: NSColor, tooltip: String, onClick: @escaping () -> Void) {

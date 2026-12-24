@@ -508,7 +508,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func setupGlobalDragIn() {
-        rootView.registerForDraggedTypes([.fileURL])
+        // Documents of the app itself that are not loaded yet are promised, not named by a path.
+        rootView.registerForDraggedTypes(
+            [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+        )
+        let documentDrop = DocumentDrop(state: state, sidebar: sidebarVC) { [weak self] in self?.window }
+        rootView.documentDrop = documentDrop
+        state.documentActions.onDragEnd = { [weak documentDrop] in documentDrop?.leave() }
         rootView.mayDropFiles = { [weak self] in
             guard let self = self else { return false }
             return (self.state.isDemoMode || self.state.session != nil) && self.window?.attachedSheet == nil
@@ -2952,6 +2958,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
+    private func checkSelection(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window, let drop = rootView.documentDrop else { return completion(false) }
+        SelectionDemoCheck(
+            state: state, window: window,
+            views: SelectionDemoCheck.Views(sidebar: sidebarVC, drop: drop, bulkBar: bulkActionBar, snap: snap),
+            outputDirectory: outputDirectory
+        ).run(completion: completion)
+    }
+
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
         guard let window = window else {
             completion(false)
@@ -3116,11 +3133,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                                     views: self.inboxDemoViews(snap: snap),
                                                                                                     outputDirectory: outputDirectory
                                                                                                 ).run { inboxRight in
+                                                                                                    let areAllRight = isRight && step7Right && areKeysRight
+                                                                                                        && glassRight && quickLookRight && inboxRight
                                                                                                     self.checkFolderWatch(outputDirectory: outputDirectory, snap: snap) { watchRight in
-                                                                                                        completion(
-                                                                                                            isRight && step7Right && areKeysRight && glassRight
-                                                                                                                && quickLookRight && inboxRight && watchRight
-                                                                                                        )
+                                                                                                        self.checkSelection(outputDirectory: outputDirectory, snap: snap) {
+                                                                                                            completion(areAllRight && watchRight && $0)
+                                                                                                        }
                                                                                                     }
                                                                                                 }
                                                                                             }
@@ -3154,6 +3172,8 @@ private final class CanvasRootView: NSView {
     var onDroppedFiles: (([URL]) -> Void)?
     /// Asked when files arrive over the window and once more when they are dropped.
     var mayDropFiles: (() -> Bool)?
+    /// Takes the documents of the app itself. They never become an upload.
+    var documentDrop: DocumentDrop?
     /// Read once per drag: the mouse moves a lot, and a network drive takes its time.
     private var draggedFiles: [URL] = []
 
@@ -3175,6 +3195,7 @@ private final class CanvasRootView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let drop = documentDrop, drop.isMeant(by: sender) { return drop.move(sender) }
         let isAllowed = mayDropFiles?() ?? true
         draggedFiles = isAllowed ? FileDropOverlayView.extractDroppableFileURLs(from: sender) : []
         guard !draggedFiles.isEmpty else { return [] }
@@ -3183,10 +3204,12 @@ private final class CanvasRootView: NSView {
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        draggedFiles.isEmpty ? [] : .copy
+        if let drop = documentDrop, drop.isMeant(by: sender) { return drop.move(sender) }
+        return draggedFiles.isEmpty ? [] : .copy
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
+        documentDrop?.leave()
         draggedFiles = []
         onDragExitedFiles?()
     }
@@ -3197,6 +3220,7 @@ private final class CanvasRootView: NSView {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let drop = documentDrop, drop.isMeant(by: sender) { return drop.perform(sender) }
         let urls = draggedFiles
         draggedFiles = []
         guard !urls.isEmpty, mayDropFiles?() ?? true else {
