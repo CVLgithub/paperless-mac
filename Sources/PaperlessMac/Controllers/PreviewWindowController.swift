@@ -44,16 +44,18 @@ final class PreviewWindowManager {
         controllers[document.id] = controller
 
         if let window = controller.window {
+            let isKnown = WindowFrameMemory.shared.restore(window, as: .pdf)
             if controllers.count > 1 {
                 lastCascadePoint = window.cascadeTopLeft(from: lastCascadePoint)
             } else {
-                window.center()
+                if !isKnown { window.center() }
                 lastCascadePoint = window.cascadeTopLeft(from: .zero)
             }
         }
 
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
+        controller.rememberFrame()
         return controller
     }
 
@@ -163,6 +165,8 @@ final class PreviewWindowController: NSWindowController,
     private let nextMatchButton = PillGroupItemButton(icon: .chevronDown, iconSize: 11)
     // Right end of the toolbar: Print + Edit toggle (X6)
     private let rightToolbarStack = NSStackView()
+    private let outlineButton = PillIconButton(icon: .listBullet, title: nil, style: .surface, height: 32, iconSize: 14)
+    private let twoPagesButton = PillIconButton(icon: .pages, title: nil, style: .surface, height: 32, iconSize: 14)
     private let printButton = PillIconButton(icon: .print, title: nil, style: .surface, height: 32, iconSize: 14)
     private let editToggleButton = PillIconButton(icon: .edit, title: "Bearbeiten", style: .surface, height: 32, iconSize: 13.5)
 
@@ -209,6 +213,24 @@ final class PreviewWindowController: NSWindowController,
     private let passwordField = FocusReportingSecureField()
     private let passwordErrorLabel = NSTextField(wrappingLabelWithString: "")
     private let passwordUnlockButton = PillTextButton(title: "Entsperren", style: .primary, height: 32)
+
+    // Reading: table of contents, two pages, going on where it stopped
+    private let outlineView = NSView()
+    private let outlineRightLine = NSView()
+    private let outlineList = OutlineListView()
+    private var outlineWidthConstraint: NSLayoutConstraint?
+    private var outline: [OutlineEntry] = []
+    private var outlineSelection = OutlineSelection()
+    private var isOutlineOpen = false
+    private let resumeHint = ResumeHint()
+    /// Nothing until the pages are in their place.
+    private var bookmark: ReadingBookmark?
+    /// The hint is for opening the window, not for a new version in it.
+    private var hasExplainedStart = false
+    /// The pages move without anybody turning them.
+    private var isRearranging = false
+    private lazy var endWatcher = DocumentEndWatcher(pdfView) { [weak self] in self?.pdfPageOrScaleChanged() }
+    private var frameKeeper: WindowFrameKeeper?
 
     // Viewer & Editor state
     private var originalPDFDocument: PDFDocument?
@@ -841,6 +863,7 @@ final class PreviewWindowController: NSWindowController,
         printButton.action = #selector(printClicked)
         printButton.isEnabled = false
         printButton.translatesAutoresizingMaskIntoConstraints = false
+        setupReadingControls()
         rightToolbarStack.addArrangedSubview(printButton)
 
         editToggleButton.toolTip = "Dokument wird geladen …"
@@ -926,6 +949,7 @@ final class PreviewWindowController: NSWindowController,
         viewerContainer.addSubview(retryButton)
 
         setupPasswordCard(in: viewerContainer)
+        setupOutline()
 
         let preferredSearchW = searchField.widthAnchor.constraint(equalToConstant: 196)
         preferredSearchW.priority = NSLayoutConstraint.Priority(rawValue: 260)
@@ -979,7 +1003,7 @@ final class PreviewWindowController: NSWindowController,
             viewerContainer.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
 
             pdfView.topAnchor.constraint(equalTo: viewerContainer.topAnchor),
-            pdfView.leadingAnchor.constraint(equalTo: viewerContainer.leadingAnchor),
+            pdfView.leadingAnchor.constraint(equalTo: outlineView.trailingAnchor),
             pdfView.trailingAnchor.constraint(equalTo: viewerContainer.trailingAnchor),
             pdfView.bottomAnchor.constraint(equalTo: viewStrip.topAnchor),
 
@@ -1030,6 +1054,191 @@ final class PreviewWindowController: NSWindowController,
         viewStripHeightConstraint?.constant = belowPage ? Self.viewStripHeight : 0
         printButton.isHidden = belowPage
     }
+
+    // MARK: - Reading
+
+    /// For windows with less room the toolbar would be too narrow.
+    private static let roomyWidth: CGFloat = 730
+    private static let roomyWidthWithMatches: CGFloat = 880
+
+    private func setupReadingControls() {
+        for (button, name, action) in [
+            (outlineButton, "Inhaltsverzeichnis", #selector(outlineClicked)),
+            (twoPagesButton, "Zwei Seiten nebeneinander", #selector(twoPagesClicked))
+        ] {
+            button.toolTip = name
+            button.setAccessibilityLabel(name)
+            button.target = self
+            button.action = action
+            button.isHidden = true
+            button.translatesAutoresizingMaskIntoConstraints = false
+            rightToolbarStack.addArrangedSubview(button)
+            button.widthAnchor.constraint(equalToConstant: 32).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateReadingControls), name: .paperlessTwoPagesDidChange, object: state
+        )
+    }
+
+    private func setupOutline() {
+        outlineView.wantsLayer = true
+        outlineRightLine.wantsLayer = true
+        outlineView.isHidden = true
+        outlineList.onSelect = { [weak self] in self?.openSection($0) }
+        pdfView.onSettled = { [weak self] in self?.arrive() }
+        for view in [outlineList, outlineRightLine] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            outlineView.addSubview(view)
+        }
+        outlineView.translatesAutoresizingMaskIntoConstraints = false
+        viewerContainer.addSubview(outlineView)
+        resumeHint.onRestart = { [weak self] in
+            guard let self = self, let first = self.pdfView.document?.page(at: 0) else { return }
+            self.pdfView.go(to: first)
+        }
+        let hint = resumeHint.view
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        viewerContainer.addSubview(hint)
+
+        let width = outlineView.widthAnchor.constraint(equalToConstant: 0)
+        outlineWidthConstraint = width
+        NSLayoutConstraint.activate([
+            width,
+            outlineView.topAnchor.constraint(equalTo: viewerContainer.topAnchor),
+            outlineView.leadingAnchor.constraint(equalTo: viewerContainer.leadingAnchor),
+            outlineView.bottomAnchor.constraint(equalTo: viewStrip.topAnchor),
+            outlineList.topAnchor.constraint(equalTo: outlineView.topAnchor),
+            outlineList.leadingAnchor.constraint(equalTo: outlineView.leadingAnchor),
+            outlineList.trailingAnchor.constraint(equalTo: outlineView.trailingAnchor),
+            outlineList.bottomAnchor.constraint(equalTo: outlineView.bottomAnchor),
+            outlineRightLine.topAnchor.constraint(equalTo: outlineView.topAnchor),
+            outlineRightLine.trailingAnchor.constraint(equalTo: outlineView.trailingAnchor),
+            outlineRightLine.bottomAnchor.constraint(equalTo: outlineView.bottomAnchor),
+            outlineRightLine.widthAnchor.constraint(equalToConstant: 1),
+            hint.centerXAnchor.constraint(equalTo: pdfView.centerXAnchor),
+            hint.bottomAnchor.constraint(equalTo: pdfView.bottomAnchor, constant: -20)
+        ])
+    }
+
+    /// Buttons, table of contents and two pages, as far as the window has room and nothing is edited.
+    @objc private func updateReadingControls() {
+        guard !isCleared else { return }
+        let width = rootView.bounds.width
+        let hasMatches = !matchCountLabel.isHidden || !matchNavPill.isHidden
+        let isRoomy = !isInEditMode && width >= Self.roomyWidth
+        let hasButtons = isRoomy && (!hasMatches || width >= Self.roomyWidthWithMatches)
+        let showsOutline = isRoomy && isOutlineOpen && !outline.isEmpty
+
+        outlineButton.setIsHidden(!hasButtons || outline.isEmpty)
+        outlineButton.isActiveState = showsOutline
+        outlineButton.setAccessibilityValue(showsOutline ? "Ein" : "Aus")
+        outlineView.setIsHidden(!showsOutline)
+        let outlineWidth = showsOutline ? OutlineListView.width : 0
+        if outlineWidthConstraint?.constant != outlineWidth { outlineWidthConstraint?.constant = outlineWidth }
+
+        let canBeTwoUp = isRoomy && !pdfView.isHidden
+            && TwoPageLayout.fits(width: width - outlineWidth, pageCount: pdfView.document?.pageCount ?? 0)
+        twoPagesButton.setIsHidden(!hasButtons || !canBeTwoUp)
+        twoPagesButton.isActiveState = state.showsTwoPages
+        twoPagesButton.setAccessibilityValue(state.showsTwoPages ? "Ein" : "Aus")
+        let showsTwoPages = canBeTwoUp && state.showsTwoPages
+        guard pdfView.document != nil, pdfView.isTwoUp != showsTwoPages else { return }
+        let wasRearranging = isRearranging
+        isRearranging = true
+        pdfView.setTwoUp(showsTwoPages)
+        isRearranging = wasRearranging
+        arrive()
+    }
+
+    /// Goes to the page where reading stopped, and from here on every page is noted.
+    private func beginReading(_ document: PDFDocument) {
+        let mark = state.reading.bookmark(for: paperlessDocument.id)
+        let start = mark?.startPage(of: document.pageCount)
+        // The pages get their size first, which would move them again.
+        rootView.layoutSubtreeIfNeeded()
+        pdfView.layoutDocumentView()
+        if let start = start, let page = document.page(at: start - 1) {
+            pdfView.go(to: page)
+            if !hasExplainedStart { resumeHint.show(page: start) }
+        }
+        hasExplainedStart = true
+        mark?.open(page: start ?? 1, of: document.pageCount)
+        bookmark = mark
+        endWatcher.begin()
+        arrive()
+    }
+
+    /// This page is in view without anybody having turned to it.
+    private func arrive() {
+        if let page = pdfView.pageRead { bookmark?.arrive(at: page, of: pdfView.document?.pageCount ?? 1) }
+        noteReading()
+    }
+
+    /// Pages may be missing or moved while editing, so only reading counts.
+    private func noteReading() {
+        guard !isInEditMode, !isRearranging, let document = pdfView.document,
+              let page = pdfView.currentPageNumber else { return }
+        outlineList.setCurrentRow(outlineSelection.row(in: outline, page: page))
+        if !pdfView.isSettling { bookmark?.read(page: pdfView.pageRead ?? page, of: document.pageCount) }
+    }
+
+    private func stopReading() {
+        bookmark = nil
+        resumeHint.hide()
+        showOutline([])
+    }
+
+    private func showOutline(_ entries: [OutlineEntry]) {
+        outline = entries
+        outlineSelection = OutlineSelection()
+        outlineList.show(entries)
+    }
+
+    private func openSection(_ row: Int) {
+        guard outline.indices.contains(row), let page = outline[row].page, let landing = pdfView.go(to: outline[row]) else { return }
+        resumeHint.hide()
+        outlineSelection.click(row, page: page, landing: landing)
+        noteReading()
+    }
+
+    @objc private func outlineClicked() {
+        isOutlineOpen.toggle()
+        updateReadingControls()
+    }
+
+    @objc private func twoPagesClicked() { state.showsTwoPages.toggle() }
+
+    /// The window is in its place. While editing it is wider than the user has made it.
+    func rememberFrame() {
+        guard let window = window else { return }
+        frameKeeper = WindowFrameKeeper(window, kind: .pdf) { [weak self] in self?.isInEditMode != false }
+    }
+
+    func windowDidResize(_ notification: Notification) { updateReadingControls() }
+
+    /// For the check in the demo.
+    var demoReading: (page: Int?, hint: String?, isTwoUp: Bool, lines: Int, currentLine: Int?) {
+        (pdfView.currentPageNumber, resumeHint.isVisible ? resumeHint.view.text : nil, pdfView.isTwoUp, outline.count, outlineList.currentRow)
+    }
+    /// Which of the two buttons are there, and whether the toolbar still has room for everything.
+    var demoReadingButtons: (outline: Bool, twoPages: Bool, fits: Bool) {
+        window?.layoutIfNeeded()
+        let shown = toolbarView.subviews.filter { !$0.isHidden && $0.bounds.height > 1 }.sorted { $0.frame.minX < $1.frame.minX }
+        let fits = shown.allSatisfy { toolbarView.bounds.contains($0.frame) }
+            && zip(shown, shown.dropFirst()).allSatisfy { $0.frame.maxX <= $1.frame.minX }
+        return (!outlineButton.isHidden, !twoPagesButton.isHidden, fits)
+    }
+    func toggleOutlineForDemo() { outlineClicked() }
+    func openSectionForDemo(_ row: Int) { openSection(row) }
+    /// The end of the document with pages so low that the last one stays below the middle.
+    func showEndForDemo() {
+        pdfView.autoScales = false
+        pdfView.scaleFactor = 0.35
+        guard let document = pdfView.document, let last = document.page(at: document.pageCount - 1) else { return }
+        pdfView.go(to: PDFDestination(page: last, at: Self.topLeft(of: last)))
+    }
+    func leaveEditModeForDemo() { if isInEditMode { leaveEditMode() } }
 
     // MARK: - Lazy Editor UI Setup (Only created on first click of "Bearbeiten")
 
@@ -1240,6 +1449,8 @@ final class PreviewWindowController: NSWindowController,
         viewStripTopLine.layer?.backgroundColor = subtle
         editorSidebarView.layer?.backgroundColor = sidebarBg
         editorSidebarRightLine.layer?.backgroundColor = subtle
+        outlineView.layer?.backgroundColor = sidebarBg
+        outlineRightLine.layer?.backgroundColor = subtle
         sidebarHeaderLine?.layer?.backgroundColor = subtle
         bodyContainer.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgViewerCanvas, for: appearance)
         viewerContainer.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgViewerCanvas, for: appearance)
@@ -1311,7 +1522,9 @@ final class PreviewWindowController: NSWindowController,
         guard isEditablePDF, let source = originalPDFDocument, !source.isLocked, openedSource != nil else { return }
         buildEditorUIIfNeeded()
 
+        let page = currentPageIndex
         isInEditMode = true
+        resumeHint.hide()
         editToggleButton.style = .accentSoft
         editToggleButton.setTitle("Fertig")
         editToggleButton.toolTip = "Bearbeiten beenden"
@@ -1322,7 +1535,9 @@ final class PreviewWindowController: NSWindowController,
         editorSidebarView.isHidden = false
         editorSidebarWidthConstraint?.constant = Self.editorSidebarWidth
         selectTool(.select)
-        startEditing(atPage: currentPageIndex)
+        // The tools work on one page below the other.
+        updateReadingControls()
+        startEditing(atPage: page)
         window?.recalculateKeyViewLoop()
         window?.makeFirstResponder(pdfView)
     }
@@ -1380,6 +1595,7 @@ final class PreviewWindowController: NSWindowController,
 
     private func leaveEditMode() {
         let index = currentPageIndex
+        isRearranging = true
         isInEditMode = false
         pdfView.editorDocument = nil
         cancelPreviews()
@@ -1405,6 +1621,10 @@ final class PreviewWindowController: NSWindowController,
         setViewerDocument(originalPDFDocument) { document in
             document.page(at: max(0, min(index, document.pageCount - 1))).map { PDFDestination(page: $0, at: Self.topLeft(of: $0)) }
         }
+        updateReadingControls()
+        isRearranging = false
+        // Where the last change was made is not where reading stopped, unless somebody goes on from there.
+        arrive()
         updatePageAndZoomStatus()
         window?.recalculateKeyViewLoop()
         // The tool that had the keyboard may be gone.
@@ -1819,7 +2039,8 @@ final class PreviewWindowController: NSWindowController,
         case .success:
             Self.loaderQueue.async { [weak self] in
                 let saved = PDFDocument(data: version.data)
-                DispatchQueue.main.async { self?.adopt(version, opened: saved) }
+                let contents = saved?.outlineEntries() ?? []
+                DispatchQueue.main.async { self?.adopt(version, opened: saved, contents: contents) }
             }
             return true
         case .failure(let error):
@@ -1843,7 +2064,7 @@ final class PreviewWindowController: NSWindowController,
     }
 
     /// The new version is what the document consists of now. Editing goes on from where it is.
-    private func adopt(_ version: SentVersion, opened saved: PDFDocument?) {
+    private func adopt(_ version: SentVersion, opened saved: PDFDocument?, contents: [OutlineEntry]) {
         guard !isCleared else { return }
         guard sentVersion === version else {
             newFileArrived()
@@ -1852,6 +2073,7 @@ final class PreviewWindowController: NSWindowController,
         if let saved = saved, saved.pageCount > 0 {
             originalPDFDocument = saved
             openedSource = .data(version.data)
+            showOutline(contents)
         } else {
             hasNewerFile = true
         }
@@ -2282,8 +2504,10 @@ final class PreviewWindowController: NSWindowController,
         isEditablePDF = false
         lockedPDFDocument = nil
         cancelSearch()
+        stopReading()
         passwordCard.isHidden = true
         pdfView.document = nil
+        updateReadingControls()
         pdfView.isHidden = false
         fallbackScrollView.isHidden = true
         statusLabel.isHidden = false
@@ -2318,7 +2542,7 @@ final class PreviewWindowController: NSWindowController,
 
     private func display(_ content: PreviewContent) {
         switch content {
-        case .pdf(let pdfDoc):
+        case .pdf(let pdfDoc, let contents):
             statusLabel.isHidden = true
             if pdfDoc.isLocked {
                 lockedPDFDocument = pdfDoc
@@ -2331,13 +2555,14 @@ final class PreviewWindowController: NSWindowController,
                 passwordCard.isHidden = false
                 window?.makeFirstResponder(passwordField)
             } else {
-                displayUnlockedPDF(pdfDoc, editable: true)
+                displayUnlockedPDF(pdfDoc, contents: contents, editable: true)
             }
         case .imagePDF(let pdfDoc):
             // Non-PDF image wrapped for viewing; editing stays off per X6 spec for other formats.
             statusLabel.isHidden = true
-            displayUnlockedPDF(pdfDoc, editable: false)
+            displayUnlockedPDF(pdfDoc, contents: [], editable: false)
         case .text(let text):
+            state.reading.bookmark(for: paperlessDocument.id)?.open()
             statusLabel.isHidden = true
             pdfView.isHidden = true
             fallbackScrollView.isHidden = false
@@ -2347,6 +2572,7 @@ final class PreviewWindowController: NSWindowController,
             editToggleButton.toolTip = "Dieses Dateiformat kann nicht bearbeitet werden"
             updatePageAndZoomStatus()
         case .unsupported:
+            state.reading.bookmark(for: paperlessDocument.id)?.open()
             pdfView.isHidden = true
             statusLabel.isHidden = false
             statusLabel.stringValue = "Vorschau für dieses Dateiformat nicht verfügbar."
@@ -2357,15 +2583,18 @@ final class PreviewWindowController: NSWindowController,
         }
     }
 
-    private func displayUnlockedPDF(_ pdfDoc: PDFDocument, editable: Bool) {
+    private func displayUnlockedPDF(_ pdfDoc: PDFDocument, contents: [OutlineEntry], editable: Bool) {
         lockedPDFDocument = nil
         passwordCard.isHidden = true
         pdfView.isHidden = false
         fallbackScrollView.isHidden = true
         originalPDFDocument = pdfDoc
         isEditablePDF = editable && !pdfDoc.isEncrypted && pdfDoc.pageCount > 0
+        showOutline(contents)
         pdfView.document = pdfDoc
+        updateReadingControls()
         pdfView.autoScales = true
+        beginReading(pdfDoc)
         printButton.isEnabled = true
 
         editToggleButton.isEnabled = isEditablePDF
@@ -2399,6 +2628,7 @@ final class PreviewWindowController: NSWindowController,
 
     private func clearResources() {
         isCleared = true
+        stopReading()
         loadGeneration += 1
         cancelSearch()
         cancelPreviews()
@@ -2470,6 +2700,7 @@ final class PreviewWindowController: NSWindowController,
                 self.currentMatchIndex = search.jumps ? 0 : min(max(0, self.currentMatchIndex), matches.count - 1)
                 self.showCurrentMatch(jumps: search.jumps)
             }
+            self.updateReadingControls()
         }
     }
 
@@ -2488,6 +2719,7 @@ final class PreviewWindowController: NSWindowController,
         pdfView.clearSelection()
         matchCountLabel.setIsHidden(true)
         matchNavPill.setIsHidden(true)
+        updateReadingControls()
     }
 
     private func setMatches(_ matches: [PDFSelection]) {
@@ -2549,6 +2781,7 @@ final class PreviewWindowController: NSWindowController,
     @objc private func pdfPageOrScaleChanged() {
         updatePageAndZoomStatus()
         pdfView.updateSelectionFrame()
+        noteReading()
     }
 
     private func updatePageAndZoomStatus() {
@@ -2557,7 +2790,7 @@ final class PreviewWindowController: NSWindowController,
             let current = pdfView.currentPage.map { doc.index(for: $0) + 1 } ?? 1
             pageLabel.setText("Seite \(current) von \(total)")
             prevPageButton.isEnabled = current > 1
-            nextPageButton.isEnabled = current < total
+            nextPageButton.isEnabled = (pdfView.pageRead ?? current) < total
 
             let pct = Int((pdfView.scaleFactor * 100).rounded())
             zoomLabel.setText("\(pct) %")
@@ -2601,7 +2834,7 @@ final class PreviewWindowController: NSWindowController,
         guard let pdfDoc = lockedPDFDocument else { return }
         if pdfDoc.unlock(withPassword: passwordField.stringValue) {
             // Password-protected PDFs stay read-only in the editor per X6 specification.
-            displayUnlockedPDF(pdfDoc, editable: false)
+            displayUnlockedPDF(pdfDoc, contents: pdfDoc.outlineEntries(), editable: false)
         } else {
             passwordErrorLabel.stringValue = "Falsches Passwort. Bitte erneut versuchen."
             passwordErrorLabel.isHidden = false
@@ -2612,7 +2845,7 @@ final class PreviewWindowController: NSWindowController,
 }
 
 private enum PreviewContent {
-    case pdf(PDFDocument)
+    case pdf(PDFDocument, outline: [OutlineEntry])
     case imagePDF(PDFDocument)
     case text(String)
     case unsupported
@@ -2621,7 +2854,7 @@ private enum PreviewContent {
         let ext = url.pathExtension.lowercased()
         if ext == "pdf" || ext.isEmpty {
             if let pdf = PDFDocument(url: url) {
-                self = .pdf(pdf)
+                self = .pdf(pdf, outline: pdf.outlineEntries())
                 return
             }
         }
@@ -2639,7 +2872,7 @@ private enum PreviewContent {
             return
         }
         if let pdf = PDFDocument(url: url) {
-            self = .pdf(pdf)
+            self = .pdf(pdf, outline: pdf.outlineEntries())
             return
         }
         self = .unsupported

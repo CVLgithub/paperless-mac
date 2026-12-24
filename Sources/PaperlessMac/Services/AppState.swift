@@ -437,6 +437,8 @@ final class AppState {
     /// More finished tasks than this are only counted, not listed.
     static let maximumListedTasks = 500
     private let versionReadMarks = VersionReadMarks()
+    /// Use `reading`, which looks after the account.
+    let readingMemory = ReadingMemory.forApp()
 
     init(
         preferences: AppPreferences = AppPreferences(),
@@ -794,6 +796,7 @@ final class AppState {
         activeListTask?.cancel()
         studiumClient.resetApiState()
         clearLoadedData()
+        forgetReading()
         isDemoMode = false
         session = nil
         openDocument = nil
@@ -884,6 +887,8 @@ final class AppState {
         studiumBadgesByDocID = [:]
         rebuildLookupTables()
         NotificationCenter.default.post(name: .paperlessSessionDidChange, object: self)
+        // Whatever is still open belongs to the former account.
+        readingMemory.select(.nobody)
     }
 
     private func syncFromDemoStore() {
@@ -1033,7 +1038,7 @@ final class AppState {
     /// Hands an answer over on the main thread. Answers that arrive after a login, logout or
     /// server change belong to another account: nothing is stored and the caller sees a
     /// cancelled request.
-    private func deliver<Value>(
+    func deliver<Value>(
         to completion: @escaping (Result<Value, PaperlessAPIError>) -> Void,
         onSuccess: ((AppState, Value) -> Void)? = nil
     ) -> (Result<Value, PaperlessAPIError>) -> Void {
@@ -2553,7 +2558,7 @@ final class AppState {
         }.sorted { ($0.latestAdded ?? "") > ($1.latestAdded ?? "") }
     }
 
-    private var versionReadAccount: String {
+    var versionReadAccount: String {
         guard !isDemoMode, let session = session else { return VersionReadMarks.demoAccount }
         return VersionReadMarks.account(
             serverURL: session.serverURL, username: preferences.username ?? session.username
@@ -3827,7 +3832,7 @@ final class AppState {
     }
 
     /// The previews of several views arrive one after the other; one request is enough for all of them.
-    private func loadStudiumBadges(forPreviews previews: [PaperlessDocument]) {
+    func loadStudiumBadges(forPreviews previews: [PaperlessDocument]) {
         let ids = previews.map { $0.id }
         guard !previewDocumentIDs.isSuperset(of: ids) || !badgeRequestedIDs.isSuperset(of: ids) else { return }
         previewDocumentIDs.formUnion(ids)
