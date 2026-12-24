@@ -43,13 +43,15 @@ public struct DocumentTraits: Equatable {
             if case .int(let id)? = parameters[name] { return id }
             return nil
         }
+        func ids(_ name: String) -> [Int] { (parameters[name]?.arrayValue ?? []).compactMap { $0.intValue } }
         switch method {
         case .setCorrespondent: result.correspondent = id("correspondent")
         case .setDocumentType: result.documentType = id("document_type")
         case .setStoragePath: result.storagePath = id("storage_path")
         case .addTag: id("tag").map { _ = result.tags.insert($0) }
         case .removeTag: id("tag").map { _ = result.tags.remove($0) }
-        case .modifyTags, .modifyCustomFields, .setPermissions, .runWorkflow: break
+        case .modifyTags: result.tags = result.tags.union(ids("add_tags")).subtracting(ids("remove_tags"))
+        case .modifyCustomFields, .setPermissions, .runWorkflow: break
         }
         return result
     }

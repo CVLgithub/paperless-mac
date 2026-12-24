@@ -141,7 +141,7 @@ final class BulkActionBarView: PresentableView {
         trashButton.action = #selector(trashClicked)
         contentStack.addArrangedSubview(trashButton)
 
-        moreButton.toolTip = "Weitere Aktionen (Speicherpfad, Drehen, OCR, Versionen)"
+        moreButton.toolTip = "Weitere Aktionen (Posteingang, Speicherpfad, Drehen, OCR, Versionen)"
         moreButton.setAccessibilityLabel("Weitere Aktionen")
         moreButton.target = self
         moreButton.action = #selector(moreClicked(_:))
@@ -362,6 +362,14 @@ final class BulkActionBarView: PresentableView {
         menu.autoenablesItems = false
         let count = state.selectedDocumentIDs.count
 
+        if hasInboxDocuments {
+            let inboxIcon = VectorIcons.icon(.inbox, size: 13, template: true)
+            menu.addItem(makeActionMenuItem(title: "Aus dem Posteingang nehmen", image: inboxIcon) { [weak self] in
+                self?.takeOutOfInbox()
+            })
+            menu.addItem(NSMenuItem.separator())
+        }
+
         // L8: Storage Path moved into the overflow menu.
         let storageRoot = NSMenuItem(title: "Speicherpfad", action: nil, keyEquivalent: "")
         storageRoot.image = VectorIcons.icon(.folder, size: 13, template: true)
@@ -398,6 +406,23 @@ final class BulkActionBarView: PresentableView {
         menu.addItem(versionsItem)
 
         popupMenu(menu, relativeTo: sender)
+    }
+
+    private var hasInboxDocuments: Bool { state.selectedDocumentsInListOrder.contains(where: state.inboxTags.contain) }
+
+    func takeOutOfInbox() {
+        let documents = state.selectedDocumentsInListOrder
+        guard hasInboxDocuments else { return }
+        // The server turns down the whole selection because of a single one.
+        if let locked = documents.first(where: { $0.isReadOnly }) {
+            state.showToast("„\(locked.displayTitle)“ darfst du nur ansehen. Nimm es aus der Auswahl.", isError: true)
+            return
+        }
+        let count = documents.filter(state.inboxTags.contain).count
+        runBulkEdit(
+            method: .modifyTags, parameters: state.inboxTags.bulkRemoval,
+            successMessage: count == 1 ? "1 Dokument aus dem Posteingang genommen." : "\(count) Dokumente aus dem Posteingang genommen."
+        )
     }
 
     @objc private func trashClicked() {

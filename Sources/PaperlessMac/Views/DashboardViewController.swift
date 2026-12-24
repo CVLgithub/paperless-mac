@@ -19,6 +19,8 @@ final class DashboardViewController: NSViewController {
     private let refreshButton = PillIconButton(icon: .refresh, title: nil, style: .surface)
     private let allDocsButton = PillIconButton(icon: .files, title: "Alle Dokumente", style: .surface)
     private let viewsButton = PillIconButton(icon: .sliders, title: "Ansichten", style: .surface)
+    /// Only if there is something to do.
+    let inboxButton = PillIconButton(icon: .inbox, title: "Posteingang abarbeiten", style: .primary)
 
     let figures = DashboardFigureStrip()
 
@@ -42,6 +44,27 @@ final class DashboardViewController: NSViewController {
         onRetry: { [weak self] in self?.state.reloadDocuments() }
     )
 
+    // Documents opened last
+    private var openedDocuments: [Int: PaperlessDocument] = [:]
+    private var openedError: String?
+    /// The documents and their state that were asked for last.
+    private var requestedOpened: (ids: Set<Int>, generation: Int)?
+    private var openedGeneration = 0
+    private lazy var openedSection: DashboardSectionView = {
+        let section = DashboardSectionView(
+            state: state, icon: .bookmark, isAccented: false, linkTitle: "Liste leeren",
+            linkHint: "Liste leeren. Die Seiten, auf denen du aufgehört hast, bleiben gemerkt.",
+            mostColumns: ReadingHistory.recentLimit,
+            actions: cardActions, onShowAll: { [weak self] in self?.state.reading.clearList() },
+            onRetry: { [weak self] in
+                self?.requestedOpened = nil
+                self?.refresh()
+            }
+        )
+        section.progress = { [weak self] in self?.state.reading.history.mark(for: $0.id)?.progressText }
+        return section
+    }()
+
     private enum Metrics {
         static let side: CGFloat = 24
         /// The page runs below the top bar.
@@ -51,6 +74,8 @@ final class DashboardViewController: NSViewController {
         static let figuresGap: CGFloat = 24
         /// Cards with many badges use some of it.
         static let sectionGap: CGFloat = 30
+        /// Narrower pages have no room for all buttons with their whole titles.
+        static let fullTitleWidth: CGFloat = 780
         /// Rows this close to the visible part get their cards before they are scrolled into view.
         static let nearby: CGFloat = 300
     }
@@ -71,6 +96,9 @@ final class DashboardViewController: NSViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(sessionDidChange), name: .paperlessSessionDidChange, object: state
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(readingDidChange), name: .paperlessReadingDidChange, object: state.readingMemory
+        )
     }
 
     required init?(coder: NSCoder) {
@@ -89,6 +117,15 @@ final class DashboardViewController: NSViewController {
         previewLoadGeneration += 1
         loadedPreviewContextKey = ""
         loadedViewsKey = ""
+        forgetOpened()
+        if isViewLoaded { openedSection.setIsHidden(true) }
+    }
+
+    /// Something is read in a PDF window while this page is in sight.
+    @objc private func readingDidChange() {
+        guard isViewLoaded, view.window != nil, !view.isHiddenOrHasHiddenAncestor else { return }
+        updateOpened()
+        view.needsLayout = true
     }
 
     override func loadView() {
@@ -121,6 +158,8 @@ final class DashboardViewController: NSViewController {
         allDocsButton.toolTip = "Alle Dokumente öffnen"
         viewsButton.action = #selector(manageViewsClicked)
         viewsButton.toolTip = "Gespeicherte Ansichten verwalten"
+        inboxButton.action = #selector(inboxClicked)
+        inboxButton.toolTip = "Das erste Dokument im Posteingang öffnen"
         for button in headerButtons {
             button.target = self
             button.setAccessibilityLabel(button.toolTip)
@@ -130,6 +169,8 @@ final class DashboardViewController: NSViewController {
         page.addSubview(subtitleLabel)
         headerButtons.forEach { page.addSubview($0) }
         page.addSubview(figures)
+        openedSection.isHidden = true
+        page.addSubview(openedSection)
         page.addSubview(recentSection)
     }
 
@@ -138,12 +179,24 @@ final class DashboardViewController: NSViewController {
         refresh()
     }
 
-    private var headerButtons: [PillIconButton] { [refreshButton, allDocsButton, viewsButton] }
+    private var headerButtons: [PillIconButton] { [inboxButton, refreshButton, allDocsButton, viewsButton] }
 
     // MARK: - Layout
 
     /// Views on the page in their order from top to bottom.
-    var sections: [DashboardSectionView] { viewSections.map { $0.view } + [recentSection] }
+    var sections: [DashboardSectionView] {
+        (openedSection.isHidden ? [] : [openedSection]) + viewSections.map { $0.view } + [recentSection]
+    }
+
+    /// For the check in the demo.
+    var demoOpenedSection: DashboardSectionView? { openedSection.isHidden ? nil : openedSection }
+    /// The title, the buttons next to it and the sections below do not touch each other.
+    var demoIsTidy: Bool {
+        let header = [titleLabel.frame.union(subtitleLabel.frame)] + headerButtons.filter { !$0.isHidden }.map { $0.frame }
+        return zip(header, header.dropFirst()).allSatisfy { $0.maxX <= $1.minX }
+            && (header + sections.map { $0.frame }).allSatisfy { $0.maxX <= page.bounds.width }
+            && zip(sections, sections.dropFirst()).allSatisfy { $0.frame.maxY <= $1.frame.minY }
+    }
 
     private func placeContents() {
         scrollView.frame = view.bounds
@@ -153,7 +206,8 @@ final class DashboardViewController: NSViewController {
         var y = Metrics.top
 
         var right = left + width
-        for button in headerButtons.reversed() {
+        inboxButton.setTitle(width < Metrics.fullTitleWidth ? "Abarbeiten" : "Posteingang abarbeiten")
+        for button in headerButtons.reversed() where !button.isHidden {
             let size = button.intrinsicContentSize
             button.frame = page.roundedToPixels(NSRect(
                 x: right - size.width, y: y + 4, width: size.width, height: size.height
@@ -171,16 +225,18 @@ final class DashboardViewController: NSViewController {
         figures.frame = NSRect(x: left, y: y, width: width, height: figuresHeight)
         if figuresHeight > 0 { y += figuresHeight + Metrics.figuresGap }
 
+        func place(_ section: DashboardSectionView) {
+            let frame = NSRect(x: left, y: y, width: width, height: section.height(width: width))
+            if section.frame != frame { section.frame = frame }
+            y = frame.maxY + Metrics.sectionGap
+        }
+        if !openedSection.isHidden { place(openedSection) }
         if let card = emptyViewsCard, let place = emptyViewsCardPlace {
             place.top.constant = y
             place.width.constant = width
             y += ceil(card.fittingSize.height) + Metrics.sectionGap
         }
-        for section in sections {
-            let frame = NSRect(x: left, y: y, width: width, height: section.height(width: width))
-            if section.frame != frame { section.frame = frame }
-            y = frame.maxY + Metrics.sectionGap
-        }
+        for section in sections where section !== openedSection { place(section) }
         let size = NSSize(width: pageWidth, height: y - Metrics.sectionGap + Metrics.bottom)
         if page.frame.size != size { page.setFrameSize(size) }
         wakeNearbySections()
@@ -233,6 +289,8 @@ final class DashboardViewController: NSViewController {
             .storagePaths: state.storagePaths.count
         ]))
 
+        updateOpened()
+        inboxButton.setIsHidden(state.inboxCount < 1 || state.inboxTags.ids.isEmpty)
         updateViewSections(views)
 
         let recent = Array(state.documents.prefix(DashboardSectionView.documentLimit))
@@ -241,6 +299,58 @@ final class DashboardViewController: NSViewController {
             : .documents(recent)
         recentSection.show(title: "Zuletzt hinzugefügt", count: nil, content: recentContent)
         view.needsLayout = true
+    }
+
+    // MARK: - Opened Last
+
+    private func forgetOpened() {
+        openedDocuments = [:]
+        openedError = nil
+        requestedOpened = nil
+        openedGeneration += 1
+    }
+
+    /// Only there if a document was opened. One request brings all of them.
+    private func updateOpened() {
+        let ids = state.reading.history.recentIDs
+        guard !ids.isEmpty else {
+            forgetOpened()
+            openedSection.setIsHidden(true)
+            return
+        }
+        let wanted = Set(ids.prefix(ReadingHistory.recentLimit))
+        let isCurrent = requestedOpened.map { $0.generation == state.documentGeneration && wanted.isSubset(of: $0.ids) } ?? false
+        if !isCurrent { loadOpened(ids) }
+
+        let documents = Array(ids.compactMap { openedDocuments[$0] }.prefix(ReadingHistory.recentLimit))
+        let content: DashboardSectionView.Content
+        if !documents.isEmpty {
+            content = .documents(documents)
+        } else if let error = openedError {
+            content = .failure(error)
+        } else {
+            content = .loading
+        }
+        openedSection.show(title: "Zuletzt geöffnet", count: nil, content: content)
+        openedSection.setIsHidden(false)
+    }
+
+    private func loadOpened(_ ids: [Int]) {
+        requestedOpened = (Set(ids.prefix(AppState.recentRequestLimit)), state.documentGeneration)
+        openedError = nil
+        openedGeneration += 1
+        let generation = openedGeneration
+        state.fetchRecentDocuments { [weak self] result in
+            guard let self = self, self.openedGeneration == generation else { return }
+            switch result {
+            case .success(let documents):
+                self.openedDocuments = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            // Cards that are there already stay.
+            case .failure(let error): self.openedError = error.userMessage
+            }
+            self.updateOpened()
+            self.view.needsLayout = true
+        }
     }
 
     private func updateViewSections(_ views: [SavedView]) {
@@ -370,6 +480,7 @@ final class DashboardViewController: NSViewController {
         // Even if a load is running already. The old documents stay until the new ones are here.
         loadedPreviewContextKey = ""
         loadedViewsKey = ""
+        requestedOpened = nil
         state.refreshAll()
         refresh()
     }
@@ -380,6 +491,10 @@ final class DashboardViewController: NSViewController {
 
     @objc private func manageViewsClicked() {
         onNavigate(.manage(.savedViews))
+    }
+
+    @objc private func inboxClicked() {
+        state.inbox.start()
     }
 }
 

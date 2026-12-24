@@ -164,6 +164,8 @@ final class PDFPageWorker {
 
     // Used on `queue` only.
     private var sourceDocument: PDFDocument?
+    /// Read when something is written, once for all parts.
+    private lazy var sourceOutline = sourceDocument?.outlineBranches() ?? []
 
     /// - Parameter pageCount: Pages the viewer shows. If the file has others by now, nothing is written.
     init(source: Source, pageCount: Int) {
@@ -237,13 +239,17 @@ final class PDFPageWorker {
 
     private func data(of contents: [PDFPageContent]) -> Data? {
         let output = PDFDocument()
+        var places: [Int: Int] = [:]
         for content in contents {
             guard let page = editedPage(content) else { return nil }
+            places[content.page.id] = output.pageCount
             output.insert(page, at: output.pageCount)
         }
-        guard output.pageCount == contents.count, let data = output.dataRepresentation(), !data.isEmpty else {
-            return nil
-        }
+        guard output.pageCount == contents.count else { return nil }
+        // Not every page of the file may be here, and those that are may be in another place.
+        output.setOutline(OutlineBranch.placed(sourceOutline, at: places))
+        if let source = sourceDocument { output.takeDetails(of: source) }
+        guard let data = output.dataRepresentation(), !data.isEmpty else { return nil }
         return data
     }
 }

@@ -984,9 +984,11 @@ final class DocumentCardItem: NSCollectionViewItem {
     }
 
     /// Cheap if the card already shows the document like this.
+    /// - Parameter progress: How far the document was read, in place of its number of pages.
     func configure(
         document: PaperlessDocument,
         state: AppState,
+        progress: String? = nil,
         onOpen: @escaping () -> Void,
         onPreview: @escaping () -> Void,
         onExport: @escaping () -> Void,
@@ -999,11 +1001,14 @@ final class DocumentCardItem: NSCollectionViewItem {
         self.onExport = onExport
         self.onToggleSelect = onToggleSelect
 
-        let model = DocumentCardModel(document: document, state: state, tagLimit: 5)
+        let model = DocumentCardModel(document: document, state: state, tagLimit: 5, progress: progress)
         let old = shown
         if model != old {
             shown = model
             show(model, insteadOf: old)
+            if isOnDashboard {
+                view.setAccessibilityLabel([model.title, model.date, progress].compactMap { $0 }.joined(separator: ", "))
+            }
         }
         thumbnail.load(document, scale: view.pixelsPerPoint, state: state)
     }
@@ -1178,6 +1183,9 @@ final class DocumentCardItem: NSCollectionViewItem {
 
         menu.addItem(.separator())
 
+        if state?.inbox.canTakeOut(doc) == true {
+            menu.addItem(.takeOutOfInbox(target: self, action: #selector(ctxTakeOutOfInbox)))
+        }
         let trashItem = NSMenuItem(title: "In Papierkorb verschieben", action: #selector(ctxMoveToTrash), keyEquivalent: "")
         trashItem.target = self
         menu.addItem(trashItem)
@@ -1190,6 +1198,10 @@ final class DocumentCardItem: NSCollectionViewItem {
     @objc private func ctxPreview() { onPreview?() }
     @objc private func ctxToggleSelect() { onToggleSelect?() }
     @objc private func ctxExport() { onExport?() }
+
+    @objc private func ctxTakeOutOfInbox() {
+        if let doc = document { state?.inbox.takeOut(doc) }
+    }
 
     @objc private func ctxMoveToTrash() {
         guard let doc = document, let state = state else { return }

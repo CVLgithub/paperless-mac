@@ -236,6 +236,8 @@ final class AppState {
     private var storagePathByID: [Int: StoragePath] = [:]
     private var customFieldByID: [Int: CustomField] = [:]
     private var savedViewByID: [Int: SavedView] = [:]
+    private(set) var inboxTags = InboxTags([])
+    private(set) lazy var inbox = InboxWork(state: self)
 
     // Active Navigation & Filters
     private(set) var destination: SidebarDestination = .allDocuments
@@ -341,7 +343,9 @@ final class AppState {
     // Detail View
     private(set) var openDocument: PaperlessDocument? {
         didSet {
-            if openDocument == nil { inspector.documentClosed() }
+            guard openDocument == nil else { return }
+            inspector.documentClosed()
+            inbox.documentClosed()
         }
     }
 
@@ -433,6 +437,8 @@ final class AppState {
     /// More finished tasks than this are only counted, not listed.
     static let maximumListedTasks = 500
     private let versionReadMarks = VersionReadMarks()
+    /// Use `reading`, which looks after the account.
+    let readingMemory = ReadingMemory.forApp()
 
     init(
         preferences: AppPreferences = AppPreferences(),
@@ -790,6 +796,7 @@ final class AppState {
         activeListTask?.cancel()
         studiumClient.resetApiState()
         clearLoadedData()
+        forgetReading()
         isDemoMode = false
         session = nil
         openDocument = nil
@@ -813,6 +820,7 @@ final class AppState {
         apiClient?.cancelUploads()
         initialLoad = nil
         listWaiters = []
+        inbox.reset()
         isRefreshingList = false
         isSessionExpired = false
         pendingOriginalDeletions = 0
@@ -879,6 +887,8 @@ final class AppState {
         studiumBadgesByDocID = [:]
         rebuildLookupTables()
         NotificationCenter.default.post(name: .paperlessSessionDidChange, object: self)
+        // Whatever is still open belongs to the former account.
+        readingMemory.select(.nobody)
     }
 
     private func syncFromDemoStore() {
@@ -1028,7 +1038,7 @@ final class AppState {
     /// Hands an answer over on the main thread. Answers that arrive after a login, logout or
     /// server change belong to another account: nothing is stored and the caller sees a
     /// cancelled request.
-    private func deliver<Value>(
+    func deliver<Value>(
         to completion: @escaping (Result<Value, PaperlessAPIError>) -> Void,
         onSuccess: ((AppState, Value) -> Void)? = nil
     ) -> (Result<Value, PaperlessAPIError>) -> Void {
@@ -1557,8 +1567,15 @@ final class AppState {
     }
 
     /// Runs `work` as soon as no list is on its way any more, whatever became of it.
-    private func afterList(_ work: @escaping () -> Void) {
+    func afterList(_ work: @escaping () -> Void) {
         if isRefreshingList { listWaiters.append(work) } else { work() }
+    }
+
+    /// Asks for the next page unless one is on its way, and runs `work` once it is there, came to nothing or was
+    /// replaced by another list.
+    func afterNextPage(_ work: @escaping () -> Void) {
+        loadNextPageIfNeeded()
+        if isLoadingMore || isRefreshingList { listWaiters.append(work) } else { work() }
     }
 
     private func listDidAnswer() {
@@ -1844,6 +1861,7 @@ final class AppState {
             completion: receive { state, result in
                 guard state.listGeneration == generation else { return }
                 state.isLoadingMore = false
+                defer { state.listDidAnswer() }
                 switch result {
                 case .success(let page):
                     state.loadedDocuments.append(page.results, count: page.count)
@@ -2540,7 +2558,7 @@ final class AppState {
         }.sorted { ($0.latestAdded ?? "") > ($1.latestAdded ?? "") }
     }
 
-    private var versionReadAccount: String {
+    var versionReadAccount: String {
         guard !isDemoMode, let session = session else { return VersionReadMarks.demoAccount }
         return VersionReadMarks.account(
             serverURL: session.serverURL, username: preferences.username ?? session.username
@@ -3187,6 +3205,10 @@ final class AppState {
         let effect = previous.map {
             listRules.effect(from: DocumentTraits($0), to: DocumentTraits(updated), textChanged: textChanged)
         }
+        if let previous = previous, inboxTags.contain(previous) != inboxTags.contain(updated) {
+            // The server tells the number a little later.
+            inboxCount = max(0, inboxCount + (inboxTags.contain(updated) ? 1 : -1))
+        }
         replaceDocumentInMemory(updated)
         listMemory = [:]
         switch effect {
@@ -3201,20 +3223,23 @@ final class AppState {
         DocumentListRules(
             request: documentQuery?.request ?? .nothing,
             sortField: sortField,
-            inboxTagIDs: Set(tags.filter { $0.isInboxTag == true }.map { $0.id })
+            inboxTagIDs: inboxTags.ids
         )
     }
 
     private func refreshStatistics(answered: @escaping () -> Void = {}) {
         guard !isDemoMode, session != nil else { return }
+        let generation = savedViewCounts.generation
         apiClient.fetchStatistics(completion: reporting(answered, receive { state, result in
+            // Documents have changed since. The numbers from after that are on their way.
+            guard state.savedViewCounts.generation == generation else { return }
             if case .success(let stats) = result { state.show(stats) }
         }))
     }
 
     private func show(_ stats: Statistics) {
-        guard assign(\.statistics, stats) else { return }
-        inboxCount = stats.documentsInbox ?? 0
+        let isNewCount = assign(\.inboxCount, stats.documentsInbox ?? 0)
+        guard assign(\.statistics, stats) || isNewCount else { return }
         scheduleSnapshotSave()
         notifyChange(.counters)
     }
@@ -3807,7 +3832,7 @@ final class AppState {
     }
 
     /// The previews of several views arrive one after the other; one request is enough for all of them.
-    private func loadStudiumBadges(forPreviews previews: [PaperlessDocument]) {
+    func loadStudiumBadges(forPreviews previews: [PaperlessDocument]) {
         let ids = previews.map { $0.id }
         guard !previewDocumentIDs.isSuperset(of: ids) || !badgeRequestedIDs.isSuperset(of: ids) else { return }
         previewDocumentIDs.formUnion(ids)
@@ -4282,6 +4307,9 @@ final class AppState {
         isSelectionMode = false
     }
 
+    /// What the shown list asks for, `nil` on pages without one.
+    var listRequest: DocumentQuery.Request? { documentQuery?.request }
+
     /// `nil` on pages without a document list.
     private var documentQuery: DocumentQuery? {
         let page: DocumentQuery.Page
@@ -4333,6 +4361,7 @@ final class AppState {
         storagePathByID = Dictionary(storagePaths.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         customFieldByID = Dictionary(customFields.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         savedViewByID = Dictionary(savedViews.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        inboxTags = InboxTags(tags)
     }
 
     /// Reports a change. Everything reported in one pass of the run loop is announced together.
