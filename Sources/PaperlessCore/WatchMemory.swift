@@ -10,7 +10,7 @@ public struct WatchSettings: Codable, Equatable {
 
     public var isOn = false
     public var folder: String?
-    /// The drive of the folder. Another one may show up under the same name.
+    /// The drive of the folder. Another one may show up under the same name, or an empty folder in its place.
     public var volume: String?
     public var tags: [Int] = []
     public var afterwards = Afterwards.move
@@ -48,7 +48,7 @@ public struct WatchRecord: Codable, Equatable {
     public let checksum: String?
     public fileprivate(set) var state: State
     public fileprivate(set) var move: Move?
-    /// The file has left the folder or has other contents now. The record stays, because its contents may come back.
+    /// The file has left the folder or has other contents now. The record stays, because both may come back.
     public fileprivate(set) var isGone = false
     public fileprivate(set) var date: Date
 
@@ -64,8 +64,6 @@ public struct WatchRecord: Codable, Equatable {
 /// The settings of one account and everything known about its files.
 public struct WatchMemory: Codable, Equatable {
     static let currentVersion = 1
-    /// Files that are not in the folder any more. Only their contents could come back.
-    static let maximumOldRecords = 3000
 
     public private(set) var version = WatchMemory.currentVersion
     public private(set) var settings = WatchSettings()
@@ -78,7 +76,14 @@ public struct WatchMemory: Codable, Equatable {
 
     /// What would be uploaded if everything in the folder counted.
     public func waitingFiles(in listing: FolderListing, folder: String) -> [WatchedFile] {
-        files(in: listing, folder: folder, includingIgnored: true)
+        files(among: listing.files, folder: folder, includingIgnored: true)
+    }
+
+    /// Only while watching is off. With it on the user has to be asked about what is in the new folder.
+    public mutating func choose(folder: String, volume: String?) {
+        guard !settings.isOn else { return }
+        settings.folder = folder
+        settings.volume = volume
     }
 
     /// - Parameters:
@@ -93,7 +98,7 @@ public struct WatchMemory: Codable, Equatable {
             records.removeAll { $0.folder == folder && $0.state == .ignored }
             return
         }
-        for file in files(in: listing, folder: folder, includingIgnored: false) {
+        for file in newFiles(in: listing, folder: folder) {
             add(file, folder: folder, checksum: nil, state: .ignored, now: now)
         }
         // They would look new as soon as they are loaded.
@@ -118,16 +123,20 @@ public struct WatchMemory: Codable, Equatable {
 
     /// Files with nothing known about them.
     public func newFiles(in listing: FolderListing, folder: String) -> [WatchedFile] {
-        files(in: listing, folder: folder, includingIgnored: false)
+        files(among: listing.files, folder: folder, includingIgnored: false)
     }
 
-    private func files(in listing: FolderListing, folder: String, includingIgnored: Bool) -> [WatchedFile] {
+    public func isNew(_ file: WatchedFile, folder: String) -> Bool {
+        !files(among: [file], folder: folder, includingIgnored: false).isEmpty
+    }
+
+    private func files(among files: [WatchedFile], folder: String, includingIgnored: Bool) -> [WatchedFile] {
         var byName: [String: WatchRecord] = [:], byNumber: [UInt64: WatchRecord] = [:]
         for record in records where record.folder == folder && !record.isGone {
             byName[record.file.name] = record
             byNumber[record.file.number] = record
         }
-        return listing.files.filter { file in
+        return files.filter { file in
             if let record = byName[file.name] {
                 // Somebody may go on writing a text that was there before. That does not make it new.
                 if record.state == .ignored { return includingIgnored }
@@ -140,32 +149,44 @@ public struct WatchMemory: Codable, Equatable {
         }
     }
 
-    /// Follows files that were renamed or taken away.
+    /// Follows files that were renamed or taken away, and knows them when they are back.
+    /// - Parameter maximum: How many files are remembered that are not in the folder any more.
     /// - Returns: Whether anything has changed.
     @discardableResult
-    public mutating func update(with listing: FolderListing, folder: String) -> Bool {
+    public mutating func update(with listing: FolderListing, folder: String, maximum: Int = 3000) -> Bool {
         let before = records
         let byNumber = Dictionary(listing.files.map { ($0.number, $0) }, uniquingKeysWith: { first, _ in first })
-        records = records.compactMap { record in
-            guard record.folder == folder, !record.isGone, !listing.contains(name: record.file.name) else { return record }
-            var record = record
-            if let file = byNumber[record.file.number], file.isSame(as: record.file) {
-                record.file = file
-                return record
+        for index in records.indices where records[index].folder == folder && !records[index].isGone {
+            let old = records[index].file
+            guard !listing.contains(name: old.name) else { continue }
+            if let file = byNumber[old.number], file.isSame(as: old) {
+                records[index].file = file
+            } else {
+                records[index].isGone = true
             }
-            // Another file that gets its name one day is new.
-            if record.state == .ignored { return nil }
-            record.isGone = true
-            return record
         }
-        removeOldRecords()
+        // A network drive may look empty for a moment. Its old files must not look new after that.
+        let byName = Dictionary(listing.files.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        var here = Set(records.filter { $0.folder == folder && !$0.isGone }.map { $0.file.name })
+        for index in records.indices.reversed() where records[index].folder == folder && records[index].isGone {
+            let old = records[index].file
+            guard !here.contains(old.name), byName[old.name]?.isSame(as: old) == true || listing.awayNames.contains(old.name) else {
+                continue
+            }
+            records[index].isGone = false
+            here.insert(old.name)
+        }
+        removeOldRecords(maximum: maximum)
         return records != before
     }
 
-    private mutating func removeOldRecords() {
-        let old = records.filter { !$0.isOpen && $0.move == nil && ($0.isGone || $0.folder != settings.folder) }
-        guard old.count > Self.maximumOldRecords else { return }
-        let removed = Set(old.prefix(old.count - Self.maximumOldRecords).map { $0.id })
+    private mutating func removeOldRecords(maximum: Int) {
+        let old = records.filter {
+            guard !$0.isOpen, $0.move == nil else { return false }
+            return $0.folder != settings.folder || ($0.isGone && $0.state != .ignored)
+        }
+        guard old.count > maximum else { return }
+        let removed = Set(old.prefix(old.count - maximum).map { $0.id })
         records.removeAll { removed.contains($0.id) }
     }
 
@@ -181,7 +202,10 @@ public struct WatchMemory: Codable, Equatable {
 
     /// The file is written completely and its contents are read.
     public mutating func begin(_ file: WatchedFile, folder: String, checksum: String, now: Date) -> Beginning {
-        if let index = records.lastIndex(where: { $0.isHere(file.name, in: folder) && $0.checksum == checksum }) {
+        // `ignored`: the user has said so while it was read.
+        if let index = records.lastIndex(where: {
+            $0.isHere(file.name, in: folder) && ($0.checksum == checksum || $0.state == .ignored)
+        }) {
             records[index].file = file
             return .known(records[index], isNews: false)
         }

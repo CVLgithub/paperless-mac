@@ -55,21 +55,55 @@ final class WatchMemoryTests: XCTestCase {
         XCTAssertNil(settings.folder)
     }
 
+    func testAnotherFolderNeedsAQuestion() {
+        var memory = WatchMemory()
+        memory.choose(folder: "/Beispiel/Eins", volume: "v")
+        XCTAssertEqual(memory.settings.folder, "/Beispiel/Eins")
+        XCTAssertFalse(memory.settings.isOn)
+        memory = watching()
+        memory.choose(folder: "/Beispiel/Zwei", volume: nil)
+        XCTAssertEqual(memory.settings.folder, folder)
+    }
+
     func testOnlyNewFiles() {
         let old = file("Alt.pdf", number: 1), new = file("Neu.pdf", number: 2)
         var memory = watching([old])
         XCTAssertTrue(memory.settings.isOn)
         XCTAssertEqual(newNames(memory, [old, new]), ["Neu.pdf"])
+        XCTAssertEqual([old, new].map { memory.isNew($0, folder: folder) }, [false, true])
         XCTAssertEqual(memory.waitingFiles(in: listing([old, new]), folder: folder).count, 2, "asked again when switched on again")
         memory.update(with: listing([file("Älter.pdf", number: 1)]), folder: folder)
         XCTAssertEqual(newNames(memory, [file("Älter.pdf", number: 1)]), [], "it only has another name")
         XCTAssertEqual(newNames(memory, [file("Älter.pdf", size: 30, number: 5)]), [], "somebody goes on writing it")
     }
 
+    func testIgnoredWhileItWasRead() {
+        let old = file("Alt.pdf", number: 1)
+        var memory = watching([old])
+        assertKnown(memory.begin(old, folder: folder, checksum: "a", now: now), .ignored, isNews: false)
+        XCTAssertEqual(newNames(memory, [old]), [])
+        XCTAssertNil(memory.lastRecord)
+    }
+
     func testOldNameForANewFile() {
         var memory = watching([file("Scan.pdf", number: 1)])
         XCTAssertTrue(memory.update(with: listing([]), folder: folder))
         XCTAssertEqual(newNames(memory, [file("Scan.pdf", number: 2)]), ["Scan.pdf"], "the old one was taken away before")
+    }
+
+    func testDriveThatLooksEmptyForAMoment() throws {
+        let old = file("Alt.pdf", number: 1), done = file("Fertig.pdf", number: 2)
+        var memory = watching([old], away: ["Wolke.pdf"])
+        let id = try upload(done, "b", in: &memory)
+        memory.set(.done(document: 7), for: id, now: now)
+        memory.moved(id, .failed)
+        let before = memory
+        memory.update(with: listing([]), folder: folder)
+        XCTAssertNotEqual(memory, before)
+        let after = listing([old, done], away: ["Wolke.pdf"])
+        memory.update(with: after, folder: folder)
+        XCTAssertEqual(memory, before)
+        XCTAssertEqual(memory.newFiles(in: after, folder: folder), [])
     }
 
     func testFilesInTheCloudAreNotNewWhenLoaded() {
@@ -192,16 +226,20 @@ final class WatchMemoryTests: XCTestCase {
     // MARK: - Memory
 
     func testOldRecordsLeave() throws {
-        var memory = watching()
-        for number in 1...(WatchMemory.maximumOldRecords + 5) {
+        let ignored = file("Alt.pdf", number: 500)
+        var memory = watching([ignored])
+        for number in 1...15 {
             let id = try upload(file("\(number).pdf", number: UInt64(number)), "\(number)", in: &memory)
             if number > 1 { memory.set(.done(document: number), for: id, now: now) }
             memory.moved(id, .moved)
         }
         let last = file("letzte.pdf", number: 9999)
         _ = try upload(last, "letzte", in: &memory)
-        memory.update(with: listing([last]), folder: folder)
-        XCTAssertEqual(memory.records.count, WatchMemory.maximumOldRecords + 2)
+        memory.update(with: listing([last]), folder: folder, maximum: 10)
+        XCTAssertEqual(memory.records.count, 13)
+        XCTAssertEqual(newNames(memory, [ignored]), ["Alt.pdf"])
+        memory.update(with: listing([last, ignored]), folder: folder, maximum: 10)
+        XCTAssertEqual(newNames(memory, [ignored]), [], "the answer of the user holds as long as the folder does")
         XCTAssertEqual(memory.openRecords.map { $0.file.name }, ["1.pdf", "letzte.pdf"], "what is unclear stays")
     }
 

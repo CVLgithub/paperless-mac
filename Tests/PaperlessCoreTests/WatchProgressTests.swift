@@ -42,15 +42,18 @@ final class WatchProgressTests: XCTestCase {
     func testInterruptedUpload() throws {
         let sending = try record(.sending)
         XCTAssertEqual(WatchStep.after(.found(document: 7), for: sending, questions: 0), .set(.done(document: 7)))
-        XCTAssertEqual(WatchStep.after(.running(task: "t"), for: sending, questions: 0), .set(.processing(task: "t")))
+        XCTAssertEqual(
+            WatchStep.after(.running(task: "t"), for: sending, questions: 50), .ask(after: 60), "others may scan a Scan.pdf, too"
+        )
         XCTAssertEqual(WatchStep.after(.missing, for: sending, questions: 0), .takeBack)
         XCTAssertEqual(WatchStep.after(.failed(.timeout), for: sending, questions: 0), .pause(.serverAway))
         XCTAssertEqual(WatchStep.after(.failed(.parse("Anmeldung im Hotel")), for: sending, questions: 0), .pause(.serverAway))
         XCTAssertEqual(WatchStep.after(.failed(.unauthorized), for: sending, questions: 0), .pause(.signedOut))
         XCTAssertEqual(WatchStep.after(.failed(.cancelled), for: sending, questions: 0), .nothing)
+        let hidden = WatchStep.Answer.failed(.http(status: 403, message: ""))
+        XCTAssertEqual(WatchStep.after(hidden, for: sending, questions: 0), .ask(after: 10), "a document may still show up")
         XCTAssertEqual(
-            WatchStep.after(.failed(.http(status: 403, message: "")), for: sending, questions: 0), .set(.unconfirmed),
-            "not a second time as long as nobody can tell"
+            WatchStep.after(hidden, for: sending, questions: 99), .set(.unconfirmed), "not a second time if nobody can tell"
         )
     }
 
@@ -62,6 +65,10 @@ final class WatchProgressTests: XCTestCase {
             waited += pause
         }
         XCTAssertEqual(WatchStep.after(.missing, for: processing, questions: questions), .set(.unconfirmed))
+        XCTAssertEqual(
+            WatchStep.after(.running(task: "t"), for: processing, questions: questions), .set(.processing(task: "t")),
+            "text recognition may take hours"
+        )
         XCTAssertGreaterThan(waited, 3000)
         XCTAssertLessThan(questions, 12)
     }

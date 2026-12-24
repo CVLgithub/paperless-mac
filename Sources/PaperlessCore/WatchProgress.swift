@@ -50,7 +50,7 @@ public enum WatchStep: Equatable {
     /// What the server says about a file when asked for it.
     public enum Answer: Equatable {
         case found(document: Int)
-        /// It is working on it.
+        /// It is working on it, or at least on a file with this name.
         case running(task: String)
         case rejected(reason: String)
         /// It knows neither a document nor a task.
@@ -87,19 +87,19 @@ public enum WatchStep: Equatable {
         }
     }
 
-    /// - Parameter questions: How often the server did not know anything about this file.
+    /// - Parameter questions: How often the server had nothing to say about this file.
     public static func after(_ answer: Answer, for record: WatchRecord, questions: Int) -> WatchStep {
         switch answer {
         case .found(let document): return .set(.done(document: document))
-        case .running(let task): return .set(.processing(task: task))
+        case .running(let task):
+            // It may be the file of somebody else, so only the contents count once the task is through.
+            return record.state == .sending ? .ask(after: 60) : .set(.processing(task: task))
         case .rejected(let reason): return .set(.rejected(reason: reason))
         case .failed(.cancelled): return .nothing
         case .failed(.unauthorized), .failed(.missingSession): return .pause(.signedOut)
+        case .missing where record.state == .sending: return .takeBack
         case .missing, .failed(.http(status: 403, _)):
-            if record.state == .sending {
-                // Without an answer a second upload could become a second document.
-                return answer == .missing ? .takeBack : .set(.unconfirmed)
-            }
+            // This account may not see tasks: a document would still show up. Uploading once more could make a second.
             return pause(beforeQuestion: questions).map { .ask(after: $0) } ?? .set(.unconfirmed)
         // Whatever it is, for example the login page of a hotel, it says nothing about the file.
         case .failed: return .pause(.serverAway)
@@ -144,7 +144,7 @@ public enum WatchText {
     public static func status(_ status: WatchStatus) -> String {
         switch status {
         case .noAccount: return "Verfügbar, sobald du angemeldet bist"
-        case .off: return "Aus. Neue Dateien im Ordner landen sonst von selbst in Paperless"
+        case .off: return "Neue Dateien in einem Ordner landen von selbst in Paperless"
         case .watching(open: 0): return "Der Ordner wird überwacht"
         case .watching(open: 1): return "Der Ordner wird überwacht · 1 Datei ist unterwegs"
         case .watching(let open): return "Der Ordner wird überwacht · \(open) Dateien sind unterwegs"
