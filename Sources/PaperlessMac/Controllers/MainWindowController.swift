@@ -2131,6 +2131,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             {
                 snap("32e-calendar-month-light.png")
+                let failedGestures = self.studiumCalendarVC.failedGestures()
+                check("calendar gestures", failedGestures.isEmpty, "\(failedGestures)")
                 check("problem counts agree", self.state.studiumProblemCount == 3, "\(self.state.studiumProblemCount)")
                 self.state.selectDestination(.studiumEvents)
             },

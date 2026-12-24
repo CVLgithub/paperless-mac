@@ -14,15 +14,18 @@ final class StudiumCalendarViewController: NSViewController {
     private var events: [StudiumEvent] = []
     private var unassignedDocuments: [StudiumUnassignedDocument] = []
     private var selectedEventID: Int?
-    private var isLoading: Bool = false
-    private var errorMessage: String?
     private var loadGeneration: Int = 0
+    /// Days that were loaded before, so changing the view does not wait for the server.
+    private var memory = CalendarMemory()
+    private var memoryVersion = 0
+    /// The days around the ones on screen are loaded ahead, one request at a time.
+    private var isLoadingAround = false
+    private var aroundGeneration = 0
 
     /// Everything the grid is drawn from, apart from the selection.
     private struct GridContent: Equatable {
         let view: StudiumCalendarView
-        let start: String
-        let end: String
+        let days: CalendarMemory.Days
         let today: String
         let events: [StudiumEvent]
         let documents: [StudiumUnassignedDocument]
@@ -34,6 +37,7 @@ final class StudiumCalendarViewController: NSViewController {
     /// Rows above the scrolling part and the scroller they have to leave room for (K4).
     private var headRows: [CalendarGridRowView] = []
     private var scrollingRow: CalendarGridRowView?
+    private var monthCells: [CalendarMonthDayCell] = []
 
     // Layout & Header UI
     private let rootStack = NSStackView()
@@ -69,7 +73,7 @@ final class StudiumCalendarViewController: NSViewController {
         cornerRadius: RedesignTheme.radiusLG
     )
     private let calendarShadow = CardShadowView(cornerRadius: RedesignTheme.radiusLG)
-    private let calendarBodyHost = NSView()
+    private let calendarBodyHost = CalendarGestureView()
     private lazy var eventPanel: StudiumEventPanelView = {
         StudiumEventPanelView(
             state: state,
@@ -134,50 +138,97 @@ final class StudiumCalendarViewController: NSViewController {
         updateBanner()
     }
 
-    func refresh() {
+    /// What is known of the days on screen is shown right away; the answer of the server follows.
+    func refresh() { load(showsProgress: false) }
+
+    private func load(showsProgress: Bool) {
         updateBanner()
         updateHeading()
 
-        let range = StudiumLogic.visibleRange(view: calendarView, date: anchorDate)
-        let startKey = StudiumLogic.toDateKey(range.start)
-        let endKey = StudiumLogic.toDateKey(range.end)
+        let version = state.studiumDataVersion
+        if memoryVersion != version {
+            memoryVersion = version
+            expireMemory()
+        }
+        let days = visibleDays
+        let isKnown = memory.knows(days)
+        // Without a change of the days, an empty grid must not replace what is shown.
+        if isKnown || !isGridShowing(days) { showKnownDays() }
 
         loadGeneration += 1
-        let gen = loadGeneration, version = state.studiumDataVersion
-        isLoading = true
-        errorMessage = nil
-        spinner.startAnimation(nil)
+        let gen = loadGeneration
+        if isKnown && !showsProgress { spinner.stopAnimation(nil) } else { spinner.startAnimation(nil) }
 
-        state.fetchStudiumCalendar(start: startKey, end: endKey) { [weak self] result in
+        state.fetchStudiumCalendar(start: days.start, end: days.end) { [weak self] result in
             guard let self = self, gen == self.loadGeneration else { return }
             // Something has changed since then; the page loads again right away.
             guard version == self.state.studiumDataVersion else { return }
-            self.isLoading = false
             self.spinner.stopAnimation(nil)
 
             switch result {
             case .success(let response):
-                self.events = response.events
-                self.unassignedDocuments = response.unassignedDocuments
-                self.errorMessage = nil
                 self.errorBanner.setIsHidden(true)
-
-                if let selectedId = self.selectedEventID {
-                    if let updated = self.events.first(where: { $0.id == selectedId }) {
-                        self.eventPanel.showEvent(updated, unassignedCandidates: self.unassignedDocuments)
-                    } else {
-                        self.selectEvent(nil)
-                    }
-                }
-                self.showCalendarGrid()
+                self.memory.store(response, for: days)
+                self.showKnownDays(updatesPanel: true)
+                self.loadDaysAround()
 
             case .failure(let err):
-                self.errorMessage = err.userMessage
                 self.errorLabel.setText(err.userMessage)
                 self.errorBanner.setIsHidden(false)
-                self.showCalendarGrid()
             }
         }
+    }
+
+    /// Loads what the next click can lead to. If that fails, the click loads it.
+    private func loadDaysAround() {
+        guard !isLoadingAround, let days = memory.missing(of: StudiumLogic.daysAround(anchorDate)) else { return }
+        isLoadingAround = true
+        let gen = aroundGeneration, version = state.studiumDataVersion
+        state.fetchStudiumCalendar(start: days.start, end: days.end) { [weak self] result in
+            guard let self = self, gen == self.aroundGeneration else { return }
+            self.isLoadingAround = false
+            // Something has changed since then; the page loads again right away.
+            guard version == self.state.studiumDataVersion else { return }
+            guard case .success(let response) = result else { return }
+            var extended = self.memory
+            extended.store(response, for: days)
+            // After a jump to another year, a late answer must not push out the days on screen.
+            if extended.knows(self.visibleDays) || !self.memory.knows(self.visibleDays) {
+                self.memory = extended
+                self.showKnownDays()
+            }
+            // The user may have moved on in the meantime.
+            self.loadDaysAround()
+        }
+    }
+
+    /// Everything is loaded again; until then, what is known may still be shown.
+    private func expireMemory() {
+        memory.expire()
+        isLoadingAround = false
+        aroundGeneration += 1
+    }
+
+    private var visibleDays: CalendarMemory.Days {
+        StudiumLogic.visibleDays(view: calendarView, date: anchorDate)
+    }
+
+    private func isGridShowing(_ days: CalendarMemory.Days) -> Bool {
+        shownGrid.map { $0.view == calendarView && $0.days == days } ?? false
+    }
+
+    private func showKnownDays(updatesPanel: Bool = false) {
+        let content = memory.content(of: visibleDays)
+        events = content.events
+        unassignedDocuments = content.unassignedDocuments
+        if let id = selectedEventID {
+            if let event = events.first(where: { $0.id == id }) {
+                if updatesPanel { eventPanel.showEvent(event, unassignedCandidates: unassignedDocuments) }
+            } else if updatesPanel || memory.knows(visibleDays) {
+                selectEvent(nil)
+            }
+        }
+        showCalendarGrid()
     }
 
     /// A failed request keeps what is shown, so data of the former account has to go right away,
@@ -185,10 +236,10 @@ final class StudiumCalendarViewController: NSViewController {
     @objc private func sessionDidChange() {
         loadGeneration += 1
         spinner.stopAnimation(nil)
-        isLoading = false
+        expireMemory()
+        memory = CalendarMemory()
         events = []
         unassignedDocuments = []
-        errorMessage = nil
         errorBanner.setIsHidden(true)
         selectEvent(nil)
         showCalendarGrid()
@@ -257,6 +308,8 @@ final class StudiumCalendarViewController: NSViewController {
 
         calendarBodyHost.translatesAutoresizingMaskIntoConstraints = false
         calendarCard.addSubview(calendarBodyHost)
+        calendarBodyHost.onTurn = { [weak self] in self?.turnPage($0) }
+        calendarBodyHost.onChangeView = { [weak self] in self?.changeView(to: $0, at: $1) }
 
         eventPanel.isHidden = true
         eventPanel.translatesAutoresizingMaskIntoConstraints = false
@@ -306,23 +359,39 @@ final class StudiumCalendarViewController: NSViewController {
     }
 
     private func updateViewModeControl() {
+        calendarBodyHost.shownView = calendarView
         viewModeControl.update(
             segments: [.init(value: .week, title: "Woche"), .init(value: .month, title: "Monat")], selected: calendarView
         )
     }
 
     @objc private func prevClicked() {
-        anchorDate = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: -1)
-        refresh()
+        turnPage(-1)
     }
 
     @objc private func nextClicked() {
-        anchorDate = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: 1)
+        turnPage(1)
+    }
+
+    private func turnPage(_ direction: Int) {
+        anchorDate = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: direction)
         refresh()
     }
 
+    /// Two fingers over a day of the month open the week of that day, like a click on its number.
+    private func changeView(to newView: StudiumCalendarView, at place: NSPoint) {
+        if newView == .week, let day = day(at: place) { anchorDate = day }
+        showView(newView)
+    }
+
+    private func day(at place: NSPoint) -> Date? {
+        guard let clip = gridScrollView?.contentView, clip.bounds.contains(clip.convert(place, from: nil)) else { return nil }
+        return monthCells.first { $0.bounds.contains($0.convert(place, from: nil)) }?.date
+    }
+
     @objc private func refreshClicked() {
-        refresh()
+        expireMemory()
+        load(showsProgress: true)
     }
 
     @objc private func settingsClicked() {
@@ -377,6 +446,7 @@ final class StudiumCalendarViewController: NSViewController {
         if let idx = events.firstIndex(where: { $0.id == updated.id }) {
             events[idx] = updated
         }
+        memory.replace(updated)
         if selectedEventID == updated.id {
             eventPanel.showEvent(updated, unassignedCandidates: unassignedDocuments)
         }
@@ -387,11 +457,9 @@ final class StudiumCalendarViewController: NSViewController {
 
     /// Builds the grid only if it would look different.
     private func showCalendarGrid() {
-        let range = StudiumLogic.visibleRange(view: calendarView, date: anchorDate)
         let content = GridContent(
             view: calendarView,
-            start: StudiumLogic.toDateKey(range.start),
-            end: StudiumLogic.toDateKey(range.end),
+            days: visibleDays,
             today: StudiumLogic.toDateKey(Date()),
             events: events,
             documents: unassignedDocuments
@@ -416,6 +484,7 @@ final class StudiumCalendarViewController: NSViewController {
         eventViews = [:]
         headRows = []
         scrollingRow = nil
+        monthCells = []
         gridScrollView = nil
 
         let gridView: NSView
@@ -484,6 +553,57 @@ final class StudiumCalendarViewController: NSViewController {
         calendarView = view
         updateViewModeControl()
         refresh()
+    }
+
+    /// For the check in CI: fingers on the trackpad, from the event to the days on screen. Leaves the
+    /// calendar as it was. Returns what went wrong.
+    func failedGestures() -> [String] {
+        let former = (view: calendarView, date: anchorDate)
+        var failures: [String] = []
+        /// Lays the fingers down, moves them ten times and lifts them, all over the grid of the hours.
+        func move(x: Int32, y: Int32) {
+            let began: Int64 = 1, changed: Int64 = 2, ended: Int64 = 4
+            for phase in [began] + Array(repeating: changed, count: 10) + [ended] {
+                let isMoving = phase == changed
+                guard let event = CGEvent(
+                    scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                    wheel1: isMoving ? y : 0, wheel2: isMoving ? x : 0, wheel3: 0
+                ) else { continue }
+                event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+                if let event = NSEvent(cgEvent: event) { gridScrollView?.scrollWheel(with: event) }
+            }
+        }
+        func pinch(by magnification: Double, at place: NSPoint) {
+            calendarBodyHost.handlePinch(.began, by: 0, at: place)
+            calendarBodyHost.handlePinch(.moved, by: magnification, at: place)
+            calendarBodyHost.handlePinch(.ended, by: 0, at: place)
+        }
+        func check(_ name: String, _ view: StudiumCalendarView, _ date: Date) {
+            let days = StudiumLogic.visibleDays(view: view, date: date)
+            if !isGridShowing(days) || calendarView != view { failures.append("\(name): \(visibleDays) instead of \(days)") }
+        }
+
+        let day = Date()
+        showForDemo(.week, date: day)
+        move(x: -30, y: 0)
+        check("next week", .week, StudiumLogic.addDays(day, days: 7))
+        move(x: 30, y: 0)
+        check("week before", .week, day)
+        move(x: 0, y: -30)
+        check("scrolling keeps the week", .week, day)
+        move(x: -1, y: 0)
+        check("a short way keeps the week", .week, day)
+        pinch(by: -0.3, at: .zero)
+        check("month", .month, day)
+        view.layoutSubtreeIfNeeded()
+        if let cell = monthCells.dropFirst(8).first {
+            pinch(by: 0.3, at: cell.convert(NSPoint(x: cell.bounds.midX, y: cell.bounds.midY), to: nil))
+            check("week of the day under the fingers", .week, cell.date)
+        } else {
+            failures.append("no days in the month")
+        }
+        showForDemo(former.view, date: former.date)
+        return failures
     }
 
     private func register(_ views: [(id: Int, view: CalendarEventTile)]) {
@@ -615,7 +735,7 @@ final class StudiumCalendarViewController: NSViewController {
         let totalHours = StudiumLogic.gridEndHour - StudiumLogic.gridStartHour
         let gridHeight = CGFloat(totalHours) * hourHeight
 
-        let timeScroll = OverlayScrollView()
+        let timeScroll = CalendarScrollView(gestures: calendarBodyHost)
         timeScroll.drawsBackground = false
         timeScroll.hasVerticalScroller = true
         timeScroll.autohidesScrollers = true
@@ -711,7 +831,7 @@ final class StudiumCalendarViewController: NSViewController {
         }
 
         // Scrollable month weeks
-        let scroll = OverlayScrollView()
+        let scroll = CalendarScrollView(gestures: calendarBodyHost)
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -784,6 +904,7 @@ final class StudiumCalendarViewController: NSViewController {
                     onOpenDocumentID: onOpenDocumentID
                 )
                 register(cell.eventViews)
+                monthCells.append(cell)
                 weekRow.addColumnView(cell)
             }
         }
@@ -1134,7 +1255,7 @@ private final class CalendarDocChip: PlainButton {
 }
 
 private final class CalendarMonthDayCell: NSView {
-    private let date: Date
+    let date: Date
     private let inCurrentMonth: Bool
     private let isToday: Bool
     private let onOpenDayWeek: (Date) -> Void
