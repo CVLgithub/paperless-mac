@@ -1958,11 +1958,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 check("shows what was saved", !editor.isInEditMode && editor.demoShownAnnotationCount(onPage: 0) == shown)
                 editor.toggleEditing()
             }),
-            // PDFKit fits the page to its new place a little later; only then a click hits what is shown there.
+            // PDFKit fits the page to its new place a little later. Without the wide page it is larger than
+            // before, so the note has to be scrolled into view.
             (0.5, {
                 guard let editor = controller else { return }
                 let shown = editor.demoShownAnnotationCount(onPage: 0), note = NSPoint(x: 70, y: 385)
-                editor.showPageForDemo(0)
+                editor.showPageForDemo(0, from: 620)
                 editor.selectAnnotationForDemo(at: note, onPage: 0)
                 check("saved text keeps its size", editor.demoTextSize == 20,
                       "\(editor.demoTextSize ?? 0), \(editor.demoClickTarget(at: note, onPage: 0))")
@@ -2459,8 +2460,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         func checkPieces(_ name: String, _ expected: Int) {
             state.flushPendingChanges()
             window.layoutIfNeeded()
-            let count = Self.visibleMaterials(in: rootView)
-            check("pieces of glass \(name)", count == expected, "\(count) instead of \(expected)")
+            let owners = Self.visibleMaterials(in: rootView)
+            // AppKit has some of its own, around the insertion point of a text for example.
+            let own = owners.filter { Bundle(for: $0) == Bundle(for: MainWindowController.self) }
+            check("pieces of glass \(name)", own.count == expected, "\(own) instead of \(expected)")
+            if own.count != owners.count { print("Glass \(name), with those of the system: \(owners)") }
         }
         func composited(_ filename: String) {
             state.flushPendingChanges()
@@ -2619,9 +2623,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         run(0)
     }
 
-    private static func visibleMaterials(in view: NSView) -> Int {
-        guard !view.isHidden else { return 0 }
-        return view.subviews.reduce(view is NSVisualEffectView ? 1 : 0) { $0 + visibleMaterials(in: $1) }
+    /// The views that hold a material, one entry for each.
+    private static func visibleMaterials(in view: NSView) -> [AnyClass] {
+        guard !view.isHidden else { return [] }
+        let own: [AnyClass] = view is NSVisualEffectView ? [type(of: view.superview ?? view)] : []
+        return view.subviews.reduce(own) { $0 + visibleMaterials(in: $1) }
     }
 
     /// Whether every view around it is large enough. Before macOS 14 they cut off whatever lies outside of them,
