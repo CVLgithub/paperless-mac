@@ -77,6 +77,14 @@ Fokusring zeigt, ruft deshalb in `layout()` `letOverflow()` auf. Die Demo läuft
 gebaut, und `ShadowCheck` meldet jede abgeschnittene Stelle. Hinter Dialoge legt das System eine eigene Fläche mit
 kleineren Ecken; `DialogPanel` blendet sie aus.
 
+Wer nicht mehr abschneidet, gilt für das System als sichtbar bis zum Rand der Scroll-Ansicht: `visibleRect` ist dann
+größer als die Ansicht selbst. Eine Mausfläche mit `.inVisibleRect` läge über allen Karten zugleich. Deshalb gibt es für
+die Maus `followMouse(insteadOf:)` und statt `visibleRect` `visibleBounds`. `HoverCheck` meldet in der CI jede zu große
+Fläche und stellt die Maus auf eine Karte.
+
+Die Lichtkante liegt über dem Inhalt eines Knopfs. Was über seinen Rand ragt, etwa die Zahl an der Glocke, braucht eine
+`zPosition` über 1, sonst läuft die Kante hindurch.
+
 Die Ebene mit Kante und Schatten ist ein kleines Bild. Es wird je Radius, Erscheinungsbild und Pixeldichte
 einmal gezeichnet, von allen gleichen Flächen geteilt und nur in der Mitte gedehnt. Beim Vergrößern des
 Fensters wird daher nichts neu gezeichnet.
@@ -140,7 +148,7 @@ neueren Systemen zeigen das nicht. Deshalb gilt:
 
 - Grund und Rahmen eines Feldes (2 pt, Radius 8, 8 pt Innenabstand) liegen **im** Feld. `alignmentRectInsets`
   richtet den Text aus, nicht den Grund. Beim Fokus ändert sich nur die Farbe, der Text bleibt stehen.
-- Was außen liegen muss, also Schatten und der Ring der Tastatur um Knöpfe, ruft `letOverflow(by:)` auf.
+- Was außen liegen muss, also Schatten und der Ring der Tastatur um Knöpfe, ruft `letOverflow()` auf.
   Das öffnet die Ansichten ringsum bis zur nächsten Scroll-Ansicht oder abgerundeten Fläche.
 - `checkGlass` prüft am Titelfeld, dass keine umgebende Ansicht zu klein ist.
 

@@ -1295,10 +1295,7 @@ private final class ManagementSectionPill: RingButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }
@@ -1614,6 +1611,11 @@ private final class ManagementRowCellView: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hover.update()
+    }
 
     /// A row that is used again starts without the mouse over it.
     override func prepareForReuse() {

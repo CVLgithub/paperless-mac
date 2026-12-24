@@ -253,7 +253,7 @@ final class WorkflowBenchmark: NSObject {
             clip.scroll(to: NSPoint(x: 0, y: 2_000))
             scroll?.reflectScrolledClipView(clip)
             settle()
-            let shown = cards().filter { !$0.visibleRect.isEmpty }.sorted { $0.frame.minY < $1.frame.minY }
+            let shown = cards().filter { !$0.visibleBounds.isEmpty }.sorted { $0.frame.minY < $1.frame.minY }
             guard shown.count > 2, let target = button("Ohne Termin lassen", in: shown[shown.count - 1]),
                   let focused = button("Dokument öffnen", in: shown[0]) else { break }
             window.makeFirstResponder(focused)

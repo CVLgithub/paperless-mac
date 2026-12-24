@@ -1672,6 +1672,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 snap("17b-grid-hover-selected-dark.png")
                 self.gridVC.setDemoHover(documentID: nil)
 
+                // The real mouse on card 2: no other card may answer.
+                self.window?.appearance = light
+                self.state.setSelectionMode(false)
+                self.window?.makeKeyAndOrderFront(nil)
+                self.refreshAllUI()
+                HoverCheck.moveMouse(to: self.gridVC.demoCards.dropFirst().first?.view)
+            },
+            {
+                let cards = self.gridVC.demoCards
+                if let window = self.window { snapWindowComposited(window, filename: "17c-grid-mouse-light-composited.png") }
+                if let below = cards.dropFirst().first {
+                    HoverCheck.mouseRests(
+                        on: below.view, isHovered: below.isHovered,
+                        othersHovered: cards.filter { $0 !== below && $0.isHovered }.count, of: cards.count
+                    )
+                }
+                HoverCheck.moveMouse(to: nil)
+                self.window?.appearance = dark
+                if let firstDoc = self.state.documents.first { self.state.toggleDocumentSelection(firstDoc.id) }
+
                 // List dark: group cards with 2 selected rows in group 1 + 1 hovered row in group 2 + bulk bar.
                 self.state.displayMode = .list
                 if self.state.documents.count > 1 {
@@ -1780,6 +1800,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     static func capture(_ arguments: [String], to file: URL) {
         if let number = arguments.last.flatMap({ Int($0) }), let window = NSApp.window(withWindowNumber: number) {
             ShadowCheck.look(at: window.contentView, place: file.lastPathComponent)
+            HoverCheck.look(at: window.contentView, place: file.lastPathComponent)
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -3112,6 +3133,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             // The frame view also contains the window buttons.
             let target: NSView = rootView.superview ?? rootView
             ShadowCheck.look(at: rootView, place: filename)
+            HoverCheck.look(at: rootView, place: filename)
             guard let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) else { return }
             target.cacheDisplay(in: target.bounds, to: rep)
             if let png = rep.representation(using: .png, properties: [:]) {
@@ -3512,6 +3534,11 @@ private final class ToastUndoButton: RingButton {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hover?.update()
+    }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: ceil(attributedTitle.size().width) + 20, height: 26)

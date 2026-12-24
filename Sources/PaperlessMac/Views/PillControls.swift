@@ -239,15 +239,7 @@ final class PillIconButton: RingButton, GlassControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -404,15 +396,7 @@ final class PillTextButton: RingButton, GlassControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -635,15 +619,7 @@ final class PillGroupItemButton: RingButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -1340,6 +1316,61 @@ private final class PillSegmentItemButton: PlainButton {
 
 // MARK: - B6: Badge Icon Button
 
+/// The number at the corner of a round button: a circle for one digit, longer for more. A gap in the color of the
+/// ground keeps it apart from the button. Everything is drawn in one go, because a layer lets its ground shine through
+/// at the outer edge of a border.
+private final class CountBadgeView: NSView {
+    private static let height: CGFloat = 15
+    private static let gap: CGFloat = 2
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold)
+
+    private var text = NSAttributedString(string: "")
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        // The edge of the glass lies above the contents of the button and would run across the number.
+        layer?.zPosition = 2
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The button takes the clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ number: String) {
+        guard number != text.string else { return }
+        text = NSAttributedString(string: number, attributes: [.font: Self.font, .foregroundColor: NSColor.white])
+        needsDisplay = true
+    }
+
+    var neededSize: NSSize {
+        let width = max(Self.height, ceil(text.size().width) + 8)
+        return NSSize(width: width + 2 * Self.gap, height: Self.height + 2 * Self.gap)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        RedesignTheme.bgCanvas.setFill()
+        Self.capsule(bounds).fill()
+        RedesignTheme.accent.setFill()
+        Self.capsule(bounds.insetBy(dx: Self.gap, dy: Self.gap)).fill()
+        // Digits are as high as capitals. Without line fragments the origin is the start of the baseline.
+        let size = text.size()
+        let start = NSPoint(x: (bounds.width - size.width) / 2, y: ((bounds.height - Self.font.capHeight) / 2).rounded())
+        text.draw(with: NSRect(origin: start, size: size), options: [], context: nil)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    private static func capsule(_ rect: NSRect) -> NSBezierPath {
+        NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
+    }
+}
+
 /// Circular white surface button with a small blue counter badge at the top-right corner (B6, T4).
 final class BadgeIconButton: RingButton, GlassControl {
     private(set) var capsule: GlassCapsule?
@@ -1363,8 +1394,7 @@ final class BadgeIconButton: RingButton, GlassControl {
     private var tracking: NSTrackingArea?
     private var lastShadowSize: NSSize = .zero
 
-    private let badgeView = NSView()
-    private let badgeLabel = NSTextField(labelWithString: "")
+    private let badge = CountBadgeView()
 
     init(
         icon: VectorIcons.Name,
@@ -1384,16 +1414,8 @@ final class BadgeIconButton: RingButton, GlassControl {
         image = VectorIcons.icon(icon, size: iconSize, template: true)
         imagePosition = .imageOnly
 
-        badgeView.wantsLayer = true
-        badgeView.layer?.cornerRadius = 8.5
-        badgeView.layer?.borderWidth = 2
-        badgeView.isHidden = true
-        addSubview(badgeView)
-
-        badgeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold)
-        badgeLabel.textColor = .white
-        badgeLabel.alignment = .center
-        badgeView.addSubview(badgeLabel)
+        badge.isHidden = true
+        addSubview(badge)
 
         setAccessibilityLabel(accessibilityLabel)
         applyColors()
@@ -1406,11 +1428,11 @@ final class BadgeIconButton: RingButton, GlassControl {
         guard clamped != badgeCount else { return }
         badgeCount = clamped
         if clamped > 0 {
-            badgeLabel.setText(clamped > 99 ? "99+" : String(clamped))
-            badgeView.setIsHidden(false)
+            badge.show(clamped > 99 ? "99+" : String(clamped))
+            badge.setIsHidden(false)
             setAccessibilityLabel("\(baseAccessibilityLabel), \(clamped) ungelesen")
         } else {
-            badgeView.setIsHidden(true)
+            badge.setIsHidden(true)
             setAccessibilityLabel(baseAccessibilityLabel)
         }
         applyColors()
@@ -1423,19 +1445,11 @@ final class BadgeIconButton: RingButton, GlassControl {
 
     override func layout() {
         super.layout()
-        if !badgeView.isHidden {
-            let textSize = badgeLabel.intrinsicContentSize
-            let badgeW = max(17, ceil(textSize.width) + 9)
-            let badgeH: CGFloat = 17
+        if !badge.isHidden {
+            let size = badge.neededSize, overhang: CGFloat = 4
             // NSButton is flipped on macOS: y = 0 is the top edge.
-            let y: CGFloat = isFlipped ? -3 : bounds.height - badgeH + 3
-            badgeView.frame = NSRect(x: bounds.width - badgeW + 3, y: y, width: badgeW, height: badgeH)
-            badgeLabel.frame = NSRect(
-                x: 0,
-                y: floor((badgeH - textSize.height) / 2),
-                width: badgeW,
-                height: textSize.height
-            )
+            let y = isFlipped ? -overhang : bounds.height - size.height + overhang
+            badge.frame = NSRect(x: bounds.width - size.width + overhang, y: y, width: size.width, height: size.height)
         }
         capsule?.placeEdge()
         if shadow != nil { letOverflow() }
@@ -1453,15 +1467,7 @@ final class BadgeIconButton: RingButton, GlassControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -1474,8 +1480,6 @@ final class BadgeIconButton: RingButton, GlassControl {
 
     private func applyColors() {
         let appearance = effectiveAppearance
-        badgeView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
-        badgeView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.bgCanvas, for: appearance)
         if let capsule = capsule {
             if shadow != nil { shadow = nil }
             layer?.shadowOpacity = 0
@@ -1606,15 +1610,7 @@ final class UploadRingPillButton: RingButton, GlassControl {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -1801,15 +1797,7 @@ final class CircularCheckboxButton: RingButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -1961,15 +1949,7 @@ final class CircularEyeButton: RingButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {

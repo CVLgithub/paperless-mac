@@ -49,7 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let outputURL = URL(fileURLWithPath: dirPath, isDirectory: true)
             controller.captureDemoScreenshots(to: outputURL) { success in
                 ShadowCheck.report()
-                exit(success && ShadowCheck.isFine ? 0 : 1)
+                HoverCheck.report()
+                exit(success && ShadowCheck.isFine && HoverCheck.isFine ? 0 : 1)
             }
             return
         }

@@ -1268,17 +1268,7 @@ private final class SidebarNavCellView: NSTableCellView, SidebarTextCell {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = tracking {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
         // Rows move under the resting mouse, which sends no event for it.
         if isHovered, !isUnderMouse {
             isHovered = false

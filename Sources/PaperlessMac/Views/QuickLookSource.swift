@@ -55,7 +55,7 @@ extension NSView {
     /// Its place on the screen, as long as a part of it is in sight below the top bar.
     var frameOnScreenInSight: NSRect? {
         guard let window = window, let content = window.contentView, window.isVisible, !window.isMiniaturized,
-              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty else { return nil }
+              !isHiddenOrHasHiddenAncestor, !visibleBounds.isEmpty else { return nil }
         let frame = convert(bounds, to: nil)
         guard frame.minY < content.bounds.height - RedesignTheme.topbarHeight else { return nil }
         return window.convertToScreen(frame)

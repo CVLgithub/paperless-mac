@@ -722,15 +722,7 @@ private final class CorrespondentsExpandButton: RingButton {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
         if isHovered, !isUnderMouse {
             isHovered = false
             applyColors()
@@ -958,10 +950,7 @@ private final class FilterPillButton: RingView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
         // Pills move under the resting mouse, which sends no event for it.
         if isHovered, !isUnderMouse { isHovered = false; applyColors() }
     }

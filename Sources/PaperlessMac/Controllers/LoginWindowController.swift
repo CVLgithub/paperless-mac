@@ -314,7 +314,7 @@ final class LoginWindowController: NSWindowController {
 private final class LoginBackgroundView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         RedesignTheme.bgSurface.setFill()
-        dirtyRect.fill()
+        bounds.fill()
     }
 }
 

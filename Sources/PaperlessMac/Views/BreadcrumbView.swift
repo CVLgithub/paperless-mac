@@ -9,12 +9,11 @@ final class BreadcrumbView: NSView {
 
     var onOpenParent: (() -> Void)?
 
-    private let parentButton = NSButton()
+    private let parentButton = ParentButton()
     private let arrow = NSTextField(labelWithString: "›")
     private let titleLabel = NSTextField(labelWithString: "")
     private var parentTitle = ""
     private var isParentHovered = false { didSet { if isParentHovered != oldValue { styleParent() } } }
-    private var hover: HoverTracker?
 
     init() {
         super.init(frame: .zero)
@@ -22,7 +21,7 @@ final class BreadcrumbView: NSView {
         parentButton.toolTip = "Zurück zur Liste (Esc)"
         parentButton.target = self
         parentButton.action = #selector(parentClicked)
-        hover = HoverTracker(parentButton) { [weak self] in self?.isParentHovered = $0 }
+        parentButton.hover = HoverTracker(parentButton) { [weak self] in self?.isParentHovered = $0 }
         arrow.font = Self.parentFont
         arrow.textColor = RedesignTheme.textTertiary
         arrow.setAccessibilityElement(false)
@@ -96,4 +95,13 @@ final class BreadcrumbView: NSView {
     @objc private func parentClicked() { onOpenParent?() }
 
     var demoShowsParent: Bool { !parentButton.isHidden }
+}
+
+private final class ParentButton: NSButton {
+    var hover: HoverTracker?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hover?.update()
+    }
 }

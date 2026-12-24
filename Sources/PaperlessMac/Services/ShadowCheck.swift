@@ -29,7 +29,7 @@ enum ShadowCheck {
 
     /// What the view shows outside of its bounds, apart from other views.
     private static func reach(of view: NSView) -> [NSRect] {
-        guard let layer = view.layer, !view.visibleRect.isEmpty else { return [] }
+        guard let layer = view.layer, !view.visibleBounds.isEmpty else { return [] }
         var areas: [NSRect] = []
         if layer.shadowOpacity > 0, let outline = layer.shadowPath?.boundingBox {
             let radius = 2 * layer.shadowRadius

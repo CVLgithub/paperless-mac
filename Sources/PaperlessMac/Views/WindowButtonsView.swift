@@ -40,12 +40,7 @@ final class WindowButtonsView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = tracking { removeTrackingArea(existing) }
-        let area = NSTrackingArea(
-            rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking, when: .activeAlways)
     }
 
     override func mouseEntered(with event: NSEvent) { buttons.forEach { $0.showsSymbol = true } }

@@ -232,6 +232,11 @@ final class DraggableFileChipView: NSView, NSDraggingSource {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hover?.update()
+    }
+
     override var isFlipped: Bool { true }
     override var alignmentRectInsets: NSEdgeInsets { ValueStyle.groundInsets }
 

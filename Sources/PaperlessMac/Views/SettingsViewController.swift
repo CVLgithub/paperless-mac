@@ -508,12 +508,7 @@ final class SettingsRowView: RingView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = tracking { removeTrackingArea(existing) }
-        let area = NSTrackingArea(
-            rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) { isHovered = true; applyColors() }

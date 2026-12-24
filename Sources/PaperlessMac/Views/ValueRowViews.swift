@@ -128,17 +128,20 @@ final class FocusKeeper {
     }
 }
 
-/// Follows the mouse for a view; its area is always as big as the view.
+/// Follows the mouse for a view, which calls `update()` in its `updateTrackingAreas()`.
 final class HoverTracker: NSObject {
+    private weak var view: NSView?
+    private var area: NSTrackingArea?
     private let onChange: (Bool) -> Void
 
     init(_ view: NSView, onChange: @escaping (Bool) -> Void) {
+        self.view = view
         self.onChange = onChange
         super.init()
-        view.addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil
-        ))
+        update()
     }
+
+    func update() { area = view?.followMouse(insteadOf: area, owner: self) }
 
     @objc(mouseEntered:) private func mouseEntered(_ event: NSEvent) { onChange(true) }
     @objc(mouseExited:) private func mouseExited(_ event: NSEvent) { onChange(false) }
@@ -199,6 +202,11 @@ class TextValueView: NSView, ValueControl, NSTextFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hover?.update()
+    }
 
     private static let rightAligned: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()
@@ -374,6 +382,11 @@ final class FormFieldView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hover?.update()
+    }
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: ChoiceButton.pillHeight) }
@@ -797,6 +810,11 @@ final class TitleEditorView: NSView, NSTextFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hover?.update()
+    }
 
     override var isFlipped: Bool { true }
     override var alignmentRectInsets: NSEdgeInsets { ValueStyle.groundInsets }

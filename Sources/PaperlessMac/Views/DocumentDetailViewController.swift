@@ -2703,6 +2703,11 @@ private final class DetailChipButton: RingButton {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        hover?.update()
+    }
+
     override var intrinsicContentSize: NSSize {
         NSSize(width: ValueStyle.width(of: title, font: Self.titleFont) + 20, height: 23)
     }

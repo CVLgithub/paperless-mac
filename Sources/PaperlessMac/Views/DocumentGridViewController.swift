@@ -279,6 +279,12 @@ final class DocumentGridViewController: NSViewController,
     /// For the check in CI: number of grey cards and how often the light passes over them.
     var placeholderState: (cards: Int, passes: Float?) { (placeholders.shownCardCount, placeholders.shimmerRepeats) }
 
+    /// For the check in CI: the cards in sight, from the first one on.
+    var demoCards: [DocumentCardItem] {
+        collectionView.indexPathsForVisibleItems().sorted()
+            .compactMap { collectionView.item(at: $0) as? DocumentCardItem }.filter { !$0.view.visibleBounds.isEmpty }
+    }
+
     /// Headless CI helper to render hover state on a specific card without moving the OS cursor.
     func setDemoHover(documentID: Int?) {
         simulatedHoverDocID = documentID
@@ -665,7 +671,7 @@ final class DocumentCardItem: NSCollectionViewItem {
     /// Where it is missing, as on the start page, the context menu has no „Vorschau“.
     var onQuickLook: (() -> Void)?
     private var cachedTitleMeasure: (title: String, maxWidth: CGFloat, size: NSSize)?
-    private var isHovered = false
+    private(set) var isHovered = false
     private var isSimulatedHover = false
     private lazy var focusRing = FocusRing()
     private var hasKeyboardFocus = false
@@ -678,7 +684,7 @@ final class DocumentCardItem: NSCollectionViewItem {
 
     /// The first page as it is seen, or nothing if the card is out of sight.
     var sheetFrameInWindow: NSRect? {
-        guard isViewLoaded, view.window != nil, !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty else { return nil }
+        guard isViewLoaded, view.window != nil, !view.isHiddenOrHasHiddenAncestor, !view.visibleBounds.isEmpty else { return nil }
         return sheetShadowWrapper.convert(sheetShadowWrapper.bounds, to: nil)
     }
 
@@ -1253,15 +1259,7 @@ private final class CardRootView: NSView, MovesAsOne {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let t = tracking { removeTrackingArea(t) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
+        tracking = followMouse(insteadOf: tracking)
     }
 
     override func mouseEntered(with event: NSEvent) {
