@@ -51,6 +51,11 @@ enum FolderFiles {
         case unreadable
     }
 
+    /// Whether nobody has written to it or taken it away in the meantime.
+    static func isUnchanged(_ file: WatchedFile, in folder: String) -> Bool {
+        WatchedFile(at: URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(file.name)) == file
+    }
+
     static func read(_ file: WatchedFile, in folder: String, acceptsIncomplete: Bool) -> Contents {
         let url = URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(file.name)
         guard WatchedFile(at: url) == file else { return .changed }

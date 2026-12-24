@@ -437,19 +437,57 @@ final class FolderWatchService {
             tell(.problem(name: file.name, reason: "Die Datei lässt sich nicht öffnen."))
             goOn()
         case .checksum(let checksum):
-            switch memory.begin(file, folder: folder, checksum: checksum, now: Date()) {
-            case .known(let record, let isNews):
-                save()
-                if isNews { tellProblem(with: record) }
-                goOn()
-            case .upload(let record):
-                inHand.insert(record.id)
-                let generation = self.generation
-                // If the app ends from here on, it knows at the next start that it has to ask first.
-                save { isSaved in
+            if memory.isUnknown(file, folder: folder, checksum: checksum) {
+                askFirst(about: file, in: folder, checksum: checksum)
+            } else {
+                begin(file, in: folder, checksum: checksum)
+            }
+        }
+    }
+
+    /// The memory only knows what went through a watched folder. What was uploaded by hand is found on the server.
+    /// Nothing is noted before the answer, so there is nothing to take back if it comes too late.
+    private func askFirst(about file: WatchedFile, in folder: String, checksum: String) {
+        let generation = self.generation
+        fetchDocuments(with: checksum) { result in
+            guard generation == self.generation else { return }
+            let first = WatchStep.beforeUpload(result, checksum: checksum)
+            self.contentQueue.async {
+                // The answer may have taken a while.
+                let isUnchanged = FolderFiles.isUnchanged(file, in: folder)
+                DispatchQueue.main.async {
                     guard generation == self.generation else { return }
-                    self.send(record.id, isSaved: isSaved)
+                    guard self.memory.settings.isOn, self.memory.settings.folder == folder else { return self.goOn() }
+                    guard isUnchanged else { return self.goOn(looking: true) }
+                    switch first {
+                    case .upload:
+                        self.begin(file, in: folder, checksum: checksum)
+                    case .isThere(let document):
+                        self.failures = 0
+                        self.begin(file, in: folder, checksum: checksum, document: document)
+                    case .pause(let reason):
+                        self.pause(for: reason)
+                        self.goOn(looking: true)
+                    }
                 }
+            }
+        }
+    }
+
+    /// - Parameter document: Has the same contents already. Then nothing is sent.
+    private func begin(_ file: WatchedFile, in folder: String, checksum: String, document: Int? = nil) {
+        switch memory.begin(file, folder: folder, checksum: checksum, document: document, now: Date()) {
+        case .known(let record, let isNews):
+            save()
+            if isNews { tellProblem(with: record) }
+            goOn()
+        case .upload(let record):
+            inHand.insert(record.id)
+            let generation = self.generation
+            // If the app ends from here on, it knows at the next start that it has to ask first.
+            save { isSaved in
+                guard generation == self.generation else { return }
+                self.send(record.id, isSaved: isSaved)
             }
         }
     }
@@ -553,19 +591,27 @@ final class FolderWatchService {
         }
     }
 
+    /// - Parameter completion: May get other documents as well if the server does not know the question.
+    private func fetchDocuments(
+        with checksum: String, completion: @escaping (Result<[PaperlessDocument], PaperlessAPIError>) -> Void
+    ) {
+        guard !state.isDemoMode else { return completion(.success(state.demoStore.documents)) }
+        state.apiClient.fetchDocuments(pageSize: 5, extraQuery: ["checksum__iexact": checksum], fields: .list) { result in
+            DispatchQueue.main.async { completion(result.map { $0.results }) }
+        }
+    }
+
     private func answer(for record: WatchRecord, completion: @escaping (WatchStep.Answer) -> Void) {
         guard !state.isDemoMode, let checksum = record.checksum else { return completion(.missing) }
-        state.apiClient.fetchDocuments(pageSize: 5, extraQuery: ["checksum__iexact": checksum], fields: .list) { result in
-            DispatchQueue.main.async {
-                switch result {
-                case .failure(let error):
-                    completion(.failed(error))
-                case .success(let found):
-                    if let document = WatchStep.document(with: checksum, in: found.results) {
-                        return completion(.found(document: document))
-                    }
-                    self.askForTask(of: record, completion: completion)
+        fetchDocuments(with: checksum) { result in
+            switch result {
+            case .failure(let error):
+                completion(.failed(error))
+            case .success(let found):
+                if let document = WatchStep.document(with: checksum, in: found) {
+                    return completion(.found(document: document))
                 }
+                self.askForTask(of: record, completion: completion)
             }
         }
     }

@@ -14,6 +14,11 @@ final class FolderWatchDemoCheck {
         .appendingPathComponent("paperless-demo-" + UUID().uuidString, isDirectory: true)
     private var failures: [String] = []
     private var countBefore = 0
+    /// In Paperless already without having gone through the folder. The checksum belongs to `knownText`.
+    private let known = PaperlessDocument(
+        id: 990_100, title: "Schon da", checksum: "23fd09106182038f48c0d5017ccd7bc65ae9c0847106af625fc73be2860a27d3"
+    )
+    private let knownText = "Von Hand hochgeladen"
 
     init(
         state: AppState, window: NSWindow, service: FolderWatchService, settings: AutomaticUploadSettings,
@@ -55,6 +60,15 @@ final class FolderWatchDemoCheck {
         states(name).contains { if case .done = $0 { return true } else { return false } }
     }
 
+    private func datasetWithKnownDocument() -> DemoDataset {
+        let demo = DemoDataset.make()
+        return DemoDataset(
+            tags: demo.tags, correspondents: demo.correspondents, documentTypes: demo.documentTypes,
+            savedViews: demo.savedViews, documents: demo.documents + [known], inboxTagID: demo.inboxTagID,
+            storagePaths: demo.storagePaths, customFields: demo.customFields
+        )
+    }
+
     func run(completion: @escaping (Bool) -> Void) {
         /// Goes on as soon as `isReady`, and after half a minute in any case.
         let steps: [(isReady: () -> Bool, action: () -> Void)] = [
@@ -63,7 +77,7 @@ final class FolderWatchDemoCheck {
                 self.write("Alt.pdf", "%PDF-1.4\n%%EOF")
                 self.window.appearance = NSAppearance(named: .aqua)
                 self.window.setContentSize(NSSize(width: 960, height: 620))
-                self.state.activateDemoMode()
+                self.state.activateDemoMode(dataset: self.datasetWithKnownDocument())
                 self.state.selectDestination(.settings)
             }),
             ({ self.service.status == .off }, {
@@ -93,13 +107,19 @@ final class FolderWatchDemoCheck {
                 self.snap("53b-watch-light.png")
                 self.write("Rechnung Muster.pdf", "%PDF-1.4\n%%EOF")
                 self.write("Notizen.txt", "Frei erfunden")
+                self.write("Bekannt.txt", self.knownText)
                 self.write("Laden.pdf", "%PDF-1.4\n%%EOF")
                 self.write("Laden.pdf.part", "%PDF-1.4")
             }),
-            ({ self.isDone("Rechnung Muster.pdf") && self.isDone("Notizen.txt") }, {
+            ({ ["Rechnung Muster.pdf", "Notizen.txt", "Bekannt.txt"].allSatisfy(self.isDone) }, {
                 let names = self.titles()
                 self.check("new files are uploaded", names.contains("Rechnung Muster.pdf") && names.contains("Notizen.txt"), "\(names.prefix(5))")
                 self.check("the others are not", self.state.demoStore.documents.count == self.countBefore + 2, "\(names.prefix(5))")
+                let there = self.service.memory.records.first { $0.file.name == "Bekannt.txt" }
+                self.check(
+                    "contents Paperless has already", there?.state == .done(document: self.known.id) && there?.wasThere == true
+                        && !names.contains("Bekannt.txt"), "\(String(describing: there))"
+                )
                 let uploaded = self.state.demoStore.documents.first { $0.originalFileName == "Notizen.txt" }
                 self.check("tags", uploaded?.tags == self.service.memory.settings.tags, "\(String(describing: uploaded?.tags))")
                 self.check("files stay in the demo", self.exists("Notizen.txt") && !self.exists(FolderMove.folderName))

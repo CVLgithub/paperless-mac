@@ -12,7 +12,35 @@ final class WatchProgressTests: XCTestCase {
         return try XCTUnwrap(memory.set(state, for: record.id, now: date))
     }
 
+    private func documents() throws -> [PaperlessDocument] {
+        let json = """
+        [{"id": 1, "versions": [{"id": 1, "checksum": "x", "is_root": true}]},
+         {"id": 2, "versions": [{"id": 5, "checksum": "b", "is_root": false}, {"id": 2, "checksum": "a", "is_root": true}]}]
+        """
+        return try JSONDecoder().decode([PaperlessDocument].self, from: Data(json.utf8))
+    }
+
     // MARK: - Steps
+
+    func testBeforeUpload() throws {
+        func first(_ result: Result<[PaperlessDocument], PaperlessAPIError>, _ checksum: String = "a") -> WatchStep.First {
+            WatchStep.beforeUpload(result, checksum: checksum)
+        }
+        let found = try documents()
+        XCTAssertEqual(first(.success(found)), .isThere(document: 2))
+        XCTAssertEqual(first(.success([])), .upload)
+        XCTAssertEqual(first(.success(found), "c"), .upload, "a server that ignores the question sends everything")
+        for status in [400, 403, 404, 422] {
+            XCTAssertEqual(first(.failure(.http(status: status, message: ""))), .upload, "it does not know the question: \(status)")
+        }
+        XCTAssertEqual(first(.failure(.unauthorized)), .pause(.signedOut))
+        XCTAssertEqual(first(.failure(.missingSession)), .pause(.signedOut))
+        let away: [PaperlessAPIError] = [
+            .timeout, .network("weg"), .tlsError("?"), .parse("Anmeldung im Hotel"), .cancelled,
+            .http(status: 408, message: ""), .http(status: 429, message: ""), .http(status: 502, message: "")
+        ]
+        for error in away { XCTAssertEqual(first(.failure(error)), .pause(.serverAway), "nobody knows: \(error)") }
+    }
 
     func testAfterUpload() {
         XCTAssertEqual(WatchStep.afterUpload(.success("t")), [.set(.processing(task: "t"))])
@@ -81,13 +109,10 @@ final class WatchProgressTests: XCTestCase {
     }
 
     func testDocumentWithTheSameContents() throws {
-        let json = """
-        [{"id": 1, "versions": [{"id": 1, "checksum": "x", "is_root": true}]},
-         {"id": 2, "versions": [{"id": 2, "checksum": "a", "is_root": true}]}]
-        """
-        let documents = try JSONDecoder().decode([PaperlessDocument].self, from: Data(json.utf8))
-        XCTAssertEqual(WatchStep.document(with: "a", in: documents), 2)
-        XCTAssertNil(WatchStep.document(with: "b", in: documents), "a server that ignores the question sends everything")
+        let found = try documents()
+        XCTAssertEqual(WatchStep.document(with: "a", in: found), 2)
+        XCTAssertEqual(WatchStep.document(with: "b", in: found), 2, "a later version")
+        XCTAssertNil(WatchStep.document(with: "c", in: found), "a server that ignores the question sends everything")
     }
 
     // MARK: - Texts
@@ -110,6 +135,20 @@ final class WatchProgressTests: XCTestCase {
         XCTAssertNil(WatchText.problem(done))
         XCTAssertEqual(WatchText.problem(try record(.rejected(reason: "Dublette"))), "Dublette")
         XCTAssertNotNil(WatchText.problem(try record(.unconfirmed)))
+    }
+
+    func testFileThatWasThereBefore() throws {
+        var memory = WatchMemory()
+        let file = WatchedFile(name: "Rechnung.pdf", size: 10, modified: 1000, number: 1)
+        let date = Date(timeIntervalSince1970: 1_700_000_000), zone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        _ = memory.begin(file, folder: "/Beispiel", checksum: "a", document: 7, now: date)
+        let there = try XCTUnwrap(memory.lastRecord)
+        XCTAssertEqual(WatchText.last(there, timeZone: zone, now: date), "22:13 · war schon in Paperless")
+        XCTAssertNil(WatchText.problem(there))
+        memory.moved(there.id, .failed)
+        let stuck = try XCTUnwrap(memory.lastRecord)
+        XCTAssertEqual(WatchText.last(stuck, timeZone: zone, now: date), "22:13 · ist in Paperless, ließ sich aber nicht verschieben")
+        XCTAssertNotNil(WatchText.problem(stuck))
     }
 
     func testQuestion() {

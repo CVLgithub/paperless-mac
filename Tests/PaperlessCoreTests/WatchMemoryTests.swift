@@ -194,6 +194,62 @@ final class WatchMemoryTests: XCTestCase {
         XCTAssertNil(memory.set(.done(document: 1), for: id, now: now))
     }
 
+    // MARK: - In Paperless Already
+
+    func testServerIsOnlyAskedForUnknownContents() throws {
+        let old = file("Alt.pdf", number: 1), scan = file("Scan.pdf", number: 2)
+        var memory = watching([old])
+        let before = memory
+        XCTAssertTrue(memory.isUnknown(scan, folder: folder, checksum: "a"))
+        XCTAssertFalse(memory.isUnknown(old, folder: folder, checksum: "b"), "ignored since it was read")
+        XCTAssertEqual(memory, before, "nothing is noted before the server has answered")
+        _ = try upload(scan, "a", in: &memory)
+        XCTAssertFalse(memory.isUnknown(file("Kopie.pdf", number: 3), folder: folder, checksum: "a"))
+        XCTAssertTrue(memory.isUnknown(file("Scan.pdf", modified: 2000, number: 2), folder: folder, checksum: "c"))
+    }
+
+    func testContentsTheServerHasAreFinishedWithoutSending() throws {
+        let scan = file("Scan.pdf", number: 1)
+        var memory = watching()
+        let beginning = memory.begin(scan, folder: folder, checksum: "a", document: 7, now: now)
+        assertKnown(beginning, .done(document: 7), isNews: false)
+        XCTAssertEqual(memory.openRecords, [], "nothing is on its way")
+        XCTAssertEqual(memory.recordsToMove.map { $0.file }, [scan])
+        XCTAssertEqual(memory.lastRecord?.wasThere, true)
+        XCTAssertEqual(newNames(memory, [scan]), [])
+        memory = try JSONDecoder().decode(WatchMemory.self, from: JSONEncoder().encode(memory))
+        XCTAssertEqual(memory.lastRecord?.wasThere, true)
+        let id = try XCTUnwrap(memory.lastRecord?.id)
+        memory.moved(id, .moved)
+        XCTAssertEqual(memory.recordsToMove, [])
+    }
+
+    func testContentsTheServerHasMayStay() {
+        let scan = file("Scan.pdf", number: 1)
+        var memory = watching()
+        memory.setAfterwards(.keep)
+        _ = memory.begin(scan, folder: folder, checksum: "a", document: 7, now: now)
+        XCTAssertEqual(memory.recordsToMove, [])
+        XCTAssertEqual(newNames(memory, [scan]), [])
+    }
+
+    func testIgnoredWhileTheServerWasAsked() {
+        let old = file("Alt.pdf", number: 1)
+        var memory = watching([old])
+        assertKnown(memory.begin(old, folder: folder, checksum: "a", document: 7, now: now), .ignored, isNews: false)
+        XCTAssertEqual(memory.recordsToMove, [], "the user wanted it to stay")
+    }
+
+    func testNotedBeforeItIsSent() throws {
+        var memory = watching()
+        let id = try upload(file("Scan.pdf", number: 1), "a", in: &memory)
+        let record = try XCTUnwrap(memory.record(id))
+        XCTAssertEqual(record.state, .sending)
+        XCTAssertFalse(record.wasThere)
+        memory.set(.done(document: 7), for: id, now: now)
+        XCTAssertEqual(memory.record(id)?.wasThere, false, "it came from here")
+    }
+
     // MARK: - Putting Aside
 
     func testMovedOnlyWhenDone() throws {

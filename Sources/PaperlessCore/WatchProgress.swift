@@ -58,6 +58,32 @@ public enum WatchStep: Equatable {
         case failed(PaperlessAPIError)
     }
 
+    /// What to do with a file nobody has sent yet.
+    public enum First: Equatable {
+        case upload
+        /// The server has its contents already. Since version 3 it would make a second document of them.
+        case isThere(document: Int)
+        /// Nothing is sent before the server has answered.
+        case pause(WatchPause)
+    }
+
+    /// - Parameter result: The documents the server has found for this checksum.
+    public static func beforeUpload(
+        _ result: Result<[PaperlessDocument], PaperlessAPIError>, checksum: String
+    ) -> First {
+        switch result {
+        case .success(let found):
+            return document(with: checksum, in: found).map { .isThere(document: $0) } ?? .upload
+        case .failure(.unauthorized), .failure(.missingSession):
+            return .pause(.signedOut)
+        case .failure(.http(status: let status, _)) where (400..<500).contains(status) && ![407, 408, 425, 429].contains(status):
+            // It does not know the question, or this account must not ask it. The upload gets an answer of its own.
+            return .upload
+        case .failure:
+            return .pause(.serverAway)
+        }
+    }
+
     /// - Returns: One or two steps.
     public static func afterUpload(_ result: Result<String, PaperlessAPIError>) -> [WatchStep] {
         switch result {
@@ -163,8 +189,8 @@ public enum WatchText {
         case .ignored: return "war schon da"
         case .sending: return "wird hochgeladen"
         case .processing: return "wird vom Server verarbeitet"
-        case .done:
-            return record.move == .failed ? "ist in Paperless, ließ sich aber nicht verschieben" : "ist in Paperless"
+        case .done where record.move == .failed: return "ist in Paperless, ließ sich aber nicht verschieben"
+        case .done: return record.wasThere ? "war schon in Paperless" : "ist in Paperless"
         case .duplicate: return "hast du schon einmal hochgeladen, bleibt im Ordner"
         case .rejected(let reason): return "bleibt im Ordner: \(reason)"
         case .unconfirmed: return "bleibt im Ordner, der Server hat nichts bestätigt"

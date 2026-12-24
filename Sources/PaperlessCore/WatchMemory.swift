@@ -48,6 +48,8 @@ public struct WatchRecord: Codable, Equatable {
     public let checksum: String?
     public fileprivate(set) var state: State
     public fileprivate(set) var move: Move?
+    /// Its contents were in Paperless before, so the file itself was never sent.
+    public fileprivate(set) var wasThere = false
     /// The file has left the folder or has other contents now. The record stays, because both may come back.
     public fileprivate(set) var isGone = false
     public fileprivate(set) var date: Date
@@ -195,13 +197,23 @@ public struct WatchMemory: Codable, Equatable {
     public enum Beginning: Equatable {
         /// To be saved before anything is sent.
         case upload(WatchRecord)
-        /// It stays where it is, because its contents are known.
-        /// - Parameter isNews: Not if only its date has changed.
+        /// Nothing is sent, because its contents are known.
+        /// - Parameter isNews: Not if only its date has changed or the server has the contents already.
         case known(WatchRecord, isNews: Bool)
     }
 
-    /// The file is written completely and its contents are read.
-    public mutating func begin(_ file: WatchedFile, folder: String, checksum: String, now: Date) -> Beginning {
+    /// Whether nothing is known about these contents, so that the server has to be asked for them first.
+    public func isUnknown(_ file: WatchedFile, folder: String, checksum: String) -> Bool {
+        var trial = self
+        if case .upload = trial.begin(file, folder: folder, checksum: checksum, now: Date()) { return true }
+        return false
+    }
+
+    /// The file is written completely, its contents are read, and the server was asked for them.
+    /// - Parameter document: Has the same contents, for example because somebody has uploaded them by hand.
+    public mutating func begin(
+        _ file: WatchedFile, folder: String, checksum: String, document: Int? = nil, now: Date
+    ) -> Beginning {
         // `ignored`: the user has said so while it was read.
         if let index = records.lastIndex(where: {
             $0.isHere(file.name, in: folder) && ($0.checksum == checksum || $0.state == .ignored)
@@ -211,7 +223,10 @@ public struct WatchMemory: Codable, Equatable {
         }
         for index in records.indices where records[index].isHere(file.name, in: folder) { records[index].isGone = true }
         guard let twin = records.last(where: { $0.checksum == checksum }) else {
-            return .upload(add(file, folder: folder, checksum: checksum, state: .sending, now: now))
+            let record = add(file, folder: folder, checksum: checksum, state: .sending, now: now)
+            guard let document = document else { return .upload(record) }
+            records[records.count - 1].wasThere = true
+            return .known(set(.done(document: document), for: record.id, now: now) ?? record, isNews: false)
         }
         let state: WatchRecord.State
         switch twin.state {
