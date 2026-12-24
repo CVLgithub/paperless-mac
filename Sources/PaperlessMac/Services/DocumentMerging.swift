@@ -109,7 +109,7 @@ extension AppState {
     ) {
         guard let next = ids.first else { return completion(nil) }
         guard !hasNewerFile(next, since: mark) else { return completion(Self.hasNewerVersion) }
-        deleteDocument(id: next) { result in
+        deleteDocument(id: next, isUndoable: false) { result in
             if case .failure(let error) = result { return completion(error) }
             self.deleteOriginals(ids.dropFirst(), since: mark, completion: completion)
         }
@@ -152,7 +152,7 @@ extension AppState {
 
     private func setArchiveNumber(_ number: Int?, of documentID: Int, completion: @escaping (PaperlessAPIError?) -> Void) {
         let patch = DocumentPatch(archiveSerialNumber: number.map { .value($0) } ?? .null)
-        patchDocument(id: documentID, patch: patch) { result in
+        patchDocument(id: documentID, patch: patch, isUndoable: false) { result in
             if case .failure(let error) = result { completion(error) } else { completion(nil) }
         }
     }

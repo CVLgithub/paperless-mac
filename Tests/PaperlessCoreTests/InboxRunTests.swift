@@ -118,6 +118,17 @@ final class InboxRunTests: XCTestCase {
         XCTAssertEqual(next(run, after: 12, in: all, before: list), .open(13))
     }
 
+    /// Undo puts it back, and it has to be done again.
+    func testDocumentThatCameBackComesUpAgain() {
+        var run = InboxRun()
+        run.finish(12)
+        run.finish(13)
+        run.reopen(12)
+        XCTAssertEqual(run.doneIDs, [13])
+        XCTAssertEqual(next(run, after: 11, in: list), .open(12))
+        XCTAssertTrue(InboxEnding(run: run, left: 1, isWholeInbox: true).message.contains("Du hast 1 Dokument erledigt."))
+    }
+
     func testAfterTheLastOneComesWhatWasPassedAbove() {
         var run = InboxRun()
         run.finish(14)

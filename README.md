@@ -30,6 +30,7 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 - **Auswahlmodus & schwebende Glas-Bulk-Leiste:** In Raster- & Listenansicht umschaltbar (*Auswählen / Fertig*); unterstützt Tags hinzufügen/entfernen, Korrespondent, Dokumenttyp, Speicherpfad, Drehen (90°/180°/270°), Neu verarbeiten (OCR), Zusammenführen (mit Reihenfolge, Name und Vorschau), Als Versionen zusammenführen und in Papierkorb verschieben.
 - **Auswahl herunterladen und Felder setzen:** Die Leiste sichert die Auswahl als ZIP-Datei oder als einzelne Dateien in einen Ordner, ohne dort etwas zu überschreiben. „Eigene Felder…“ setzt oder entfernt Felder bei allen auf einmal und sagt vorher, welche Werte ersetzt werden.
 - **Kontextmenü und Ziehen:** Tags, Korrespondent, Dokumenttyp, Freigabelink und Teilen stehen im Kontextmenü; auf einem angehakten Dokument gilt es für die ganze Auswahl. Dokumente lassen sich auch auf ein Tag, einen Korrespondenten, einen Dokumenttyp oder den Papierkorb in der Seitenleiste ziehen. In Leiste und Menü bleiben Dokumente, die du nur ansehen darfst, wie sie sind und werden genannt.
+- **Rückgängig (`⌘Z`):** Papierkorb, gespeicherte Angaben, Sammeländerungen und „Erledigt“ lassen sich zurücknehmen, bis zu 20 Schritte. Jedes Dokument bekommt seinen eigenen alten Stand. Was seitdem woanders geändert wurde, bleibt, und die App sagt es.
 
 ### Vollständige Dokument-Detailansicht, Versionen & PDF-Werkzeuge
 - **Native PDFKit-Ansicht:** Seitenübersicht, schwebende Glas-Leiste unten (Seite, Zoom, Archiv/Original-Umschalter, Drucken `⌘P` via `NSPrintOperation`, PDF-Seiten-Editor, Ähnliche Dokumente `more_like_id`), Banner für ältere Versionen sowie Entsperr-Dialog für passwortgeschützte PDFs.
@@ -64,6 +65,7 @@ Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst d
 - `⌘,` — Einstellungen
 - `⌘U` — Dokumente hochladen
 - `⌘V` — Kopierte Dateien, Bilder oder PDFs hochladen (außerhalb von Textfeldern)
+- `⌘Z` — Letzte Aktion an Dokumenten zurücknehmen (in Textfeldern und im PDF-Editor gilt es dort)
 - `⌘F` — Globale Suche fokussieren
 - `⌘1` / `⌘2` — Raster- / Listenansicht
 - `⌘E` / `⌘P` — Dokument exportieren / drucken

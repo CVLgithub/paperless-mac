@@ -191,6 +191,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.requestor = { [weak self] in self?.importer.requestor(forSendType: $0, returnType: $1) }
         window.onNavigateBack = { [weak self] in self?.state.goBack() }
         window.onNavigateForward = { [weak self] in self?.state.goForward() }
+        window.undoName = { [weak self] in self?.state.undo.nextName }
+        window.onUndo = { [weak self] in
+            // A key held down would take back everything there is.
+            guard let state = self?.state, !state.inbox.isKeyRepeating else { return }
+            state.undo.undoLast()
+        }
 
         openLoginClosure = { [weak self] in self?.presentLoginSheet(showsCancel: true) }
         uploadRequestClosure = { [weak self] urls in
@@ -244,6 +250,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Toast banner, above the bulk bar and the bar of the viewer, where it covers no control.
         toastBanner.isHidden = true
         toastBanner.onDismiss = { [weak self] in self?.state.dismissToast() }
+        toastBanner.onUndo = { [weak self] in self?.state.undoToastStep() }
         toastBanner.translatesAutoresizingMaskIntoConstraints = false
         workspaceContainer.addSubview(toastBanner)
 
@@ -560,11 +567,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func toastDidChange() {
         if let msg = state.toastMessage, !msg.isEmpty {
-            toastBanner.show(message: msg, isError: state.toastIsError)
+            let offersUndo = state.toastStep != nil
+            toastBanner.show(message: msg, isError: state.toastIsError, offersUndo: offersUndo)
             toastPresenter.setVisible(true)
             let speaker: NSResponder = NSApp.keyWindow ?? toastBanner
             NSAccessibility.post(element: speaker, notification: .announcementRequested, userInfo: [
-                .announcement: msg, .priority: NSAccessibilityPriorityLevel.high.rawValue
+                .announcement: offersUndo ? "\(msg) Rückgängig mit Befehl Z." : msg, .priority: NSAccessibilityPriorityLevel.high.rawValue
             ])
         } else {
             toastPresenter.setVisible(false)
@@ -3136,8 +3144,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                                     let areAllRight = isRight && step7Right && areKeysRight
                                                                                                         && glassRight && quickLookRight && inboxRight
                                                                                                     self.checkFolderWatch(outputDirectory: outputDirectory, snap: snap) { watchRight in
-                                                                                                        self.checkSelection(outputDirectory: outputDirectory, snap: snap) {
-                                                                                                            completion(areAllRight && watchRight && $0)
+                                                                                                        self.checkSelection(outputDirectory: outputDirectory, snap: snap) { selectionRight in
+                                                                                                            UndoDemoCheck(
+                                                                                                                state: self.state, window: window,
+                                                                                                                views: UndoDemoCheck.Views(
+                                                                                                                    page: { self.detailVC }, toast: self.toastBanner, snap: snap
+                                                                                                                )
+                                                                                                            ).run {
+                                                                                                                completion(areAllRight && watchRight && selectionRight && $0)
+                                                                                                            }
                                                                                                         }
                                                                                                     }
                                                                                                 }
@@ -3235,15 +3250,29 @@ private final class CanvasRootView: NSView {
 final class ToastBannerView: PresentableView {
     private static let height: CGFloat = 36
     var onDismiss: (() -> Void)?
+    var onUndo: (() -> Void)?
     private let surface = FloatingSurfaceView(kind: .bar, shadow: .floating, cornerRadius: ToastBannerView.height / 2)
     /// Red ground of an error, cut to shape by the glass.
     private let errorGround = NSView()
     private let label = NSTextField(labelWithString: "")
+    private let undoButton = ToastUndoButton()
     private let closeBtn = NSButton()
     private var isError = false
+    private var endWithUndo: [NSLayoutConstraint] = []
+    private var endWithoutUndo: [NSLayoutConstraint] = []
+
+    /// One in every window that shows messages.
+    private static var all: [() -> ToastBannerView?] = []
+
+    /// Whether somebody is about to use the message: it must not go away below the mouse or the keyboard.
+    static var isAnyInUse: Bool {
+        all.contains { $0().map { !$0.isHidden && !$0.isLeaving && ($0.isUnderMouse || $0.undoButton.hasKeyboardFocus) } ?? false }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        Self.all.removeAll { $0() == nil }
+        Self.all.append { [weak self] in self }
         wantsLayer = true
         layer?.masksToBounds = false
         surface.translatesAutoresizingMaskIntoConstraints = false
@@ -3258,6 +3287,12 @@ final class ToastBannerView: PresentableView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
 
+        undoButton.target = self
+        undoButton.action = #selector(undoClicked)
+        undoButton.isHidden = true
+        undoButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(undoButton)
+
         closeBtn.isBordered = false
         closeBtn.image = VectorIcons.icon(.close, size: 11, template: true)
         closeBtn.target = self
@@ -3271,12 +3306,19 @@ final class ToastBannerView: PresentableView {
             heightAnchor.constraint(equalToConstant: Self.height),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            closeBtn.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8),
+            undoButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            undoButton.heightAnchor.constraint(equalToConstant: 26),
             closeBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
             closeBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeBtn.widthAnchor.constraint(equalToConstant: 18),
             closeBtn.heightAnchor.constraint(equalToConstant: 18)
         ])
+        endWithoutUndo = [closeBtn.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8)]
+        endWithUndo = [
+            undoButton.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 6),
+            closeBtn.leadingAnchor.constraint(equalTo: undoButton.trailingAnchor, constant: 4)
+        ]
+        NSLayoutConstraint.activate(endWithoutUndo)
         for ground in [surface, errorGround] {
             NSLayoutConstraint.activate([
                 ground.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -3289,9 +3331,14 @@ final class ToastBannerView: PresentableView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(message: String, isError: Bool) {
+    func show(message: String, isError: Bool, offersUndo: Bool) {
         self.isError = isError
         label.stringValue = message
+        if undoButton.isHidden == offersUndo {
+            undoButton.isHidden = !offersUndo
+            NSLayoutConstraint.deactivate(offersUndo ? endWithoutUndo : endWithUndo)
+            NSLayoutConstraint.activate(offersUndo ? endWithUndo : endWithoutUndo)
+        }
         // A long one is cut off at its end.
         toolTip = message
         applyColors()
@@ -3312,6 +3359,58 @@ final class ToastBannerView: PresentableView {
 
     @objc private func dismissClicked() {
         onDismiss?()
+    }
+
+    @objc private func undoClicked() {
+        onUndo?()
+    }
+
+    /// For the demo run.
+    var demoUndoButton: NSButton { undoButton }
+    /// Whether the text, the button and the cross stand next to each other within the banner.
+    var demoIsTidy: Bool {
+        layoutSubtreeIfNeeded()
+        let parts: [NSRect] = [label.frame] + (undoButton.isHidden ? [] : [undoButton.frame]) + [closeBtn.frame]
+        return zip(parts, parts.dropFirst()).allSatisfy { $0.maxX <= $1.minX + 2 } && parts.allSatisfy { $0.width > 10 }
+            && parts.allSatisfy { bounds.insetBy(dx: -1, dy: -1).contains($0) }
+    }
+}
+
+/// "Rückgängig" within a message. The text gives way before it does.
+private final class ToastUndoButton: RingButton {
+    private var hover: HoverTracker?
+    private var isHovered = false { didSet { applyColors() } }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        layer?.cornerRadius = 13
+        toolTip = "Rückgängig (⌘Z)"
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .horizontal)
+        hover = HoverTracker(self) { [weak self] in self?.isHovered = $0 }
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: ceil(attributedTitle.size().width) + 20, height: 26)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyColors() {
+        attributedTitle = NSAttributedString(string: "Rückgängig", attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold), .foregroundColor: RedesignTheme.accentOnGlass
+        ])
+        layer?.backgroundColor = isHovered
+            ? RedesignTheme.resolveCGColor(RedesignTheme.hoverOnGlass, for: effectiveAppearance) : NSColor.clear.cgColor
     }
 }
 
@@ -3337,6 +3436,32 @@ private final class EscHandlingWindow: NSWindow {
     var requestor: ((NSPasteboard.PasteboardType?, NSPasteboard.PasteboardType?) -> Any?)?
     /// CI runners have small displays; screenshots still need the real window size.
     var ignoresScreenBounds = false
+    /// The last action on documents, for the menu.
+    var undoName: (() -> String?)?
+    var onUndo: (() -> Void)?
+    private weak var undoItem: NSMenuItem?
+
+    // The window is where the menu's undo: ends up.
+    /// Whoever types means the text.
+    private var isTyping: Bool { (firstResponder as? NSTextView)?.isEditable == true }
+
+    @objc func undo(_ sender: Any?) {
+        if isTyping { firstResponder?.undoManager?.undo() } else if attachedSheet == nil { onUndo?() }
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(undo(_:)) else { return super.validateMenuItem(menuItem) }
+        undoItem = menuItem
+        let name = isTyping || attachedSheet != nil ? nil : undoName?()
+        menuItem.title = name.map { "Widerrufen: \($0)" } ?? "Widerrufen"
+        return isTyping ? firstResponder?.undoManager?.canUndo == true : name != nil
+    }
+
+    /// Other windows undo something else.
+    override func resignKey() {
+        super.resignKey()
+        undoItem?.title = "Widerrufen"
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Arrow keys always carry `.function` and `.numericPad` as well.

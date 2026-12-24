@@ -230,6 +230,27 @@ final class DocumentDraftTests: XCTestCase {
         current.correspondent = nil
         XCTAssertNil(DocumentDraft.merged(sent: sent, current: current, server: sent).correspondent)
     }
+
+    /// Both are saved as whole lists. An undo while something else is picked must not be lost with the next save.
+    func testPickedTagsAndFieldsDoNotUndoWhatTheServerGotSince() {
+        func fields(_ values: [Int: String]) -> [CustomFieldInstance] {
+            values.sorted { $0.key < $1.key }.map { CustomFieldInstance(field: $0.key, value: .string($0.value)) }
+        }
+        var sent = draft("Titel", tags: [1, 2, 3])
+        sent.customFields = fields([1: "a", 2: "b", 3: "c"])
+        var current = sent
+        current.tags = [1, 3, 9]
+        current.customFields = fields([1: "neu", 2: "b", 5: "e"])
+        var server = draft("Titel", tags: [2, 3, 4])
+        server.customFields = fields([1: "a", 2: "alt", 3: "c", 4: "d"])
+
+        let merged = DocumentDraft.merged(sent: sent, current: current, server: server)
+        XCTAssertEqual(merged.tags, [3, 4, 9])
+        XCTAssertEqual(merged.customFields, fields([1: "neu", 2: "alt", 4: "d", 5: "e"]))
+        // What went away on the server and was not touched here stays away.
+        server.customFields = []
+        XCTAssertEqual(DocumentDraft.merged(sent: sent, current: current, server: server).customFields, fields([1: "neu", 5: "e"]))
+    }
 }
 
 final class PageArrangementTests: XCTestCase {
