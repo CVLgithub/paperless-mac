@@ -16,7 +16,7 @@ final class AutomaticUploads {
             state: state, follower: follower, isQuiet: isQuiet,
             isOther: { [weak folder] in folder?.ownUploads.contains($0) == true },
             account: { [weak folder] in folder?.accountKey },
-            show: { [weak controller] document in
+            open: { [weak controller] document in
                 if let document = document { controller?.openDocument(id: document) } else { controller?.bringToFront() }
             }
         )

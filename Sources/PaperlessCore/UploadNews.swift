@@ -6,6 +6,37 @@ public enum UploadNews: Equatable {
     case problem(name: String, reason: String)
 }
 
+/// Whether macOS shows what the app has to tell.
+public enum NoticePermission: Equatable {
+    /// macOS has not said yet.
+    case unknown
+    /// macOS is asking the user at the moment.
+    case asking
+    case allowed
+    /// Turned off in the settings of macOS.
+    case denied
+    /// Neither allowed nor turned off. Happens if nobody has answered macOS, and with an app macOS does not trust.
+    case missing
+
+    public init(isAllowed: Bool, isDenied: Bool, isAsking: Bool) {
+        self = isAllowed ? .allowed : isDenied ? .denied : isAsking ? .asking : .missing
+    }
+
+    /// Nothing would ever be shown.
+    public var isProblem: Bool { self == .denied || self == .missing }
+
+    /// - Parameter isOn: Whether the user wants to be told.
+    public func text(isOn: Bool) -> String {
+        switch self {
+        case .denied where isOn: return "In den Systemeinstellungen ausgeschaltet"
+        case .missing where isOn: return "macOS hat sie noch nicht erlaubt"
+        case .asking where isOn: return "macOS fragt dich gerade, ob Paperless das darf"
+        case .unknown, .allowed, .denied, .missing, .asking:
+            return "Wenn ein Upload fertig ist oder nicht klappt, während du woanders bist"
+        }
+    }
+}
+
 /// One notification. A later one of the same kind takes its place and tells everything again that nobody has
 /// seen yet.
 public struct UploadNotice: Equatable {

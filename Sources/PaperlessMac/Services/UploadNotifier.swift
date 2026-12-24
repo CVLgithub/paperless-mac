@@ -11,15 +11,17 @@ final class UploadNotifier: NSObject, UNUserNotificationCenterDelegate {
     private let state: AppState
     private let follower: UploadFollower
     private let center: UNUserNotificationCenter?
-    private let show: (_ document: Int?) -> Void
+    private let open: (_ document: Int?) -> Void
     /// Uploads that are told by somebody else.
     private let isOther: (UUID) -> Bool
     /// The account the news belong to.
     private let account: () -> String?
 
     private(set) var isOn: Bool
-    /// The user has turned them off in the settings of macOS.
-    private(set) var isDenied = false
+    private(set) var permission = NoticePermission.unknown
+    /// They are switched on, but nothing would ever be shown.
+    var isBlocked: Bool { isOn && permission.isProblem }
+    private var isAsking = false
     private var box = UploadNewsBox()
     private var delivery: DispatchWorkItem?
     /// Uploads that are followed or told already.
@@ -27,16 +29,16 @@ final class UploadNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// - Parameters:
     ///   - isQuiet: For runs that make pictures. They neither ask the user nor keep a setting.
-    ///   - show: Brings the app to the front, with a document if there is one.
+    ///   - open: Brings the app to the front, with a document if there is one.
     init(
         state: AppState, follower: UploadFollower, isQuiet: Bool, isOther: @escaping (UUID) -> Bool,
-        account: @escaping () -> String?, show: @escaping (_ document: Int?) -> Void
+        account: @escaping () -> String?, open: @escaping (_ document: Int?) -> Void
     ) {
         self.state = state
         self.follower = follower
         self.isOther = isOther
         self.account = account
-        self.show = show
+        self.open = open
         // Asking for it ends an app that is only a program without a bundle.
         let hasBundle = Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
         center = hasBundle && !isQuiet ? .current() : nil
@@ -60,26 +62,65 @@ final class UploadNotifier: NSObject, UNUserNotificationCenterDelegate {
         if new {
             // Only what comes from now on.
             seen.formUnion(state.activeUploads.map { $0.id })
-            center?.requestAuthorization(options: [.alert]) { [weak self] _, _ in self?.updatePermission() }
+            askForPermission()
         } else {
             forgetAll()
         }
         NotificationCenter.default.post(name: Self.didChange, object: self)
     }
 
-    /// May be called on any thread.
-    private func updatePermission() {
-        center?.getNotificationSettings { [weak self] settings in
-            let isDenied = settings.authorizationStatus == .denied
+    /// For the button next to the problem.
+    func allow() {
+        // Once turned off, macOS does not ask any more.
+        guard permission != .denied else { return openSystemSettings() }
+        askForPermission { [weak self] in
+            if self?.permission == .missing { self?.openSystemSettings() }
+        }
+    }
+
+    /// - Parameter completion: Runs if the answer comes while the user is still waiting for it.
+    private func askForPermission(then completion: @escaping () -> Void = {}) {
+        guard let center = center else { return }
+        isAsking = true
+        if permission != .allowed, permission != .denied { show(.asking) }
+        center.requestAuthorization(options: [.alert]) { [weak self] _, _ in
             DispatchQueue.main.async {
-                guard let self = self, self.isDenied != isDenied else { return }
-                self.isDenied = isDenied
-                NotificationCenter.default.post(name: Self.didChange, object: self)
+                guard let self = self else { return }
+                let isWaiting = self.isAsking
+                self.isAsking = false
+                // Without a permission there may be an error or just a no. What counts is what macOS says afterwards.
+                self.updatePermission { if isWaiting { completion() } }
+            }
+        }
+        // The question of macOS goes away without an answer if nobody clicks it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self = self, self.isAsking else { return }
+            self.isAsking = false
+            self.updatePermission()
+        }
+    }
+
+    private func updatePermission(then completion: @escaping () -> Void = {}) {
+        center?.getNotificationSettings { [weak self] settings in
+            let status = settings.authorizationStatus
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.show(NoticePermission(
+                    isAllowed: status == .authorized || status == .provisional, isDenied: status == .denied,
+                    isAsking: self.isAsking
+                ))
+                completion()
             }
         }
     }
 
-    func openSystemSettings() {
+    private func show(_ new: NoticePermission) {
+        guard new != permission else { return }
+        permission = new
+        NotificationCenter.default.post(name: Self.didChange, object: self)
+    }
+
+    private func openSystemSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.notifications") else { return }
         NSWorkspace.shared.open(url)
     }
@@ -173,7 +214,7 @@ final class UploadNotifier: NSObject, UNUserNotificationCenterDelegate {
         let document = info["document"] as? Int, account = info["account"] as? String
         DispatchQueue.main.async {
             // The same number is another document in another account.
-            self.show(account != nil && account == self.account() ? document : nil)
+            self.open(account != nil && account == self.account() ? document : nil)
             completionHandler()
         }
     }

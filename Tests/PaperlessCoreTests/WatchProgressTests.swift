@@ -158,6 +158,20 @@ final class WatchProgressTests: XCTestCase {
 }
 
 final class UploadNewsTests: XCTestCase {
+    func testPermission() {
+        func permission(_ isAllowed: Bool, _ isDenied: Bool, _ isAsking: Bool = false) -> NoticePermission {
+            NoticePermission(isAllowed: isAllowed, isDenied: isDenied, isAsking: isAsking)
+        }
+        XCTAssertEqual(permission(true, false, true), .allowed)
+        XCTAssertEqual(permission(false, true, true), .denied, "macOS does not ask twice")
+        XCTAssertEqual(permission(false, false, true), .asking)
+        XCTAssertEqual(permission(false, false), .missing, "neither yes nor no is no")
+        XCTAssertEqual([NoticePermission.unknown, .asking, .allowed, .denied, .missing].filter { $0.isProblem }, [.denied, .missing])
+        XCTAssertEqual(NoticePermission.missing.text(isOn: true), "macOS hat sie noch nicht erlaubt")
+        XCTAssertEqual(NoticePermission.missing.text(isOn: false), NoticePermission.allowed.text(isOn: true))
+        XCTAssertEqual(NoticePermission.denied.text(isOn: false), NoticePermission.allowed.text(isOn: true))
+    }
+
     func testOneDocument() {
         var box = UploadNewsBox()
         XCTAssertNil(box.pause(at: 0))

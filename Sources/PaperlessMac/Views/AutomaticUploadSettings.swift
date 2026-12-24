@@ -47,7 +47,7 @@ final class AutomaticUploadSettings: NSObject {
         connect(folderButton, #selector(folderClicked), "Ordner wählen")
         connect(tagsButton, #selector(tagsClicked), "Tags für neue Dateien auswählen")
         connect(openButton, #selector(openClicked), "Letztes Dokument öffnen")
-        connect(permissionButton, #selector(permissionClicked), "Mitteilungen in den Systemeinstellungen erlauben")
+        connect(permissionButton, #selector(permissionClicked), "Mitteilungen erlauben")
         connect(noticeSwitch, #selector(noticeClicked), "Mitteilungen")
         afterwardsControl.onSelect = { [weak self] in self?.folder.setAfterwards($0) }
         footer.font = RedesignTheme.fontMeta
@@ -105,13 +105,8 @@ final class AutomaticUploadSettings: NSObject {
         }
 
         noticeSwitch.state = notifier.isOn ? .on : .off
-        permissionButton.setIsHidden(!(notifier.isOn && notifier.isDenied))
-        update(
-            noticeRow, "Mitteilungen",
-            notifier.isOn && notifier.isDenied
-                ? "In den Systemeinstellungen ausgeschaltet" : "Wenn ein Upload fertig ist oder nicht klappt, während du woanders bist",
-            isProblem: notifier.isOn && notifier.isDenied
-        )
+        permissionButton.setIsHidden(!notifier.isBlocked)
+        update(noticeRow, "Mitteilungen", notifier.permission.text(isOn: notifier.isOn), isProblem: notifier.isBlocked)
         footer.setText(folder.isDemo
             ? "In der Demo-Ansicht verlässt keine Datei deinen Mac, und alle bleiben, wo sie sind."
             : "Paperless muss dafür laufen. Unterordner und noch laufende Downloads werden ausgelassen. Gelöscht wird nie etwas.")
@@ -239,7 +234,7 @@ final class AutomaticUploadSettings: NSObject {
     // MARK: - Notifications
 
     @objc private func noticeClicked() { notifier.setOn(noticeSwitch.state == .on) }
-    @objc private func permissionClicked() { notifier.openSystemSettings() }
+    @objc private func permissionClicked() { notifier.allow() }
 
     @objc private func openClicked() {
         if let document = lastDocument { state.openDocumentDetail(byID: document) }
