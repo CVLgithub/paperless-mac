@@ -41,7 +41,7 @@ final class DocumentFieldsTests: XCTestCase {
             XCTAssertTrue(Set(names).isSubset(of: known), "\(Set(names).subtracting(known))")
             XCTAssertTrue(names.contains("id"))
         }
-        XCTAssertEqual(DocumentFields.versionInbox.parameter, "id,title,modified,versions")
+        XCTAssertEqual(DocumentFields.versionInbox.parameter, "id,title,added,modified,original_file_name,versions")
         XCTAssertEqual(DocumentFields.eventCandidates.parameter, "id,correspondent,document_type,tags,created")
     }
 

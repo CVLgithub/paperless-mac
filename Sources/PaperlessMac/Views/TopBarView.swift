@@ -4,7 +4,7 @@ import PaperlessCore
 /// Top bar without a ground of its own: its controls are pieces of glass that float above the content (T6).
 /// They share one material (`GlassBackdropView`); a soft fade keeps the content behind them quiet.
 /// Hosts Back/Forward history pill (T1), pill search field (B1/T2), upload progress ring (T7),
-/// version inbox bell with badge (B6/T4), white view toggle (T4), selection toggle (T5),
+/// inbox bell with badge (B6/T4), white view toggle (T4), selection toggle (T5),
 /// primary Upload / Connect CTA (T3). An open document has its own controls there (D9): path, save
 /// buttons while there are changes, neighbours, actions and the inspector, all 34 pt high (G7).
 final class TopBarView: NSView, NSPopoverDelegate {
@@ -49,7 +49,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
         icon: .bell,
         size: RedesignTheme.topbarControlHeight,
         iconSize: 15,
-        accessibilityLabel: "Versions-Inbox"
+        accessibilityLabel: "Inbox"
     )
     private let viewTogglePill = SurfacePillGroupView(height: RedesignTheme.topbarControlHeight)
     private let gridButton = PillGroupItemButton(icon: .grid, iconSize: 14)
@@ -340,7 +340,7 @@ final class TopBarView: NSView, NSPopoverDelegate {
         searchField.translatesAutoresizingMaskIntoConstraints = false
         listRightStack.addArrangedSubview(searchField)
 
-        versionInboxButton.toolTip = "Versions-Inbox"
+        versionInboxButton.toolTip = "Inbox"
         versionInboxButton.target = self
         versionInboxButton.action = #selector(versionInboxClicked)
         versionInboxButton.translatesAutoresizingMaskIntoConstraints = false
@@ -551,6 +551,13 @@ final class TopBarView: NSView, NSPopoverDelegate {
         pop.show(relativeTo: uploadProgressPill.bounds, of: uploadProgressPill, preferredEdge: .maxY)
         vc.refresh()
     }
+
+    /// The window of the open inbox and what its rows say.
+    var demoInbox: (window: NSWindow?, rows: [String])? {
+        versionInboxPopoverVC.map { ($0.view.window, $0.demoRows) }
+    }
+
+    func toggleInboxForDemo() { versionInboxClicked() }
 
     @objc private func versionInboxClicked() {
         if let pop = versionInboxPopover, pop.isShown {

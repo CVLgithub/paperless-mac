@@ -1444,6 +1444,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 self.state.isSidebarCollapsed = false
                 self.state.selectDestination(.dashboard)
             },
+            { self.topBar.toggleInboxForDemo() },
+            {
+                let inbox = self.topBar.demoInbox
+                let rows = inbox?.rows ?? []
+                check("inbox has versions", rows.contains { $0.contains("Version 2") }, "\(rows)")
+                check("inbox has the merged document", rows.contains { $0.contains("aus 3 Dokumenten zusammengeführt") }, "\(rows)")
+                if let popover = inbox?.window {
+                    Self.capture(["-o", "-l", String(popover.windowNumber)], to: outputDirectory.appendingPathComponent("22j-inbox-light.png"))
+                } else {
+                    check("window of the inbox", false)
+                }
+                self.topBar.toggleInboxForDemo()
+            },
             {
                 if let button = pill(.tags) { click(button) }
                 check("tags pill", self.state.destination == .manage(.tags))

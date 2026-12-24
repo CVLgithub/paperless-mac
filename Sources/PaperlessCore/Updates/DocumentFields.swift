@@ -15,8 +15,8 @@ public struct DocumentFields: Equatable {
         .userCanChange, .archiveSerialNumber, .pageCount, .mimeType, .originalFileName, .archivedFileName, .versions
     ])
 
-    /// Documents that have got a new version.
-    public static let versionInbox = DocumentFields(keys: [.id, .title, .modified, .versions])
+    /// Documents that have got a new version or were put together by the server.
+    public static let versionInbox = DocumentFields(keys: [.id, .title, .added, .modified, .originalFileName, .versions])
 
     /// Only which documents there are.
     public static let ids = DocumentFields(keys: [.id])

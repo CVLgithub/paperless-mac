@@ -112,17 +112,6 @@ struct UploadQueueItem: Equatable, Identifiable {
     var taskId: String?
 }
 
-struct VersionInboxItem: Equatable, Identifiable {
-    var id: Int { documentId }
-    let documentId: Int
-    let title: String
-    let versionCount: Int
-    let latestVersionId: Int
-    let latestVersionLabel: String?
-    let latestAdded: String?
-    let unread: Bool
-}
-
 extension Notification.Name {
     /// Posted once per pass of the main run loop. `stateChange` tells what changed.
     static let paperlessStateDidChange = Notification.Name("de.cvl.paperless-mac.stateDidChange")
@@ -208,7 +197,7 @@ final class AppState {
     // Uploads
     private(set) var activeUploads: [UploadQueueItem] = []
 
-    // Version Inbox
+    // Inbox of the bell: new versions and merged documents
     private(set) var versionInboxItems: [VersionInboxItem] = [] {
         didSet {
             versionInboxByDocID = Dictionary(uniqueKeysWithValues: versionInboxItems.map { ($0.documentId, $0) })
@@ -2570,12 +2559,10 @@ final class AppState {
         )
     }
 
+    /// New versions, and documents the server has put together.
     func refreshVersionInbox() {
-        let readMap = loadVersionInboxReadMap()
-
         if isDemoMode {
-            let docs = demoStore.documents.filter { ($0.versions?.count ?? 0) > 1 }
-            versionInboxItems = buildVersionInboxItems(from: docs, readMap: readMap)
+            versionInboxItems = VersionInboxItem.items(from: demoStore.documents, readMarks: loadVersionInboxReadMap())
             versionInboxError = nil
             isLoadingVersionInbox = false
             notifyChange(.versionInbox)
@@ -2592,30 +2579,45 @@ final class AppState {
         versionInboxError = nil
         notifyChange(.versionInbox)
 
+        // Changing a document puts it in front of the others, so a merged one is soon out of reach there.
         apiClient.fetchDocuments(
-            page: 1,
             pageSize: 60,
             ordering: "-modified",
             fields: .versionInbox,
-            completion: receive { state, result in
-                state.isLoadingVersionInbox = false
-                switch result {
-                case .success(let res):
-                    let multi = res.results.filter { ($0.versions?.count ?? 0) > 1 }
-                    state.versionInboxItems = state.buildVersionInboxItems(
-                        from: multi,
-                        readMap: state.loadVersionInboxReadMap()
-                    )
-                    state.versionInboxError = nil
-                case .failure(let err):
-                    if err != .cancelled {
-                        state.versionInboxError = err.userMessage
-                    }
-                }
-                state.notifyChange(.versionInbox)
-                if state.versionInboxGate.finish() { state.refreshVersionInbox() }
+            completion: receive { state, changed in
+                if case .failure = changed { return state.finishVersionInbox(changed, merged: nil) }
+                state.apiClient.fetchDocuments(
+                    pageSize: 25,
+                    ordering: "-added",
+                    extraQuery: ["original_filename__iendswith": MergedFileName.ending],
+                    fields: .versionInbox,
+                    completion: state.receive { $0.finishVersionInbox(changed, merged: $1) }
+                )
             }
         )
+    }
+
+    private func finishVersionInbox(
+        _ changed: Result<Results<PaperlessDocument>, PaperlessAPIError>,
+        merged: Result<Results<PaperlessDocument>, PaperlessAPIError>?
+    ) {
+        isLoadingVersionInbox = false
+        for case .failure(let error)? in [changed, merged] where error != .cancelled {
+            versionInboxError = error.userMessage
+        }
+        if case .success(let changed) = changed {
+            var documents = changed.results
+            if case .success(let merged)? = merged { documents += merged.results }
+            var items = VersionInboxItem.items(from: documents, readMarks: loadVersionInboxReadMap())
+            if case .failure? = merged {
+                // Not asking successfully does not mean that they are gone.
+                let known = Set(items.map { $0.id })
+                items += versionInboxItems.filter { $0.isMerged && !known.contains($0.id) }
+            }
+            versionInboxItems = items
+        }
+        notifyChange(.versionInbox)
+        if versionInboxGate.finish() { refreshVersionInbox() }
     }
 
     func markVersionInboxRead(documentId: Int) {
@@ -2624,16 +2626,9 @@ final class AppState {
         map[String(documentId)] = item.latestVersionId
         saveVersionInboxReadMap(map)
         versionInboxItems = versionInboxItems.map { existing in
-            guard existing.documentId == documentId else { return existing }
-            return VersionInboxItem(
-                documentId: existing.documentId,
-                title: existing.title,
-                versionCount: existing.versionCount,
-                latestVersionId: existing.latestVersionId,
-                latestVersionLabel: existing.latestVersionLabel,
-                latestAdded: existing.latestAdded,
-                unread: false
-            )
+            var item = existing
+            if item.documentId == documentId { item.unread = false }
+            return item
         }
         notifyChange(.versionInbox)
     }
@@ -2645,35 +2640,11 @@ final class AppState {
         }
         saveVersionInboxReadMap(map)
         versionInboxItems = versionInboxItems.map { existing in
-            VersionInboxItem(
-                documentId: existing.documentId,
-                title: existing.title,
-                versionCount: existing.versionCount,
-                latestVersionId: existing.latestVersionId,
-                latestVersionLabel: existing.latestVersionLabel,
-                latestAdded: existing.latestAdded,
-                unread: false
-            )
+            var item = existing
+            item.unread = false
+            return item
         }
         notifyChange(.versionInbox)
-    }
-
-    private func buildVersionInboxItems(from docs: [PaperlessDocument], readMap: [String: Int]) -> [VersionInboxItem] {
-        return docs.compactMap { doc -> VersionInboxItem? in
-            guard let versions = doc.versions, versions.count > 1 else { return nil }
-            let sorted = versions.sorted { ($0.added ?? "") > ($1.added ?? "") }
-            guard let latest = sorted.first else { return nil }
-            let seenId = readMap[String(doc.id)] ?? 0
-            return VersionInboxItem(
-                documentId: doc.id,
-                title: doc.displayTitle,
-                versionCount: versions.count,
-                latestVersionId: latest.id,
-                latestVersionLabel: latest.versionLabel,
-                latestAdded: latest.added ?? doc.modified,
-                unread: seenId < latest.id
-            )
-        }.sorted { ($0.latestAdded ?? "") > ($1.latestAdded ?? "") }
     }
 
     var versionReadAccount: String {
