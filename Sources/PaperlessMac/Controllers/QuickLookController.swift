@@ -205,7 +205,11 @@ final class QuickLookController: NSObject {
 
     private func markCurrent() {
         guard let id = model?.currentID, let source = source() else { return }
-        if markedSource !== source { markedSource?.showPreviewed(documentID: nil) }
+        if let former = markedSource, former !== source {
+            former.showPreviewed(documentID: nil)
+            // The grid has made room for the list or the other way round, and what is hidden loses the keyboard.
+            source.focus()
+        }
         markedSource = source
         if source.markedDocumentID != id { source.mark(documentID: id) }
         source.showPreviewed(documentID: id)

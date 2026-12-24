@@ -191,6 +191,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.requestor = { [weak self] in self?.importer.requestor(forSendType: $0, returnType: $1) }
         window.onNavigateBack = { [weak self] in self?.state.goBack() }
         window.onNavigateForward = { [weak self] in self?.state.goForward() }
+        window.onSkipInboxDocument = { [weak self] in
+            guard let page = self?.pageForKeys, page.canGoOnInInbox else { return false }
+            page.skipInboxDocument()
+            return true
+        }
         window.undoName = { [weak self] in self?.state.undo.nextName }
         window.onUndo = { [weak self] in
             // A key held down would take back everything there is.
@@ -3463,9 +3468,17 @@ private final class EscHandlingWindow: NSWindow {
         undoItem?.title = "Widerrufen"
     }
 
+    /// Skips the open document of the inbox. Returns `false` if there is none to go on from.
+    var onSkipInboxDocument: (() -> Bool)?
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Arrow keys always carry `.function` and `.numericPad` as well.
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        // With Return the menu does not look at the shift key: the item for command return, which is the first of
+        // the two, would take this one as well and the document would be done instead of skipped.
+        if attachedSheet == nil, mods == [.command, .shift], event.keyCode == 36, onSkipInboxDocument?() == true {
+            return true
+        }
         if attachedSheet == nil, mods == .command, !(firstResponder is NSTextView) {
             if event.keyCode == 123 { // Left arrow
                 onNavigateBack?()

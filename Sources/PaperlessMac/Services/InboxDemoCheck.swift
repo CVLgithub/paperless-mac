@@ -29,14 +29,18 @@ final class InboxDemoCheck {
         if !isRight { failures.append("\(name) \(detail())") }
     }
 
-    /// The keys of the menu, or the buttons if the app is not in front.
+    /// The keys, first for the window and then for the menu like AppKit does it, or the buttons if the app is not
+    /// in front.
     private func goOn(finish: Bool) {
         guard window.isKeyWindow, let menu = NSApp.mainMenu, let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: finish ? [.command] : [.command, .shift],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
             characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
         ) else { return views.page().demoInboxStrip?.clickForDemo(finish: finish) ?? check("strip to click", false) }
-        check(finish ? "key for done" : "key for skipping", menu.performKeyEquivalent(with: event))
+        check(
+            finish ? "key for done" : "key for skipping",
+            window.performKeyEquivalent(with: event) || menu.performKeyEquivalent(with: event)
+        )
     }
 
     private func checkStrip(_ name: String, _ text: String) {
