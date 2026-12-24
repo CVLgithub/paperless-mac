@@ -31,8 +31,8 @@ APP_VERSION="${APP_VERSION:-1.0.0}"
 APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-5}"
 
 # Document types: "Open with" and the Dock. The rank "Alternate" leaves the usual apps the default ones.
-# Services: the port has the name that FileImporter registers. Without the empty context the entry has to be
-# switched on in the system settings first.
+# Services: without the empty context the entry has to be switched on in the system settings first. There is no
+# NSPortName, because AppKit picks the name of the port by itself (see FileImporter.registerService).
 # Imported types: Catalina does not know WebP and Markdown by itself.
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -101,8 +101,6 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
             </dict>
             <key>NSMessage</key>
             <string>uploadToPaperless</string>
-            <key>NSPortName</key>
-            <string>PaperlessMac</string>
             <key>NSRequiredContext</key>
             <dict/>
             <key>NSSendFileTypes</key>

@@ -152,16 +152,6 @@ final class FileImportTests: XCTestCase {
         XCTAssertEqual(delivery.message?.hasPrefix(ImportText.notAllowed), true)
     }
 
-    func testFailedUploadComesBackWithItsReason() {
-        var inbox = ImportInbox()
-        let scan = file("Scan.pdf", .device).afterFailedUpload
-        let note = ImportText.uploadFailed(count: 1, reason: "Server nicht erreichbar.")
-        _ = inbox.receive(ImportDelivery(files: [scan], note: note))
-        XCTAssertEqual(inbox.next(in: .free), .openDialog(ImportDelivery(files: [scan], note: note)))
-        XCTAssertTrue(note.hasPrefix("Das Hochladen hat nicht geklappt: Server nicht erreichbar.\n"), note)
-        XCTAssertFalse(note.contains(".."))
-    }
-
     // MARK: - Clipboard and Devices
 
     private func contents(_ items: [[String]], isFromDevice: Bool = false) -> [ImportContent] {

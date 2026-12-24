@@ -17,6 +17,7 @@ extension FileImporter {
             ("Vorlesung 3.pdf", "%PDF-1.4"), ("Notizen.txt", "Frei erfunden"), ("Programm.zip", "PK"), ("Leer.pdf", "")
         ]
         var temporary: [URL] = []
+        var typed = PostDocumentFields(title: "Mitschrift", created: "2024-03-07")
 
         func put(_ data: Data?, as type: NSPasteboard.PasteboardType) {
             clipboard.clearContents()
@@ -57,7 +58,7 @@ extension FileImporter {
                     shown?.message?.contains($0) == true
                 }, "\(shown?.message ?? "nothing")")
                 check("import dialog", shown?.isTidy == true && window.attachedSheet === self.dialog?.window, "")
-                capture(self.dialog?.window, "42-import-light.png")
+                capture(self.dialog?.window, "46-import-light.png")
                 put(picture(), as: .tiff)
                 check("clipboard", self.canPaste(from: clipboard), "")
                 // The same picture twice.
@@ -78,13 +79,13 @@ extension FileImporter {
                 check("scan", shown?.names.count == 4 && name.hasPrefix("Scan ") && name.hasSuffix(".pdf"), "\(String(describing: shown))")
                 temporary = shown?.temporary ?? []
                 check("files of the app", temporary.count == 2 && temporary.allSatisfy { manager.fileExists(atPath: $0.path) }, "\(temporary)")
-                capture(self.dialog?.window, "42b-import-dark.png")
+                capture(self.dialog?.window, "46b-import-dark.png")
                 press(53, "\u{1b}", self.dialog?.window)
             },
             {
                 let question = self.dialog?.window?.attachedSheet
                 check("question before a scan is lost", question != nil, "")
-                capture(question, "42c-import-question.png")
+                capture(question, "46c-import-question.png")
                 press(53, "\u{1b}", question)
             },
             {
@@ -100,6 +101,30 @@ extension FileImporter {
                 check("files of the user stay", contents.allSatisfy {
                     manager.fileExists(atPath: folder.appendingPathComponent($0.0).path)
                 }, "")
+                // As if the server had turned a scan down.
+                let lost = ImportFolder.new(in: manager.temporaryDirectory).appendingPathComponent("Scan Beispiel.pdf")
+                try? manager.createDirectory(at: lost.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? Data("%PDF-1.4".utf8).write(to: lost)
+                temporary = [lost]
+                typed.correspondent = self.state.correspondents.first?.id
+                typed.tags = self.state.tags.prefix(1).map { $0.id }
+                self.takeBack(ReturnedFiles(
+                    file: ImportFile(url: lost, origin: .device), problem: .rejected(reason: "Die Datei ist beschädigt."),
+                    fields: typed, account: self.state.sessionEpoch.current
+                ))
+            },
+            {
+                let shown = self.dialog?.demoState
+                check("rejected scan comes back", shown?.names == ["Scan Beispiel.pdf"], "\(String(describing: shown))")
+                check("reason of the server", shown?.message?.contains("Die Datei ist beschädigt.") == true, "\(shown?.message ?? "nothing")")
+                check("details are kept", self.dialog?.demoFields == typed, "\(String(describing: self.dialog?.demoFields))")
+                capture(self.dialog?.window, "46d-import-returned-light.png")
+                press(36, "\r", self.dialog?.window)
+            },
+            {}, {}, {},
+            {
+                check("second try closes the dialog", window.attachedSheet == nil && !self.hasOpenUploads && self.inbox.isEmpty, "")
+                check("scan is gone after the upload", temporary.allSatisfy { !manager.fileExists(atPath: $0.path) }, "")
                 try? manager.removeItem(at: folder)
                 clipboard.releaseGlobally()
             }

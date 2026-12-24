@@ -5,15 +5,15 @@ import PaperlessCore
 /// Takes files from the Finder, the Dock, the Services menu, the clipboard and from an iPhone or iPad,
 /// and brings them into the upload dialog as soon as it can open. Used on the main thread only.
 final class FileImporter: NSObject, NSServicesMenuRequestor {
-    /// The same as `NSPortName` in the Info.plist.
-    private static let servicePort = "PaperlessMac"
     private static let readableImages = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
 
-    private let state: AppState
+    let state: AppState
     private weak var host: MainWindowController?
     private(set) var inbox = ImportInbox()
     private(set) weak var dialog: UploadDialogController?
-    private var uploading: [ImportFile] = []
+    /// Files that exist nowhere else: on their way to the server, and those it is making a document of.
+    private var sending: [ImportFile] = []
+    private var processing: [ImportFile] = []
     /// Looks at files and writes new ones. A network drive or a large scan takes its time.
     private let queue = DispatchQueue(label: "de.cvl.paperless-mac.import", qos: .userInitiated)
 
@@ -69,9 +69,10 @@ final class FileImporter: NSObject, NSServicesMenuRequestor {
 
     /// Requests may come in at once.
     func registerService() {
+        // Apple about the other way, `NSRegisterServicesProvider`: "You should not use this function to register
+        // the services provided by your application." Here AppKit picks the name of the port, so the Info.plist
+        // has no `NSPortName` that could differ from it.
         NSApp.servicesProvider = self
-        // The name AppKit takes by itself is written down nowhere, and the Info.plist has to know it.
-        NSRegisterServicesProvider(self, Self.servicePort)
     }
 
     /// `NSMessage` in the Info.plist. The last argument is an `NSString **` for problems, which the app shows itself.
@@ -173,7 +174,7 @@ final class FileImporter: NSObject, NSServicesMenuRequestor {
     }
 
     @objc private func offer() {
-        let place = self.place, openDialog = dialog
+        let place = self.place, shownDialog = dialog
         switch inbox.next(in: place) {
         case .nothing:
             break
@@ -186,9 +187,12 @@ final class FileImporter: NSObject, NSServicesMenuRequestor {
             tell(text)
         case .openDialog(let delivery):
             show(delivery)
+        case .reopenDialog(let files, let message):
+            showWindow()
+            openDialog(for: files, message: message)
         case .addToDialog(let delivery):
             showWindow()
-            openDialog?.add(delivery)
+            shownDialog?.add(delivery)
         }
     }
 
@@ -213,42 +217,82 @@ final class FileImporter: NSObject, NSServicesMenuRequestor {
         guard let window = host?.window else { return }
         showWindow()
         if let dialog = dialog, dialog.takesFiles { return dialog.add(delivery) }
-        let new = UploadDialogController(state: state, importer: self)
-        dialog = new
+        let new = newDialog()
         new.add(delivery)
         new.present(from: window)
     }
 
-    /// Uploads and deletes the temporary files among them. What would be lost by a failure comes back.
+    private func openDialog(for files: ReturnedFiles, message: String) {
+        guard let window = host?.window else { return inbox.takeBack(files) }
+        let new = newDialog()
+        new.show(files, message: message)
+        new.present(from: window)
+    }
+
+    private func newDialog() -> UploadDialogController {
+        let new = UploadDialogController(state: state, importer: self)
+        dialog = new
+        return new
+    }
+
+    // MARK: - Upload
+
+    /// Temporary files are deleted as soon as nobody needs them any more. What would be lost comes back.
     func upload(_ files: [ImportFile], fields: PostDocumentFields) {
-        var failed: [ImportFile] = [], reason = ""
-        uploading += files
+        let account = state.sessionEpoch.current
+        var returned: [ReturnedFiles] = []
+        sending += files.filter { $0.isOnlyCopy }
         state.uploadFiles(files.map { $0.url }, fields: fields, onResult: { url, result in
-            self.uploading.removeAll { $0.url == url }
-            guard let file = files.first(where: { $0.url == url }), file.isTemporary else { return }
-            switch result {
-            case .success:
+            guard let file = files.first(where: { $0.url == url }) else { return }
+            self.sending.removeAll { $0.url == url }
+            switch UploadFate.afterUpload(of: file, result) {
+            case .done:
                 self.remove([file])
-            case .failure(let error):
-                failed.append(file.afterFailedUpload)
-                reason = error.userMessage
+            case .waitForServer(let task):
+                self.wait(for: task, of: file, fields: fields, account: account)
+            case .giveBack(let problem):
+                let back = ReturnedFiles(file: file, problem: problem, fields: fields, account: account)
+                self.sending += back.files
+                returned.append(back)
             }
         }, completion: { _, _ in
-            guard !failed.isEmpty else { return }
-            let note = ImportText.uploadFailed(count: failed.count, reason: reason)
-            self.deliver(ImportDelivery(files: failed, note: note))
+            // Not one by one: a single dialog can show them all.
+            self.sending.removeAll { sent in returned.contains { $0.files.contains(sent) } }
+            returned.forEach { self.takeBack($0) }
         })
     }
 
+    /// The server may still turn the file down.
+    private func wait(for task: String, of file: ImportFile, fields: PostDocumentFields, account: SessionEpoch.Ticket) {
+        processing.append(file)
+        state.waitForServerTasks([task]) { result in
+            self.processing.removeAll { $0.url == file.url }
+            if case .giveBack(let problem) = UploadFate.afterProcessing(result) {
+                self.takeBack(ReturnedFiles(file: file, problem: problem, fields: fields, account: account))
+            } else {
+                self.remove([file])
+            }
+        }
+    }
+
+    func takeBack(_ files: ReturnedFiles) {
+        inbox.takeBack(files)
+        offerSoon()
+    }
+
+    /// Signing in again to the same account must not end the wait for the server.
+    var hasOpenUploads: Bool { !sending.isEmpty || !processing.isEmpty || !inbox.onlyCopies.isEmpty }
+
     /// Asked before the app quits. While the dialog is open that is not possible, but a scan may still wait for
-    /// it or be on its way to the server.
+    /// it, be on its way or be processed by the server.
     func mayQuit() -> Bool {
-        let lost = inbox.onlyCopies + uploading.filter { $0.isOnlyCopy }
-        guard !lost.isEmpty else { return true }
-        let text = ImportText.discardQuestion(lost.map { $0.url.lastPathComponent })
+        guard let text = ImportText.quitQuestion(
+            unsent: (inbox.onlyCopies + sending).map { $0.url.lastPathComponent },
+            processing: processing.map { $0.url.lastPathComponent }
+        ) else { return true }
         let question = ConfirmDialog.Question(
             title: text.title, message: text.message,
-            confirmTitle: "Zurück", cancelTitle: nil, sideTitle: "Verwerfen", icon: .warning
+            confirmTitle: "Warten", cancelTitle: nil, sideTitle: "Trotzdem beenden", icon: .warning
         )
         if ConfirmDialog.askAndWait(question, in: host?.window) == .side { return true }
         // Closing the last window ends the app, too.

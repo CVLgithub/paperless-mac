@@ -94,13 +94,15 @@ final class UploadDialogController: DialogController {
     }
 
     /// What is chosen stays, as long as it is still there.
-    private func showTaxonomies() {
-        func show(_ entries: [ChoiceEntry], in button: ChoiceButton) {
-            button.show(entries, selectedID: entries.contains { $0.id == button.selectedID } ? button.selectedID : nil)
+    /// - Parameter former: What was chosen before the files came back.
+    private func showTaxonomies(former: PostDocumentFields? = nil) {
+        func show(_ entries: [ChoiceEntry], in button: ChoiceButton, _ formerID: Int?) {
+            let id = former == nil ? button.selectedID : formerID
+            button.show(entries, selectedID: entries.contains { $0.id == id } ? id : nil)
         }
-        show(state.correspondents.map { ChoiceEntry(id: $0.id, title: $0.name) }, in: correspondentButton)
-        show(state.documentTypes.map { ChoiceEntry(id: $0.id, title: $0.name) }, in: documentTypeButton)
-        show(state.storagePaths.map { ChoiceEntry(id: $0.id, title: $0.name) }, in: storagePathButton)
+        show(state.correspondents.map { ChoiceEntry(id: $0.id, title: $0.name) }, in: correspondentButton, former?.correspondent)
+        show(state.documentTypes.map { ChoiceEntry(id: $0.id, title: $0.name) }, in: documentTypeButton, former?.documentType)
+        show(state.storagePaths.map { ChoiceEntry(id: $0.id, title: $0.name) }, in: storagePathButton, former?.storagePath)
         guard shownTags != state.tags else { return }
         shownTags = state.tags
         selectedTagIDs.formIntersection(state.tags.map { $0.id })
@@ -124,6 +126,22 @@ final class UploadDialogController: DialogController {
         refreshFilesList()
         shownMessage = delivery.message
         showError(shownMessage)
+    }
+
+    /// Files that came back, with what was typed for them. To be called for a new dialog.
+    func show(_ returned: ReturnedFiles, message: String) {
+        // In another account the first click on "Hochladen" only says so.
+        account = returned.account
+        if state.sessionEpoch.isCurrent(account) {
+            let fields = returned.fields
+            titleField.show(fields.title ?? "")
+            createdField.show(iso: fields.created ?? "")
+            asnField.show(fields.archiveSerialNumber.map { String($0) } ?? "")
+            selectedTagIDs = Set(fields.tags ?? [])
+            shownTags = nil
+            showTaxonomies(former: fields)
+        }
+        add(ImportDelivery(files: returned.files, note: message))
     }
 
     private func refreshFilesList() {
@@ -228,7 +246,7 @@ final class UploadDialogController: DialogController {
         }
         guard state.sessionEpoch.isCurrent(account) else {
             account = state.sessionEpoch.current
-            showError("Das Konto hat gewechselt. Prüfe die Angaben und lade dann hoch.")
+            showError("Das Konto hat gewechselt. Sollen die Dateien hierher, prüfe die Angaben und klicke noch einmal auf „Hochladen“.")
             return
         }
 
@@ -278,6 +296,13 @@ final class UploadDialogController: DialogController {
     }
 
     // MARK: - Check in the Demo
+
+    var demoFields: PostDocumentFields {
+        PostDocumentFields(
+            title: titleField.text, created: createdField.isoValue, correspondent: correspondentButton.selectedID,
+            tags: selectedTagIDs.sorted()
+        )
+    }
 
     var demoState: (names: [String], temporary: [URL], message: String?, isTidy: Bool) {
         let isTidy = scanButton.frame.minX >= filesHeaderLabel.frame.maxX

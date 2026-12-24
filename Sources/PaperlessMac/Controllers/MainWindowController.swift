@@ -579,9 +579,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
 
-    /// Typed or drawn in any window but not on the server yet, or an original still to be deleted.
+    /// Typed or drawn in any window but not on the server yet, an original still to be deleted, or a scan the
+    /// server has not made a document of yet.
     private var hasOpenWork: Bool {
-        hasOpenInput || state.pendingOriginalDeletions > 0
+        hasOpenInput || state.pendingOriginalDeletions > 0 || importer.hasOpenUploads
     }
 
     private var hasOpenInput: Bool {

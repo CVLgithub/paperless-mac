@@ -163,18 +163,22 @@ public struct ImportInbox {
         /// They cannot be uploaded with this account. Temporary ones have to be deleted.
         case refuse(String, [ImportFile])
         case openDialog(ImportDelivery)
+        /// In a dialog of their own: what was typed for them is not meant for other files.
+        case reopenDialog(ReturnedFiles, message: String)
         case addToDialog(ImportDelivery)
     }
 
     private var waiting = ImportDelivery()
+    private var returned: [ReturnedFiles] = []
     private var hasNews = false
 
     public init() {}
 
-    public var isEmpty: Bool { waiting.isEmpty }
-    public var waitingCount: Int { waiting.files.count }
+    public var isEmpty: Bool { waiting.isEmpty && returned.isEmpty }
+    public var waitingCount: Int { allFiles.count }
     /// What would be lost if the app ended now.
-    public var onlyCopies: [ImportFile] { waiting.files.filter { $0.isOnlyCopy } }
+    public var onlyCopies: [ImportFile] { allFiles.filter { $0.isOnlyCopy } }
+    private var allFiles: [ImportFile] { waiting.files + returned.flatMap { $0.files } }
 
     /// - Returns: Files that were waiting already, see `ImportFile.add`.
     public mutating func receive(_ delivery: ImportDelivery) -> [ImportFile] {
@@ -183,6 +187,12 @@ public struct ImportInbox {
         waiting.rejected += delivery.rejected.filter { !waiting.rejected.contains($0) }
         waiting.note = delivery.note ?? waiting.note
         return ImportFile.add(delivery.files, to: &waiting.files)
+    }
+
+    public mutating func takeBack(_ files: ReturnedFiles) {
+        hasNews = true
+        for index in returned.indices where returned[index].join(files) { return }
+        returned.append(files)
     }
 
     /// To be asked again whenever the place may have changed.
@@ -194,13 +204,24 @@ public struct ImportInbox {
         case .signedOut, .busy:
             guard hasNews else { return .nothing }
             hasNews = false
-            if waiting.files.isEmpty { return .hint(handOut().message ?? "", isError: true) }
-            return .hint(ImportText.waiting(count: waiting.files.count, isSignedOut: place == .signedOut), isError: false)
+            if waitingCount == 0 { return .hint(handOut().message ?? "", isError: true) }
+            return .hint(ImportText.waiting(count: waitingCount, isSignedOut: place == .signedOut), isError: false)
         case .uploadDialog:
-            return .addToDialog(handOut())
+            guard waiting.isEmpty else { return .addToDialog(handOut()) }
+            guard hasNews else { return .nothing }
+            hasNews = false
+            return .hint(ImportText.waiting(count: waitingCount, isSignedOut: false), isError: false)
         case .free:
+            if waiting.isEmpty {
+                let first = returned.removeFirst()
+                return .reopenDialog(first, message: first.message)
+            }
             return waiting.files.isEmpty ? .tell(handOut().message ?? "") : .openDialog(handOut())
         case .notAllowed:
+            if waiting.isEmpty {
+                let first = returned.removeFirst()
+                return .reopenDialog(first, message: ImportText.notAllowed + "\n" + first.message)
+            }
             if waiting.files.isEmpty { return .tell(handOut().message ?? "") }
             guard waiting.files.contains(where: { $0.isOnlyCopy }) else {
                 return .refuse(ImportText.notAllowed, handOut().files)
@@ -214,7 +235,6 @@ public struct ImportInbox {
     private mutating func handOut() -> ImportDelivery {
         let delivery = waiting
         waiting = ImportDelivery()
-        hasNews = false
         return delivery
     }
 }
@@ -383,16 +403,52 @@ public enum ImportText {
             : "Nicht alles aus der Zwischenablage ließ sich übernehmen. Kopiere es bitte noch einmal."
     }
 
-    /// For files that would be lost now.
-    public static func uploadFailed(count: Int, reason: String) -> String {
-        let cause = reason.hasSuffix(".") ? reason : reason + "."
-        let what = count == 1 ? "Diese Datei gibt es nur hier." : "Diese Dateien gibt es nur hier."
-        return "Das Hochladen hat nicht geklappt: \(cause)\n\(what) Versuche es noch einmal. " + saveInstead(count: count)
+    /// Said in the dialog when files come back that would be lost otherwise.
+    static func returned(_ problem: UploadProblem, count: Int) -> String {
+        func sentence(_ reason: String) -> String { reason.hasSuffix(".") ? reason : reason + "." }
+        let isOne = count == 1, files = isOne ? "die Datei" : "die Dateien", them = isOne ? "sie" : "die Dateien"
+        let onlyHere = (isOne ? "Diese Datei gibt es" : "Diese Dateien gibt es") + " nur hier. "
+        let maybeThere = isOne ? "Vielleicht ist das Dokument" : "Vielleicht sind die Dokumente"
+        switch problem {
+        case .failed(let reason):
+            return "Das Hochladen hat nicht geklappt: \(sentence(reason))\n\(onlyHere)Versuche es noch einmal. "
+                + saveInstead(count: count)
+        case .rejected(let reason):
+            return "Der Server konnte \(files) nicht verarbeiten: \(sentence(reason))\n\(onlyHere)" + saveInstead(count: count)
+        case .unconfirmed:
+            return "Der Server hat \(files) angenommen, aber nicht bestätigt, dass alles geklappt hat. \(maybeThere) schon da.\n"
+                + "Sichere \(them) über „Abbrechen“ auf dem Mac und sieh nach, bevor du noch einmal hochlädst."
+        case .accountLeft:
+            return "Du hast das Konto verlassen, bevor alles bestätigt war. \(maybeThere) dort schon da.\n"
+                + "Lade \(files) nur hoch, wenn \(isOne ? "sie" : "alle") in das jetzige Konto \(isOne ? "soll" : "sollen"). "
+                + saveInstead(count: count)
+        }
     }
 
     public static func discardQuestion(_ names: [String]) -> (title: String, message: String) {
         names.count == 1
-            ? ("\(list(names)) verwerfen?", "Die Datei ist noch nicht hochgeladen und sonst nirgends gespeichert.")
-            : ("\(names.count) Dateien verwerfen?", "Sie sind noch nicht hochgeladen und sonst nirgends gespeichert.")
+            ? ("\(list(names)) verwerfen?", "Auf dem Mac ist die Datei sonst nirgends gespeichert.")
+            : ("\(names.count) Dateien verwerfen?", "Auf dem Mac sind sie sonst nirgends gespeichert.")
+    }
+
+    /// - Returns: Nothing if the app can quit without losing a file.
+    public static func quitQuestion(unsent: [String], processing: [String]) -> (title: String, message: String)? {
+        let names = unsent + processing
+        guard !names.isEmpty else { return nil }
+        var sentences: [String] = []
+        if !unsent.isEmpty {
+            sentences.append(
+                "\(list(unsent)) \(unsent.count == 1 ? "ist" : "sind") noch nicht sicher auf dem Server und sonst nirgends gespeichert."
+            )
+        }
+        if !processing.isEmpty {
+            sentences.append(processing.count == 1
+                ? "\(list(processing)) wird auf dem Server noch verarbeitet. Lehnt er die Datei ab, gibt es sie nirgends mehr."
+                : "\(list(processing)) werden auf dem Server noch verarbeitet. Was er ablehnt, gibt es dann nirgends mehr.")
+        }
+        return (
+            names.count == 1 ? "\(list(names)) geht vielleicht verloren" : "\(names.count) Dateien gehen vielleicht verloren",
+            sentences.joined(separator: "\n")
+        )
     }
 }
