@@ -86,8 +86,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         state: state,
         onConnectRequest: { [weak self] in self?.presentLoginSheet(showsCancel: true) },
         onLogoutRequest: { [weak self] in self?.handleLogout() },
-        onDemoRequest: { [weak self] in self?.openDemo() }
+        onDemoRequest: { [weak self] in self?.openDemo() },
+        automaticUploads: automaticUploads
     )
+    /// Set before the settings are opened. The app delegate keeps it.
+    weak var automaticUploads: AutomaticUploads?
 
     private enum Page {
         case dashboard, documents, detail, tasks, trash, management
@@ -652,6 +655,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func saveCurrentDocument() {
         guard state.openDocument != nil, pageViews[.detail] != nil else { return }
         detailVC.saveCurrentDocument()
+    }
+
+    /// Also if the window is in the Dock or was closed.
+    func bringToFront() {
+        NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func openDocument(id: Int) {
+        bringToFront()
+        state.openDocumentDetail(byID: id)
     }
 
     /// Buttons in the header that belong to the open document (D9).
@@ -2680,6 +2696,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Headless Demo Screenshot Capture for CI (Fictional Data Only)
 
+    private func checkFolderWatch(
+        outputDirectory: URL, snap: @escaping (String) -> Void, completion: @escaping (Bool) -> Void
+    ) {
+        guard let window = window, let uploads = automaticUploads, let settings = settingsVC.automaticUploadSettings else {
+            print("Watched folder: WRONG (not there)")
+            return completion(false)
+        }
+        FolderWatchDemoCheck(
+            state: state, window: window, service: uploads.folder, settings: settings,
+            outputDirectory: outputDirectory, snap: snap
+        ).run(completion: completion)
+    }
+
     func captureDemoScreenshots(to outputDirectory: URL, completion: @escaping (Bool) -> Void) {
         guard let window = window else {
             completion(false)
@@ -2837,9 +2866,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                             state: self.state, window: window, quickLook: self.quickLook,
                                                                                             outputDirectory: outputDirectory
                                                                                         ).run { quickLookRight in
-                                                                                            completion(
-                                                                                                isRight && step7Right && areKeysRight && glassRight && quickLookRight
-                                                                                            )
+                                                                                            self.checkFolderWatch(outputDirectory: outputDirectory, snap: snap) { watchRight in
+                                                                                                completion(
+                                                                                                    isRight && step7Right && areKeysRight && glassRight
+                                                                                                        && quickLookRight && watchRight
+                                                                                                )
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }

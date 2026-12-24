@@ -87,10 +87,20 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
     <string>10.15</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Paperless lädt neue Dateien aus dem Ordner hoch, den du dafür ausgewählt hast.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Paperless lädt neue Dateien aus dem Ordner hoch, den du dafür ausgewählt hast.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Paperless lädt neue Dateien aus dem Ordner hoch, den du dafür ausgewählt hast.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>Paperless lädt neue Dateien aus dem Ordner hoch, den du dafür ausgewählt hast.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Paperless lädt neue Dateien aus dem Ordner hoch, den du dafür ausgewählt hast.</string>
     <key>NSServices</key>
     <array>
         <dict>
