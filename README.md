@@ -38,6 +38,7 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 
 ### Kompletter Studium-Bereich (`/api/studium/`)
 - **Seitenleiste:** Sektion *Studium* mit *Kalender*, *Termine* und *Probleme* (inkl. Problem-Zähler-Badge).
+- **Touchpad im Kalender:** Mit zwei Fingern nach links oder rechts wischen blättert um eine Woche bzw. einen Monat. Auseinanderziehen öffnet aus dem Monat die Woche des Tages unter dem Zeiger, Zusammenziehen führt zurück zum Monat.
 - **API-Level-2-Kompatibilität:** Automatische Prüfung über `GET /api/studium/meta/` mit Server-Hinweisbanner bei älteren Servern und sicherem Level-2-Gate für Dry-Run-Vorschauen (`?dry_run=1`), ausgeblendete Hinweise und manuelle Zuordnungen.
 - **Funktionen:** Studium-Badges auf Dokumentkarten & Listenzeilen, Dokument-Termin-Zuordnung im Inspektor & Zuordnungs-Sheet (mit Live-Titelvorschau), Wochen-/Monatskalender, Terminliste mit Detailpanel (Anwesenheit, Ausgefallen, Erledigt, Offene Nummern, Lückendokumente), Probleme/Hinweise/Manuelle Zuordnungen sowie Studium-Einstellungen (Kalender-Sync, Serien & Vorlesungsfreie Zeiten mit Dry-Run-Vorschau).
 

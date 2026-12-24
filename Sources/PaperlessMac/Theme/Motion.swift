@@ -132,6 +132,27 @@ enum Motion {
         )
     }
 
+    /// Shows a layer away from its place, for example under the fingers. The movement that follows
+    /// has to be told where that was.
+    static func hold(_ layer: CALayer, at pose: SpringPose) {
+        guard !isReduced else { return }
+        let transform = NSValue(caTransform3D: pose.transform)
+        let animation = CABasicAnimation(keyPath: poseKeyPath)
+        animation.fromValue = transform
+        animation.toValue = transform
+        animation.fillMode = .forwards
+        animation.isRemovedOnCompletion = false
+        layer.add(animation, forKey: key(poseKeyPath))
+    }
+
+    /// Where a layer is seen at the moment, compared to its place.
+    static func seenPose(of layer: CALayer) -> SpringPose {
+        guard layer.animation(forKey: key(poseKeyPath)) != nil, let shown = layer.presentation()?.transform else {
+            return .atRest
+        }
+        return SpringPose(scale: Double(shown.m11), x: Double(shown.m41), y: Double(shown.m42))
+    }
+
     /// For the check in CI that nothing goes on moving.
     static func isMoving(_ layer: CALayer) -> Bool {
         (layer.animationKeys() ?? []).contains { $0.hasPrefix("motion.") }
