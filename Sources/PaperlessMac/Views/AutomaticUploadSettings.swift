@@ -205,8 +205,8 @@ final class AutomaticUploadSettings: NSObject {
             case .closed?:
                 ConfirmDialog.tell(
                     "Kein Zugriff auf den Ordner",
-                    message: "Erlaube Paperless den Zugriff in den Systemeinstellungen unter Sicherheit → Privatsphäre "
-                        + "→ Dateien und Ordner.",
+                    message: "Erlaube ihn in den Systemeinstellungen beim Datenschutz unter „Dateien und Ordner“ "
+                        + "oder wähle einen anderen Ordner.",
                     icon: .warning, in: self.window
                 )
             case nil:
