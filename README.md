@@ -41,8 +41,20 @@ Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v
 - **API-Level-2-Kompatibilität:** Automatische Prüfung über `GET /api/studium/meta/` mit Server-Hinweisbanner bei älteren Servern und sicherem Level-2-Gate für Dry-Run-Vorschauen (`?dry_run=1`), ausgeblendete Hinweise und manuelle Zuordnungen.
 - **Funktionen:** Studium-Badges auf Dokumentkarten & Listenzeilen, Dokument-Termin-Zuordnung im Inspektor & Zuordnungs-Sheet (mit Live-Titelvorschau), Wochen-/Monatskalender, Terminliste mit Detailpanel (Anwesenheit, Ausgefallen, Erledigt, Offene Nummern, Lückendokumente), Probleme/Hinweise/Manuelle Zuordnungen sowie Studium-Einstellungen (Kalender-Sync, Serien & Vorlesungsfreie Zeiten mit Dry-Run-Vorschau).
 
+### Menüs links oben
+- **Ablage, Bearbeiten, Ansicht:** Hochladen, zuletzt geöffnete Dokumente, Sichern (auch „und nächstes öffnen“), Exportieren, Teilen, Sortierung, erweiterte Filter, Zoom, Vollbild und Erscheinungsbild.
+- **Gehe zu:** Alle Seiten mit Anzahl, gespeicherte Ansichten (`⌥⌘1` bis `⌥⌘9`), Stammdaten und Verwaltung.
+- **Dokument:** Vorheriges und nächstes Dokument, Archivversion oder Original, erkannter Text, Datei-Info, PDF-Werkzeuge und PDF-Seiten sowie alle Aktionen für ausgewählte Dokumente.
+- **Studium:** Seiten des Studiums, heutiger Tag, Woche oder Monat, Kalender-Abgleich.
+- **Hilfe:** Das Suchfeld findet jeden Befehl über seinen Namen.
+
+### Symbol rechts oben in der Menüleiste
+- **Auf einen Blick:** Anzahl im Posteingang, beim Hochladen ein Fortschrittsring. Das Menü zeigt die neuesten Dokumente im Posteingang, die nächsten Termine, offene Punkte und zuletzt geöffnete Dokumente.
+- **Hochladen:** Dateien auf das Symbol ziehen.
+- **Ohne Fenster:** Solange das Symbol an ist, läuft die App nach dem Schließen des Fensters weiter und fragt den Server alle 5 Minuten nach neuen Zahlen. `⌘Q` beendet sie. Ausschalten unter *Einstellungen → Darstellung* oder im Menü *Ansicht*; dann endet die App wie früher mit dem letzten Fenster.
+
 ### Einstellungen (`⌘,` oder Zahnrad unten in der Seitenleiste)
-- **Darstellung:** Erscheinungsbild (Automatisch / Hell / Dunkel), Raster oder Liste, Glas-Effekte.
+- **Darstellung:** Erscheinungsbild (Automatisch / Hell / Dunkel), Raster oder Liste, Glas-Effekte, Symbol in der Menüleiste.
 - **Konto & Server, Verwaltung, Speicher:** Server wechseln, abmelden, Stammdaten, Studium, Zwischenspeicher leeren.
 - **Server-Verwaltung:** Workflows, E-Mail, Konfiguration, Benutzer & Gruppen und Protokolle öffnen sich im Browser, sichtbar je nach Rechten des Kontos.
 
@@ -52,13 +64,21 @@ Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst d
 ## Tastenkürzel (Auswahl)
 - `⌘,` — Einstellungen
 - `⌘U` — Dokumente hochladen
-- `⌘F` — Globale Suche fokussieren
+- `⌘S` / `⇧⌘S` — Sichern / Sichern und nächstes Dokument öffnen
+- `⌘F` / `⌥⌘F` — Globale Suche fokussieren / erweiterte Filter
 - `⌘1` / `⌘2` — Raster- / Listenansicht
 - `⌘E` / `⌘P` — Dokument exportieren / drucken
+- `⌥⌘↑` / `⌥⌘↓` — Vorheriges / nächstes Dokument
+- `⌘+` / `⌘-` / `⌘9` — Vergrößern / verkleinern / passend zoomen
+- `⇧⌘M` / `⌥⌘A` — Dokumente auswählen / alle geladenen auswählen
+- `⌘⌫` — Dokument oder Auswahl in den Papierkorb
 - `⌥⌘S` / `⌥⌘I` — Seitenleiste / Inspektor ein- oder ausblenden
 - `⌥⌘G` — Glas-Effekte (`NSVisualEffectView`) im Live-Vergleich ein- oder ausschalten
 - `⇧⌘H` / `⇧⌘I` / `⇧⌘A` — Startseite / Posteingang / Alle Dokumente
-- `⇧⌘K` / `⇧⌘T` — Studium Kalender / Termine
+- `⌥⌘1` bis `⌥⌘9` — Gespeicherte Ansichten
+- `⇧⌘K` / `⇧⌘T` / `⌘T` — Studium Kalender / Termine / heute im Kalender
+- `⌥⌘←` / `⌥⌘→` — Woche oder Monat zurück / vor
+- `⌥⌘0` — Hauptfenster zeigen
 - `Esc` — Detailansicht oder Auswahlmodus schließen
 
 ## Download & erster Start (Gatekeeper-Hinweis)

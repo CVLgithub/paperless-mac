@@ -26,6 +26,7 @@ final class PreviewWindowManager {
     @discardableResult
     func open(document: PaperlessDocument, state: AppState) -> PreviewWindowController {
         observeSessionIfNeeded(for: state)
+        state.noteOpened(document)
 
         if let existing = controllers[document.id] {
             existing.updateDocumentMetadata(document)
@@ -1608,6 +1609,46 @@ final class PreviewWindowController: NSWindowController,
         updateEditorToolbarStates()
     }
 
+    /// What the buttons below the page previews and the main menu do with the selected pages.
+    enum PageCommand: Int, CaseIterable {
+        case selectAll, rotateLeft, rotateRight, moveUp, moveDown, split, delete
+    }
+
+    func canPerform(_ command: PageCommand) -> Bool {
+        guard canUseTools, let count = editorHistory?.current.arrangement.pages.count else { return false }
+        return isAvailable(command, selected: selectedPageIndices, of: count)
+    }
+
+    private func isAvailable(_ command: PageCommand, selected: [Int], of count: Int) -> Bool {
+        guard !isSaving else { return false }
+        switch command {
+        case .selectAll: return selected.count < count
+        case .rotateLeft, .rotateRight: return !selected.isEmpty
+        case .moveUp: return !selected.isEmpty && selected.first != 0
+        case .moveDown: return !selected.isEmpty && selected.last != count - 1
+        case .split: return selected.contains { $0 < count - 1 }
+        case .delete: return !selected.isEmpty && selected.count < count
+        }
+    }
+
+    /// The document is divided after all selected pages.
+    var isSplitAfterSelection: Bool {
+        editorHistory?.current.arrangement.splitsAfterAll(selectedPageIndices) == true
+    }
+
+    func perform(_ command: PageCommand) {
+        guard canPerform(command) else { return }
+        switch command {
+        case .selectAll: selectAllPages()
+        case .rotateLeft: rotateLeftClicked()
+        case .rotateRight: rotateRightClicked()
+        case .moveUp: movePageUpClicked()
+        case .moveDown: movePageDownClicked()
+        case .split: toggleSplitClicked()
+        case .delete: deletePagesClicked()
+        }
+    }
+
     @objc private func selectAllPages() {
         guard let pages = editorHistory?.current.arrangement else { return }
         pageCollectionView?.selectionIndexPaths = Set(pages.allIndices.map { IndexPath(item: $0, section: 0) })
@@ -1663,19 +1704,19 @@ final class PreviewWindowController: NSWindowController,
         guard isEditorUIBuilt, let arrangement = editorHistory?.current.arrangement else { return }
         let count = arrangement.pages.count, partCount = arrangement.splitPartCount
         let selected = selectedPageIndices
-        let canChange = !isSaving && !selected.isEmpty
         let hasSplits = partCount > 1
+        func isAvailable(_ command: PageCommand) -> Bool { self.isAvailable(command, selected: selected, of: count) }
 
         let pages = count == 1 ? "1 Seite" : "\(count) Seiten"
         sidebarInfoLabel?.setText(hasSplits ? "\(pages) · \(partCount) Teile" : pages)
-        sidebarSelectAllButton?.isEnabled = !isSaving && selected.count < count
-        sidebarRotateLeftButton?.isEnabled = canChange
-        sidebarRotateRightButton?.isEnabled = canChange
-        sidebarMoveUpButton?.isEnabled = canChange && selected.first != 0
-        sidebarMoveDownButton?.isEnabled = canChange && selected.last != count - 1
-        sidebarSplitButton?.isEnabled = canChange && selected.contains { $0 < count - 1 }
+        sidebarSelectAllButton?.isEnabled = isAvailable(.selectAll)
+        sidebarRotateLeftButton?.isEnabled = isAvailable(.rotateLeft)
+        sidebarRotateRightButton?.isEnabled = isAvailable(.rotateRight)
+        sidebarMoveUpButton?.isEnabled = isAvailable(.moveUp)
+        sidebarMoveDownButton?.isEnabled = isAvailable(.moveDown)
+        sidebarSplitButton?.isEnabled = isAvailable(.split)
         sidebarSplitButton?.isActiveState = arrangement.splitsAfterAll(selected)
-        sidebarDeletePageButton?.isEnabled = canChange && selected.count < count
+        sidebarDeletePageButton?.isEnabled = isAvailable(.delete)
 
         pdfView.acceptsEdits = !isSaving
         let style = shownStyle
@@ -2532,6 +2573,13 @@ final class PreviewWindowController: NSWindowController,
         matchNavPill.setIsHidden(searchMatches.count <= 1)
     }
 
+    /// Several places were found with the search field.
+    var canStepThroughMatches: Bool { searchMatches.count > 1 }
+
+    func stepThroughMatches(forward: Bool) {
+        if forward { selectNextMatch() } else { selectPreviousMatch() }
+    }
+
     @objc private func selectNextMatch() {
         guard !searchMatches.isEmpty else { return }
         currentMatchIndex = (currentMatchIndex + 1) % searchMatches.count
@@ -2577,6 +2625,17 @@ final class PreviewWindowController: NSWindowController,
 
     @objc private func prevPage() { pdfView.goToPreviousPage(nil) }
     @objc private func nextPage() { pdfView.goToNextPage(nil) }
+
+    var showsPages: Bool { pdfView.document?.isLocked == false }
+
+    func zoom(_ step: ZoomStep) {
+        guard showsPages else { return }
+        switch step {
+        case .closer: zoomIn()
+        case .farther: zoomOut()
+        case .fit: zoomFit()
+        }
+    }
 
     @objc private func zoomOut() {
         pdfView.autoScales = false

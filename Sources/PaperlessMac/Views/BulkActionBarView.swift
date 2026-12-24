@@ -53,13 +53,12 @@ final class BulkActionBarView: PresentableView {
         let count = state.selectedDocumentIDs.count
         countLabel.setText("\(count) ausgewählt")
 
-        let hasSelection = count > 0 && !isBusy
         for button in [
             tagsButton, correspondentButton, documentTypeButton, moreButton, trashButton
         ] {
-            setEnabled(button, hasSelection)
+            setEnabled(button, canAct)
         }
-        setEnabled(mergeButton, count >= 2 && !isBusy)
+        setEnabled(mergeButton, canMerge)
         setEnabled(closeButton, !isBusy)
         setEnabled(selectAllButton, !isBusy && !state.documents.isEmpty)
     }
@@ -205,7 +204,14 @@ final class BulkActionBarView: PresentableView {
         state.setSelectionMode(false)
     }
 
-    @objc private func tagsClicked(_ sender: NSButton) {
+    // The menus are also part of the main menu.
+
+    var canAct: Bool { !state.selectedDocumentIDs.isEmpty && !isBusy }
+    var canMerge: Bool { state.selectedDocumentIDs.count >= 2 && !isBusy }
+
+    @objc private func tagsClicked(_ sender: NSButton) { popupMenu(makeTagsMenu(), relativeTo: sender) }
+
+    func makeTagsMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -253,11 +259,12 @@ final class BulkActionBarView: PresentableView {
         removeRoot.submenu = removeSubmenu
         menu.addItem(addRoot)
         menu.addItem(removeRoot)
-
-        popupMenu(menu, relativeTo: sender)
+        return menu
     }
 
-    @objc private func correspondentClicked(_ sender: NSButton) {
+    @objc private func correspondentClicked(_ sender: NSButton) { popupMenu(makeCorrespondentMenu(), relativeTo: sender) }
+
+    func makeCorrespondentMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -284,11 +291,12 @@ final class BulkActionBarView: PresentableView {
                 menu.addItem(item)
             }
         }
-
-        popupMenu(menu, relativeTo: sender)
+        return menu
     }
 
-    @objc private func documentTypeClicked(_ sender: NSButton) {
+    @objc private func documentTypeClicked(_ sender: NSButton) { popupMenu(makeDocumentTypeMenu(), relativeTo: sender) }
+
+    func makeDocumentTypeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -314,8 +322,7 @@ final class BulkActionBarView: PresentableView {
                 menu.addItem(item)
             }
         }
-
-        popupMenu(menu, relativeTo: sender)
+        return menu
     }
 
     private func buildStoragePathSubmenu() -> NSMenu {
@@ -357,10 +364,12 @@ final class BulkActionBarView: PresentableView {
         return MergeDialogController.open(documents, state: state, in: hostWindowProvider() ?? window)
     }
 
-    @objc private func moreClicked(_ sender: NSButton) {
+    @objc private func moreClicked(_ sender: NSButton) { popupMenu(makeMoreMenu(), relativeTo: sender) }
+
+    /// Storage path, turning pages, reading the text again and versions.
+    func makeMoreMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let count = state.selectedDocumentIDs.count
 
         // L8: Storage Path moved into the overflow menu.
         let storageRoot = NSMenuItem(title: "Speicherpfad", action: nil, keyEquivalent: "")
@@ -394,13 +403,14 @@ final class BulkActionBarView: PresentableView {
         let versionsItem = makeActionMenuItem(title: "Als Versionen zusammenführen…", image: versionsIcon) { [weak self] in
             self?.showMergeAsVersionsDialog()
         }
-        versionsItem.isEnabled = (count >= 2 && !isBusy)
+        versionsItem.isEnabled = canMerge
         menu.addItem(versionsItem)
-
-        popupMenu(menu, relativeTo: sender)
+        return menu
     }
 
-    @objc private func trashClicked() {
+    @objc private func trashClicked() { moveToTrash() }
+
+    func moveToTrash() {
         let count = state.selectedDocumentIDs.count
         guard count > 0 else { return }
 

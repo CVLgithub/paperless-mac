@@ -90,6 +90,7 @@ public final class AppPreferences {
         static let displayMode = "paperless.displayMode"
         static let appearance = "paperless.appearance"
         static let pdfTextSize = "paperless.pdfTextSize"
+        static let menuBarItemShown = "paperless.menuBarItemShown"
     }
 
     private let defaults: UserDefaults
@@ -140,6 +141,12 @@ public final class AppPreferences {
         set {
             defaults.set(newValue, forKey: Keys.glassEnabled)
         }
+    }
+
+    /// Whether there is an item at the right of the menu bar, which also keeps the app running without a window.
+    public var menuBarItemShown: Bool {
+        get { defaults.object(forKey: Keys.menuBarItemShown) == nil || defaults.bool(forKey: Keys.menuBarItemShown) }
+        set { defaults.set(newValue, forKey: Keys.menuBarItemShown) }
     }
 
     public var displayMode: String {

@@ -120,6 +120,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var activeLoginController: LoginWindowController?
 
     private var isShowingUnauthorizedAlert = false
+    /// The login expired while there was no window to say so.
+    private var isUnauthorizedAlertDue = false
     /// The user wants to sign in again later, to go on with unsaved changes first.
     private var postponedLogin: PaperlessSession?
     /// Studium page + data version currently on screen; avoids refetching on unrelated state changes.
@@ -138,6 +140,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.minSize = NSSize(width: 960, height: 620)
+        // It comes back when the app went on in the menu bar.
+        window.isReleasedWhenClosed = false
         window.center()
 
         var openLoginClosure: (() -> Void)?
@@ -560,6 +564,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         return confirmDiscardingChanges()
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard isUnauthorizedAlertDue else { return }
+        isUnauthorizedAlertDue = false
+        if state.isSessionExpired { sessionUnauthorized() }
+    }
+
     func confirmDiscardingChanges() -> Bool {
         return state.openDocument == nil || pageViews[.detail] == nil || detailVC.confirmDiscardingChanges()
     }
@@ -631,6 +641,60 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         detailVC.saveCurrentDocument()
     }
 
+    // MARK: - Commands of the Menus
+
+    /// The window may be closed while the item in the menu bar keeps the app running.
+    var isShown: Bool { window?.isVisible == true }
+
+    /// A dialog has to be answered first.
+    var isBlocked: Bool { window?.attachedSheet != nil }
+
+    func bringToFront() {
+        NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// The page of the open document, as long as it can be seen.
+    var shownDetail: DocumentDetailViewController? {
+        isShown && state.openDocument != nil && pageViews[.detail] != nil ? detailVC : nil
+    }
+
+    var shownCalendar: StudiumCalendarViewController? {
+        isShown && currentPage == .studiumCalendar && pageViews[.studiumCalendar] != nil ? studiumCalendarVC : nil
+    }
+
+    /// What can be done with the selected documents, as long as some are selected.
+    var selectionActions: BulkActionBarView? {
+        isShown && currentPage == .documents && !state.selectedDocumentIDs.isEmpty ? bulkActionBar : nil
+    }
+
+    func go(to destination: SidebarDestination) {
+        bringToFront()
+        state.selectDestination(destination)
+    }
+
+    func openDocument(id: Int) {
+        bringToFront()
+        state.openDocumentDetail(byID: id)
+    }
+
+    func showCalendar(on day: Date, selecting eventID: Int? = nil) {
+        bringToFront()
+        let isOpen = shownCalendar != nil
+        if !isOpen {
+            state.selectDestination(.studiumCalendar)
+            // The user may want to stay with unsaved changes.
+            guard currentPage == .studiumCalendar else { return }
+        }
+        studiumCalendarVC.show(day: day, selecting: eventID)
+        // A page that is just being opened loads by itself.
+        if isOpen { studiumCalendarVC.refresh() }
+    }
+
+    func perform(_ action: DetailAction) { perform(action, from: topBar.shareAnchor) }
+
     /// Buttons in the header that belong to the open document (D9).
     private func perform(_ action: DetailAction, from button: NSView) {
         guard let document = state.openDocument, pageViews[.detail] != nil else { return }
@@ -658,6 +722,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Several parallel requests usually fail at once; ask only a single time.
         guard !isShowingUnauthorizedAlert, activeLoginController == nil, let expired = state.session else { return }
         guard let win = window else { return }
+        // Without a window the item in the menu bar tells it.
+        guard win.isVisible else {
+            isUnauthorizedAlertDue = true
+            return
+        }
         // Signing out would throw them away. They stay until there is a new login or the user gives them up.
         let keepsWork = hasOpenWork
         if keepsWork, postponedLogin == expired { return }
@@ -1603,7 +1672,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Lets the window server take a picture: PDFKit draws in layers that `cacheDisplay` cannot see.
-    private static func capture(_ arguments: [String], to file: URL) {
+    static func capture(_ arguments: [String], to file: URL) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         process.arguments = ["-x"] + arguments + [file.path]
@@ -2794,7 +2863,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                                                                     let areKeysRight = self.checkHistoryKeys()
                                                                                     print("Keys for back and forward: \(areKeysRight ? "ok" : "WRONG")")
                                                                                     self.checkGlass(outputDirectory: outputDirectory, snap: snap) { glassRight in
-                                                                                        completion(isRight && step7Right && areKeysRight && glassRight)
+                                                                                        self.checkMenus(outputDirectory: outputDirectory) { menusRight in
+                                                                                            completion(isRight && step7Right && areKeysRight && glassRight && menusRight)
+                                                                                        }
                                                                                     }
                                                                                 }
                                                                             }

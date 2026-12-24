@@ -128,6 +128,7 @@ extension Notification.Name {
     static let paperlessStateDidChange = Notification.Name("de.cvl.paperless-mac.stateDidChange")
     static let paperlessAppearanceDidChange = Notification.Name("de.cvl.paperless-mac.appearanceDidChange")
     static let paperlessGlassSettingDidChange = Notification.Name("de.cvl.paperless-mac.glassDidChange")
+    static let paperlessMenuBarSettingDidChange = Notification.Name("de.cvl.paperless-mac.menuBarDidChange")
     static let paperlessUnauthorized = Notification.Name("de.cvl.paperless-mac.unauthorized")
     static let paperlessToastDidChange = Notification.Name("de.cvl.paperless-mac.toastDidChange")
     /// Login, logout or change to the demo: nothing shown before may stay.
@@ -221,8 +222,8 @@ final class AppState {
     private(set) var studiumApiState: StudiumApiState = .unknown
     /// Documents with a real problem and events that wait for their number, as on the page itself.
     var studiumProblemCount: Int { studiumDocumentProblemCount + studiumPendingEventCount }
-    private var studiumDocumentProblemCount = 0
-    private var studiumPendingEventCount = 0
+    private(set) var studiumDocumentProblemCount = 0
+    private(set) var studiumPendingEventCount = 0
     private(set) var studiumBadgesByDocID: [Int: StudiumAssignmentBadge] = [:]
 
     // Toast feedback
@@ -284,6 +285,16 @@ final class AppState {
         }
     }
 
+    /// An item at the right of the menu bar. As long as it is there, the app goes on without a window.
+    var isMenuBarItemShown: Bool {
+        didSet {
+            guard isMenuBarItemShown != oldValue else { return }
+            preferences.menuBarItemShown = isMenuBarItemShown
+            NotificationCenter.default.post(name: .paperlessMenuBarSettingDidChange, object: self)
+            notifyChange(.layout)
+        }
+    }
+
     var isSidebarCollapsed: Bool = false {
         didSet {
             if isSidebarCollapsed != oldValue { notifyChange(.layout) }
@@ -341,8 +352,21 @@ final class AppState {
     // Detail View
     private(set) var openDocument: PaperlessDocument? {
         didSet {
-            if openDocument == nil { inspector.documentClosed() }
+            guard let document = openDocument else { return inspector.documentClosed() }
+            if document.id != oldValue?.id {
+                noteOpened(document)
+            } else if document.displayTitle != oldValue?.displayTitle {
+                recentDocuments.rename(id: document.id, to: document.displayTitle)
+            }
         }
+    }
+
+    /// Opened last, here or in a window of its own.
+    private(set) var recentDocuments = RecentDocuments()
+
+    func noteOpened(_ document: PaperlessDocument) {
+        recentDocuments.note(id: document.id, title: document.displayTitle)
+        scheduleSnapshotSave()
     }
 
     // Navigation History (T1)
@@ -444,6 +468,7 @@ final class AppState {
         self.isGlassEnabled = preferences.glassEnabled
         GlassEnvironment.shared.isWanted = preferences.glassEnabled
         self.appearanceMode = AppearanceMode(rawValue: preferences.appearance) ?? .system
+        self.isMenuBarItemShown = preferences.menuBarItemShown
 
         let unauthorizedHandler: () -> Void = { [weak self, sessionBox] in
             let refused = sessionBox.session
@@ -867,6 +892,7 @@ final class AppState {
         statistics = nil
         uiSettings = nil
         inboxCount = 0
+        recentDocuments = RecentDocuments()
         taskCounts = PaperlessTaskStatusCounts(all: 0, needsAttention: 0, inProgress: 0, completed: 0)
         activeTasks = []
         allTasks = []
@@ -970,6 +996,7 @@ final class AppState {
             statistics = known
             inboxCount = known.documentsInbox ?? 0
         }
+        if let earlier = snapshot.recentDocuments { recentDocuments.append(earlier: earlier) }
         if documents.isEmpty, isLoading, destination == .allDocuments, !hasActiveFilters, hasDefaultSorting {
             showDocuments(snapshot.documents, count: snapshot.documentCount)
         }
@@ -987,7 +1014,7 @@ final class AppState {
             guard let self = self, let owner = self.snapshotSession, let list = self.snapshotDocuments else { return }
             let content = (
                 self.tags, self.correspondents, self.documentTypes, self.storagePaths,
-                self.customFields, self.savedViews, self.savedViewSettings, self.statistics
+                self.customFields, self.savedViews, self.savedViewSettings, self.statistics, self.recentDocuments
             )
             let store = self.snapshotStore
             self.snapshotQueue.async {
@@ -1001,7 +1028,8 @@ final class AppState {
                     customFields: content.4,
                     savedViews: content.5,
                     savedViewSettings: content.6,
-                    statistics: content.7
+                    statistics: content.7,
+                    recentDocuments: content.8
                 )
                 try? store.save(snapshot, for: owner)
             }
@@ -1139,12 +1167,13 @@ final class AppState {
     }
 
     func selectSort(_ field: SortField) {
-        if sortField == field {
-            sortReverse.toggle()
-        } else {
-            sortField = field
-            sortReverse = field.defaultDescending
-        }
+        sort(by: field, descending: sortField == field ? !sortReverse : field.defaultDescending)
+    }
+
+    func sort(by field: SortField, descending: Bool) {
+        guard field != sortField || descending != sortReverse else { return }
+        sortField = field
+        sortReverse = descending
         recordNavigationHistory()
         reloadDocuments()
     }
@@ -1332,7 +1361,9 @@ final class AppState {
                   self.destination == origin.page, self.openDocument?.id == origin.documentID else { return }
             switch result {
             case .success(let doc): self.openDocumentDetail(doc)
-            case .failure(let error): self.showToast(error.userMessage, isError: true)
+            case .failure(let error):
+                if case .http(status: 404, message: _) = error { self.recentDocuments.remove([id]) }
+                self.showToast(error.userMessage, isError: true)
             }
         }
     }
@@ -1501,6 +1532,40 @@ final class AppState {
             state.show(statistics)
             state.loadInitialServerData(isRefresh: true, isSilent: true)
         }))
+    }
+
+    // MARK: - Menu Bar
+
+    /// Only the numbers, whatever is on screen stays as it is. `completion` gets false without an answer.
+    func refreshCounters(completion: @escaping (Bool) -> Void) {
+        guard !isDemoMode, !isSessionExpired, session != nil else { return completion(true) }
+        apiClient.fetchStatistics(completion: deliver(to: { result in
+            if case .success = result { completion(true) } else { completion(false) }
+        }, onSuccess: { state, statistics in
+            state.show(statistics)
+            state.loadTaskCounts(answered: {})
+        }))
+    }
+
+    /// The newest documents in the inbox.
+    func fetchInboxDocuments(limit: Int, completion: @escaping (Result<[PaperlessDocument], PaperlessAPIError>) -> Void) {
+        if isDemoMode {
+            let documents = demoStore.filterDocuments(inboxOnly: true, sortField: SortField.added.rawValue, sortReverse: true)
+            DispatchQueue.main.async { completion(.success(Array(documents.prefix(limit)))) }
+            return
+        }
+        guard session != nil, case .parameters(let query) = DocumentQuery(page: .inbox).request else {
+            DispatchQueue.main.async { completion(.success([])) }
+            return
+        }
+        _ = apiClient.fetchDocuments(
+            page: 1,
+            pageSize: limit,
+            ordering: FilterRules.orderingParam(sortField: SortField.added.rawValue, sortReverse: true),
+            extraQuery: query,
+            fields: .list,
+            completion: deliver(to: { result in completion(result.map { $0.results }) })
+        )
     }
 
     // MARK: - Initial & Paginated Data Loading
@@ -2172,6 +2237,7 @@ final class AppState {
         if isDemoMode {
             DispatchQueue.main.async {
                 _ = self.demoStore.moveToTrash(documentId: id)
+                self.recentDocuments.remove([id])
                 if self.openDocument?.id == id { self.openDocument = nil }
                 self.selectedDocumentIDs.remove(id)
                 self.refreshDocuments()
@@ -2181,6 +2247,7 @@ final class AppState {
         }
         apiClient.deleteDocument(id: id, completion: deliver(to: completion) { state, _ in
             if state.openDocument?.id == id { state.openDocument = nil }
+            state.recentDocuments.remove([id])
             state.listMemory = [:]
             state.takeOffList([id])
             state.countersDidChange()

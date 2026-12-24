@@ -9,11 +9,13 @@ final class StudiumCalendarViewController: NSViewController {
     private let onOpenDocumentID: (Int) -> Void
     private let onOpenSettings: () -> Void
 
-    private var calendarView: StudiumCalendarView = .week
+    private(set) var calendarView: StudiumCalendarView = .week
     private var anchorDate: Date = Date()
     private var events: [StudiumEvent] = []
     private var unassignedDocuments: [StudiumUnassignedDocument] = []
     private var selectedEventID: Int?
+    /// To be selected as soon as it is loaded.
+    private var wantedEventID: Int?
     private var isLoading: Bool = false
     private var errorMessage: String?
     private var loadGeneration: Int = 0
@@ -170,6 +172,10 @@ final class StudiumCalendarViewController: NSViewController {
                     }
                 }
                 self.showCalendarGrid()
+                if let wanted = self.wantedEventID {
+                    self.wantedEventID = nil
+                    if let event = self.events.first(where: { $0.id == wanted }) { self.selectEvent(event) }
+                }
 
             case .failure(let err):
                 self.errorMessage = err.userMessage
@@ -186,6 +192,7 @@ final class StudiumCalendarViewController: NSViewController {
         loadGeneration += 1
         spinner.stopAnimation(nil)
         isLoading = false
+        wantedEventID = nil
         events = []
         unassignedDocuments = []
         errorMessage = nil
@@ -218,7 +225,7 @@ final class StudiumCalendarViewController: NSViewController {
 
         todayButton.toolTip = "Zum heutigen Tag"
         todayButton.onClick = { [weak self] in
-            self?.anchorDate = Date()
+            self?.show(day: Date())
             self?.refresh()
         }
         viewModeControl.onSelect = { [weak self] in self?.showView($0) }
@@ -298,7 +305,16 @@ final class StudiumCalendarViewController: NSViewController {
         updateBanner()
     }
 
-    private func showView(_ newView: StudiumCalendarView) {
+    /// Only chooses what to show. The page loads it when it is opened, or with `refresh`.
+    func show(day: Date, selecting eventID: Int? = nil) {
+        anchorDate = day
+        wantedEventID = eventID
+    }
+
+    /// For the check in the demo.
+    var demoSelectedEvent: Int? { selectedEventID }
+
+    func showView(_ newView: StudiumCalendarView) {
         guard newView != calendarView else { return }
         calendarView = newView
         updateViewModeControl()
@@ -311,13 +327,12 @@ final class StudiumCalendarViewController: NSViewController {
         )
     }
 
-    @objc private func prevClicked() {
-        anchorDate = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: -1)
-        refresh()
-    }
+    @objc private func prevClicked() { step(-1) }
+    @objc private func nextClicked() { step(1) }
 
-    @objc private func nextClicked() {
-        anchorDate = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: 1)
+    /// To the week or month before or after.
+    func step(_ direction: Int) {
+        anchorDate = StudiumLogic.shiftDate(view: calendarView, date: anchorDate, direction: direction)
         refresh()
     }
 

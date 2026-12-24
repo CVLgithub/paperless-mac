@@ -423,6 +423,17 @@ final class DocumentViewerView: NSView {
         strip.setCurrentPage(index)
     }
 
+    var showsPages: Bool { pdfView.document != nil }
+
+    func zoom(_ step: ZoomStep) {
+        guard showsPages else { return }
+        switch step {
+        case .closer: zoom(by: 1.2)
+        case .farther: zoom(by: 1 / 1.2)
+        case .fit: fitPage()
+        }
+    }
+
     private func zoom(by factor: CGFloat) {
         pdfView.autoScales = false
         pdfView.scaleFactor = min(4, max(0.25, pdfView.scaleFactor * factor))

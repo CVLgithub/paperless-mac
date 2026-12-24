@@ -381,6 +381,11 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         loadFileAndDetails(for: current)
     }
 
+    var canDiscardChanges: Bool { hasUnsavedChanges && !isSavingDocument }
+    var showsPages: Bool { viewer.showsPages }
+
+    func zoom(_ step: ZoomStep) { viewer.zoom(step) }
+
     func printCurrentDocument() {
         guard let pdfDoc = viewer.shownDocument, !pdfDoc.isLocked else {
             state.showToast("Kein entsperrtes PDF zum Drucken geladen.", isError: true)
@@ -1280,14 +1285,14 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         viewer.setVersionBanner("Ältere Version wird angezeigt (\(parts.joined(separator: " · ")))")
     }
 
-    private var hasArchiveVersion: Bool {
+    var hasArchiveVersion: Bool {
         metadata?.hasArchiveVersion ?? (currentDocument?.archivedFileName != nil)
     }
 
     /// Without an archive version the server delivers the original anyway.
-    private var isShowingOriginal: Bool { showOriginal || !hasArchiveVersion }
+    var isShowingOriginal: Bool { showOriginal || !hasArchiveVersion }
 
-    private func showVariant(original: Bool) {
+    func showVariant(original: Bool) {
         guard let doc = currentDocument, original != isShowingOriginal else { return }
         showOriginal = original
         loadViewerFile(for: doc)
@@ -2175,7 +2180,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             item.state = isOn ? .on : .off
             menu.addItem(item)
         }
-        add("Im Finder zeigen", .folder, #selector(revealInFinderClicked), isEnabled: loadedLocalFileURL != nil)
+        add("Im Finder zeigen", .folder, #selector(revealInFinderClicked), isEnabled: canRevealInFinder)
         menu.addItem(.separator())
         add("Archivversion anzeigen", .document, #selector(showArchiveClicked), isEnabled: hasArchiveVersion, isOn: !isShowingOriginal)
         add("Original anzeigen", .files, #selector(showOriginalClicked), isOn: isShowingOriginal)
@@ -2193,12 +2198,18 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     @objc private func showContentClicked() { openSubpage(.content) }
     @objc private func showInfoClicked() { openSubpage(.info) }
 
-    @objc private func similarDocsClicked() {
+    @objc private func similarDocsClicked() { showSimilarDocuments() }
+
+    func showSimilarDocuments() {
         guard let doc = currentDocument else { return }
         state.showSimilarDocuments(to: doc.id)
     }
 
-    @objc private func revealInFinderClicked() {
+    var canRevealInFinder: Bool { loadedLocalFileURL != nil }
+
+    @objc private func revealInFinderClicked() { revealInFinder() }
+
+    func revealInFinder() {
         withLocalFile { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     }
 
