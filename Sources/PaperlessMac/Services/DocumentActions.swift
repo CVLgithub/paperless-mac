@@ -28,10 +28,10 @@ final class DocumentActions {
 
     var selection: DocumentTargets { DocumentTargets(state.selectedDocumentsInListOrder) }
 
-    /// As the list knows them now; a menu can stay open for a while.
+    /// As the page knows them now; a menu can stay open for a while.
     private func current(_ targets: DocumentTargets) -> DocumentTargets {
         let ids = Set(targets.ids)
-        let known = Dictionary(state.documents.filter { ids.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        let known = Dictionary(state.documentsOnPage.filter { ids.contains($0.id) }.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
         return DocumentTargets(targets.documents.map { known[$0.id] ?? $0 })
     }
 

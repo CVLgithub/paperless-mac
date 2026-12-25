@@ -675,9 +675,12 @@ final class DocumentCardItem: NSCollectionViewItem {
     private var isSimulatedHover = false
     private lazy var focusRing = FocusRing()
     private var hasKeyboardFocus = false
-    private var isBulkChecked: Bool { shown?.isChecked == true && !isOnDashboard }
-    private var isSelecting: Bool { shown?.isSelectionMode == true && !isOnDashboard }
+    private var isBulkChecked: Bool { shown?.isChecked == true }
+    private var isSelecting: Bool { shown?.isSelectionMode == true }
     var shownDocumentID: Int? { shown?.documentID }
+    /// For the check in CI: the circle, as long as it can be seen.
+    var demoCircle: CircularCheckboxButton? { checkButton?.isSeen == true ? checkButton : nil }
+    var demoEye: NSButton? { previewButton?.fading.isShown == true ? previewButton : nil }
 
     /// The first page with what lies on it.
     var pageView: NSView { sheetView }
@@ -688,8 +691,8 @@ final class DocumentCardItem: NSCollectionViewItem {
         return sheetShadowWrapper.convert(sheetShadowWrapper.bounds, to: nil)
     }
 
-    /// On the dashboard a card belongs to no list (H3): one click opens the document, and it cannot
-    /// be picked for bulk actions. Set it before the view is loaded.
+    /// On the dashboard a card belongs to no list (H3): one click opens the document, unless documents are being picked.
+    /// Set it before the view is loaded.
     var isOnDashboard = false
 
     /// Placed by hand: with hundreds of cards the layout engine is what makes scrolling stutter.
@@ -700,7 +703,9 @@ final class DocumentCardItem: NSCollectionViewItem {
             if self?.state?.isSelectionMode != true { self?.onOpen?() }
         }
         if isOnDashboard {
-            root.onClick = { [weak self] in self?.onOpen?() }
+            root.onClick = { [weak self] in
+                if self?.state?.isSelectionMode == true { self?.onToggleSelect?() } else { self?.onOpen?() }
+            }
             root.onFocusChanged = { [weak self] in self?.showKeyboardFocus($0) }
         }
         root.onHoverChanged = { [weak self] hovered in
@@ -765,7 +770,7 @@ final class DocumentCardItem: NSCollectionViewItem {
         let btn = CircularEyeButton(style: .cardOverlay)
         btn.target = self
         btn.action = #selector(previewButtonClicked)
-        btn.isHidden = true
+        btn.fading.setShown(false, animated: false)
         sheetView.addSubview(btn)
         previewButton = btn
         placeOverlayButtons(sheetSize: sheetView.bounds.size)
@@ -774,10 +779,9 @@ final class DocumentCardItem: NSCollectionViewItem {
 
     private func ensureCheckButton() -> CircularCheckboxButton {
         if let existing = checkButton { return existing }
-        let btn = CircularCheckboxButton(surfaceStyle: .onDocumentSheet)
+        let btn = CircularCheckboxButton(surfaceStyle: .onDocumentSheet, belongsToDocument: true)
         btn.target = self
         btn.action = #selector(checkButtonClicked)
-        btn.isHidden = true
         sheetView.addSubview(btn)
         checkButton = btn
         placeOverlayButtons(sheetSize: sheetView.bounds.size)
@@ -904,6 +908,7 @@ final class DocumentCardItem: NSCollectionViewItem {
         thumbnail.cancel()
         isSimulatedHover = false
         setHovered(false, animated: false)
+        updateOverlayVisibility(animated: false)
         previewButton?.resetHover()
         checkButton?.resetHover()
     }
@@ -947,56 +952,13 @@ final class DocumentCardItem: NSCollectionViewItem {
     }
 
     private func updateOverlayVisibility(animated: Bool) {
-        let showEye = isHovered && !isSelecting
-        let showCheck = !isOnDashboard && (isHovered || isSelecting || isBulkChecked)
-
-        if showEye {
-            let eye = ensurePreviewButton()
-            setOverlayButton(eye, visible: true, animated: animated)
-        } else if let eye = previewButton {
-            setOverlayButton(eye, visible: false, animated: animated)
+        let showsEye = isHovered && !isSelecting
+        if showsEye || previewButton != nil {
+            ensurePreviewButton().fading.setShown(showsEye, animated: animated)
         }
-
-        if showCheck {
-            let check = ensureCheckButton()
-            check.isChecked = isBulkChecked
-            setOverlayButton(check, visible: true, animated: animated)
-        } else if let check = checkButton {
-            check.isChecked = false
-            setOverlayButton(check, visible: false, animated: animated)
+        if isHovered || isSelecting || isBulkChecked || checkButton != nil {
+            ensureCheckButton().show(isChecked: isBulkChecked, isMouseOver: isHovered, isSelecting: isSelecting, animated: animated)
         }
-    }
-
-    private func setOverlayButton(_ button: NSView, visible: Bool, animated: Bool) {
-        if visible {
-            let wasHidden = button.isHidden
-            button.isHidden = false
-            button.alphaValue = 1
-            if wasHidden, animated, !Motion.isReduced, button.window != nil {
-                Motion.fadeIn(button)
-            }
-            return
-        }
-        guard !button.isHidden else { return }
-        guard animated, !Motion.isReduced, button.window != nil else {
-            button.isHidden = true
-            button.alphaValue = 1
-            return
-        }
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = Motion.duration
-            button.animator().alphaValue = 0
-        }, completionHandler: { [weak self, weak button] in
-            guard let self = self, let button = button else { return }
-            let stillHidden: Bool
-            if button === self.previewButton {
-                stillHidden = !(self.isHovered && !self.isSelecting)
-            } else {
-                stillHidden = !(self.isHovered || self.isSelecting || self.isBulkChecked)
-            }
-            if stillHidden { button.isHidden = true }
-            button.alphaValue = 1
-        })
     }
 
     @objc private func previewButtonClicked() {
@@ -1044,7 +1006,7 @@ final class DocumentCardItem: NSCollectionViewItem {
 
     private func show(_ model: DocumentCardModel, insteadOf old: DocumentCardModel?) {
         if model.isSelectionMode != old?.isSelectionMode || model.isChecked != old?.isChecked {
-            updateOverlayVisibility(animated: false)
+            updateOverlayVisibility(animated: model.documentID == old?.documentID)
             applySelectionColors()
         }
 
@@ -1173,7 +1135,6 @@ final class DocumentCardItem: NSCollectionViewItem {
         } else {
             selectionRingView?.isHidden = true
         }
-        checkButton?.isChecked = isBulkChecked
     }
 
     private func buildContextMenu() -> NSMenu? {
@@ -1195,7 +1156,7 @@ final class DocumentCardItem: NSCollectionViewItem {
             keyEquivalent: ""
         )
         selectItem.target = self
-        if !isOnDashboard { items.append(selectItem) }
+        items.append(selectItem)
 
         let exportItem = NSMenuItem(title: "Datei exportieren…", action: #selector(ctxExport), keyEquivalent: "")
         exportItem.target = self
@@ -1210,7 +1171,7 @@ final class DocumentCardItem: NSCollectionViewItem {
 
         let menu = NSMenu()
         guard let state = state else { return nil }
-        DocumentMenu.fill(menu, for: doc, own: items, canBeSelection: !isOnDashboard, state: state, anchor: view)
+        DocumentMenu.fill(menu, for: doc, own: items, state: state, anchor: view)
         return menu
     }
 
@@ -1318,10 +1279,12 @@ private final class CardRootView: NSView, MovesAsOne {
     /// Like every other button, also while another app is in front.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { onClick != nil }
 
-    /// As a button the card takes the mouse itself; its picture would refuse such a first click.
+    /// As a button the card takes the mouse itself; its picture would refuse such a first click. Below the mouse on the
+    /// eye or the circle is what is drawn in it, not the button.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return onClick == nil || hit == nil || hit is NSButton ? hit : self
+        let found = super.hitTest(point)
+        guard onClick != nil, let hit = found else { return found }
+        return sequence(first: hit, next: { $0.superview }).prefix { $0 !== self }.first { $0 is NSButton } ?? self
     }
 
     override func mouseUp(with event: NSEvent) {

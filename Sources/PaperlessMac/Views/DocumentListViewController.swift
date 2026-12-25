@@ -175,6 +175,17 @@ final class DocumentListViewController: NSViewController, NSTableViewDataSource,
         }
     }
 
+    /// For the check in CI: the documents whose rows show their circle.
+    var demoCircles: Set<Int> {
+        var ids: Set<Int> = []
+        tableView.enumerateAvailableRowViews { rowView, _ in
+            if let cell = rowView.view(atColumn: 0) as? DocumentListRowCellView, cell.isCheckboxSeen, let id = cell.shownDocumentID {
+                ids.insert(id)
+            }
+        }
+        return ids
+    }
+
     /// Exposes the rendered title width of the first visible document row for CI layout checks (L6).
     var firstVisibleTitleColumnWidth: CGFloat {
         tableView.layoutSubtreeIfNeeded()
@@ -669,7 +680,7 @@ private final class DocumentListRowCellView: NSTableCellView {
 
     private let cardView = NSView()
     private let borderLayer = CAShapeLayer()
-    private let checkbox = CircularCheckboxButton(surfaceStyle: .surface)
+    private let checkbox = CircularCheckboxButton(surfaceStyle: .surface, belongsToDocument: true)
     private let thumbWrap = NSView()
     private let thumbView = AspectFillTopImageView(cornerRadius: RedesignTheme.radiusXS)
     private let titleLabel = NSTextField(labelWithString: "")
@@ -779,29 +790,29 @@ private final class DocumentListRowCellView: NSTableCellView {
 
     override func mouseEntered(with event: NSEvent) {
         guard !isSimulatedHover else { return }
-        setRowHovered(true)
+        setRowHovered(true, animated: true)
     }
 
     override func mouseExited(with event: NSEvent) {
         guard !isSimulatedHover else { return }
-        setRowHovered(false)
+        setRowHovered(false, animated: true)
     }
 
     func syncHoverWithMouse() {
         guard isRowHovered, !isSimulatedHover, !isUnderMouse else { return }
-        setRowHovered(false)
+        setRowHovered(false, animated: false)
     }
 
     func setSimulatedHover(_ hovered: Bool) {
         isSimulatedHover = hovered
-        setRowHovered(hovered)
+        setRowHovered(hovered, animated: false)
     }
 
-    private func setRowHovered(_ hovered: Bool) {
+    private func setRowHovered(_ hovered: Bool, animated: Bool) {
         guard hovered != isRowHovered else { return }
         isRowHovered = hovered
         eyeButton.setParentHovered(hovered)
-        updateCheckboxOpacity()
+        updateCheckbox(animated: animated)
         applyCardColors()
     }
 
@@ -819,8 +830,8 @@ private final class DocumentListRowCellView: NSTableCellView {
         let cols = ListRowLayout.compute(rowWidth: card.width)
         currentTitleColumnWidth = cols.title.width
 
-        // L2: Always-visible 20 pt circular checkbox with generous hit target.
-        checkbox.frame = NSRect(x: cols.check.x - 4, y: centered(40), width: cols.check.width + 8, height: 40)
+        // L2: 20 pt circular checkbox with generous hit target.
+        checkbox.frame = NSRect(x: cols.check.x - 10, y: centered(40), width: cols.check.width + 20, height: 40)
 
         // Thumbnail
         thumbWrap.frame = NSRect(x: cols.thumb.x, y: centered(44), width: cols.thumb.width, height: 44)
@@ -971,7 +982,8 @@ private final class DocumentListRowCellView: NSTableCellView {
         super.prepareForReuse()
         thumbnail.cancel()
         isSimulatedHover = false
-        setRowHovered(false)
+        setRowHovered(false, animated: false)
+        updateCheckbox(animated: false)
         checkbox.resetHover()
         eyeButton.resetHover()
     }
@@ -1000,8 +1012,7 @@ private final class DocumentListRowCellView: NSTableCellView {
             shown = model
             show(model, insteadOf: old)
         }
-        checkbox.isChecked = card.isChecked
-        updateCheckboxOpacity()
+        updateCheckbox(animated: card.documentID == old?.card.documentID)
 
         let highlighted = card.isSelectionMode ? card.isChecked || isPreviewed : isRowSelected
         if highlighted != isHighlighted {
@@ -1063,13 +1074,14 @@ private final class DocumentListRowCellView: NSTableCellView {
         }
     }
 
-    private func updateCheckboxOpacity() {
-        let full = (shown?.card.isChecked == true) || (shown?.card.isSelectionMode == true) || isRowHovered
-        let target: CGFloat = full ? 1.0 : 0.45
-        if abs(checkbox.alphaValue - target) > 0.01 {
-            checkbox.alphaValue = target
-        }
+    private func updateCheckbox(animated: Bool) {
+        checkbox.show(
+            isChecked: shown?.card.isChecked == true, isMouseOver: isRowHovered,
+            isSelecting: shown?.card.isSelectionMode == true, animated: animated
+        )
     }
+
+    fileprivate var isCheckboxSeen: Bool { checkbox.isSeen }
 
     private func applyColors() {
         typeBadge.layer?.backgroundColor = RedesignTheme.resolveCGColor(

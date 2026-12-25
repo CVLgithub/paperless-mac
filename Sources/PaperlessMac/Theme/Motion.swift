@@ -199,6 +199,9 @@ enum Motion {
         CATransaction.commit()
     }
 
+    /// Shows a layer with the opacity it has. A movement goes on.
+    static func stopFade(_ layer: CALayer?) { layer?.removeAnimation(forKey: key("opacity")) }
+
     static func fadeIn(_ view: NSView, from start: CGFloat = 0) {
         guard view.window != nil, let layer = view.layer else { return }
         fade(layer, from: start, to: 1)
@@ -247,6 +250,42 @@ private extension SpringPose {
         matrix.m41 = CGFloat(x)
         matrix.m42 = CGFloat(y)
         return matrix
+    }
+}
+
+/// Shows and hides a small control at its place, for example while the mouse is over its card. It can turn around at
+/// any time and goes on from what is seen.
+final class FadingControl {
+    private unowned let view: NSView
+    /// Otherwise it is only invisible, and the keyboard and VoiceOver still find it.
+    private let isHiddenCompletely: Bool
+    private(set) var isShown = true
+    private var turn = 0
+
+    init(_ view: NSView, isHiddenCompletely: Bool) {
+        self.view = view
+        self.isHiddenCompletely = isHiddenCompletely
+    }
+
+    func setShown(_ shown: Bool, animated: Bool) {
+        let isNew = shown != isShown
+        isShown = shown
+        if shown, view.isHidden { view.isHidden = false }
+        let alpha: CGFloat = shown ? 1 : 0
+        if view.alphaValue != alpha { view.alphaValue = alpha }
+        guard animated, !Motion.isReduced, view.window != nil, let layer = view.layer else {
+            turn += 1
+            Motion.stopFade(view.layer)
+            return finish(turn)
+        }
+        guard isNew else { return }
+        turn += 1
+        let own = turn
+        Motion.fade(layer, from: 1 - alpha, to: alpha) { [weak self] in self?.finish(own) }
+    }
+
+    private func finish(_ finished: Int) {
+        if finished == turn, !isShown, isHiddenCompletely, !view.isHidden { view.isHidden = true }
     }
 }
 

@@ -243,6 +243,12 @@ final class DashboardSectionView: NSView {
     private var content = Content.loading
     private var cards: [DocumentCardItem] = []
 
+    /// What there is room for, also before the row has been scrolled into view.
+    var documents: [PaperlessDocument] {
+        guard bounds.width > 100, case .documents(let all) = content else { return [] }
+        return Array(all.prefix(grid(width: bounds.width).columns))
+    }
+
     /// Cards are only made once their row comes near the visible part of the page.
     var isNearby = false {
         didSet {
@@ -357,8 +363,7 @@ final class DashboardSectionView: NSView {
     /// Known cards only show another document; those without one wait hidden for a wider window.
     private func updateCards() {
         guard isNearby, bounds.width > 100 else { return }
-        var documents: ArraySlice<PaperlessDocument> = []
-        if case .documents(let all) = content { documents = all.prefix(grid(width: bounds.width).columns) }
+        let documents = self.documents
         while cards.count < documents.count {
             let card = DocumentCardItem()
             card.isOnDashboard = true
@@ -380,7 +385,7 @@ final class DashboardSectionView: NSView {
                 onOpen: { [actions] in actions.open(document) },
                 onPreview: { [actions] in actions.preview(document) },
                 onExport: { [actions] in actions.export(document) },
-                onToggleSelect: {}
+                onToggleSelect: { [state] in state.toggleDocumentSelection(document.id) }
             )
         }
     }
