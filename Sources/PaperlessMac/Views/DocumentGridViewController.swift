@@ -680,6 +680,7 @@ final class DocumentCardItem: NSCollectionViewItem {
     var shownDocumentID: Int? { shown?.documentID }
     /// For the check in CI: the circle, as long as it can be seen.
     var demoCircle: CircularCheckboxButton? { checkButton?.isSeen == true ? checkButton : nil }
+    var demoEye: NSButton? { previewButton?.fading.isShown == true ? previewButton : nil }
 
     /// The first page with what lies on it.
     var pageView: NSView { sheetView }
@@ -1278,10 +1279,12 @@ private final class CardRootView: NSView, MovesAsOne {
     /// Like every other button, also while another app is in front.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { onClick != nil }
 
-    /// As a button the card takes the mouse itself; its picture would refuse such a first click.
+    /// As a button the card takes the mouse itself; its picture would refuse such a first click. Below the mouse on the
+    /// eye or the circle is what is drawn in it, not the button.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let hit = super.hitTest(point)
-        return onClick == nil || hit == nil || hit is NSButton ? hit : self
+        let found = super.hitTest(point)
+        guard onClick != nil, let hit = found else { return found }
+        return sequence(first: hit, next: { $0.superview }).prefix { $0 !== self }.first { $0 is NSButton } ?? self
     }
 
     override func mouseUp(with event: NSEvent) {

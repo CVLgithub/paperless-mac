@@ -1478,6 +1478,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 cards.first?.setSimulatedHover(true)
                 window.layoutIfNeeded()
                 check("circle below the mouse", cards.filter { $0.demoCircle != nil }.map { $0.shownDocumentID } == [cards.first?.shownDocumentID])
+                let eye = cards.first?.demoEye
+                let onEye = eye.map { $0.convert(NSPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil) }
+                check("the eye takes its clicks", eye != nil && onEye.flatMap { window.contentView?.superview?.hitTest($0) } === eye)
                 if let circle = cards.first?.demoCircle { click(circle) }
                 cards.first?.setSimulatedHover(false)
                 check("the circle picks", self.state.selectedDocumentIDs == Set([cards.first?.shownDocumentID].compactMap { $0 }))
