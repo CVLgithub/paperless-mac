@@ -65,6 +65,14 @@ final class DemoPDFGenerator {
         return max(1, count > 10 ? min(count, 48) : min(count, 5))
     }
 
+    /// For the checks: the pages of the file that is really there. An uploaded one has all of its own.
+    func filePageCount(of document: PaperlessDocument) -> Int {
+        customLock.lock()
+        let custom = customPDFDataByDocID[document.id]
+        customLock.unlock()
+        return custom.flatMap { PDFDocument(data: $0)?.pageCount } ?? Self.pageCount(of: document)
+    }
+
     /// Chapters of a long document. The parts in them begin at the heading of their page.
     private static let chapters: [OutlineBranch] = {
         func line(_ title: String, _ page: Int, y: CGFloat = 842, isOpen: Bool = false, _ parts: [OutlineBranch] = []) -> OutlineBranch {

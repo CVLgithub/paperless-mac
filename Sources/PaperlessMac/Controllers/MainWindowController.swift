@@ -2904,7 +2904,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         var merging: MergeDialogController?
         var merged: [PaperlessDocument] = []
         func pageCount(of documents: [PaperlessDocument]) -> Int {
-            documents.reduce(0) { $0 + DemoPDFGenerator.pageCount(of: $1) }
+            documents.reduce(0) { $0 + DemoPDFGenerator.shared.filePageCount(of: $1) }
         }
         steps += [
             {
