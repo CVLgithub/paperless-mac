@@ -34,6 +34,8 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         let document: PaperlessDocument
         let meta: String
         let isSelected: Bool
+        /// Any of them is selected.
+        let isSelecting: Bool
         let isBusy: Bool
     }
 
@@ -156,7 +158,11 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.contentView.postsBoundsChangedNotifications = true
         root.addSubview(scrollView)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(didScroll), name: NSView.boundsDidChangeNotification, object: scrollView.contentView
+        )
 
         setupEmptyState(in: root)
 
@@ -186,7 +192,8 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
             selectionBar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
             selectionBar.heightAnchor.constraint(equalToConstant: 40),
 
-            selectAllCheckbox.leadingAnchor.constraint(equalTo: selectionBar.leadingAnchor, constant: 12),
+            // In line with the circles below.
+            selectAllCheckbox.leadingAnchor.constraint(equalTo: selectionBar.leadingAnchor, constant: ListRowLayout.checkInset),
             selectAllCheckbox.centerYAnchor.constraint(equalTo: selectionBar.centerYAnchor),
             selectAllCheckbox.widthAnchor.constraint(equalToConstant: CircularCheckboxButton.circleDiameter),
             selectAllCheckbox.heightAnchor.constraint(equalToConstant: CircularCheckboxButton.circleDiameter),
@@ -323,7 +330,9 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
 
         let old = rows
         rows = trashedDocs.map {
-            Row(document: $0, meta: meta(for: $0), isSelected: selectedIDs.contains($0.id), isBusy: isBusy)
+            Row(
+                document: $0, meta: meta(for: $0), isSelected: selectedIDs.contains($0.id), isSelecting: hasSelection, isBusy: isBusy
+            )
         }
         tableView.showRows(rows, replacing: old) { [weak self] view, row in
             if let self = self, let cell = view as? TrashRowCellView { self.configure(cell, with: self.rows[row]) }
@@ -353,6 +362,22 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? "Kein Korrespondent" : parts.joined(separator: " · ")
     }
+
+    /// Rows that move away below the resting mouse get no event for it.
+    @objc private func didScroll() { shownCells.forEach { $0.syncHoverWithMouse() } }
+
+    private var shownCells: [TrashRowCellView] {
+        var cells: [TrashRowCellView] = []
+        tableView.enumerateAvailableRowViews { rowView, _ in
+            if let cell = rowView.view(atColumn: 0) as? TrashRowCellView { cells.append(cell) }
+        }
+        return cells
+    }
+
+    /// For pictures and checks of the demo: the mouse on the first row, and which rows show their circle.
+    func setDemoHover(_ isHovered: Bool) { shownCells.first?.setSimulatedHover(isHovered) }
+    func selectFirstForDemo() { rows.first.map { toggleSelection(for: $0.document.id) } }
+    var demoCircles: [Bool] { shownCells.map { $0.isCheckboxSeen } }
 
     // MARK: - Actions
 
@@ -510,6 +535,7 @@ final class TrashViewController: NSViewController, NSTableViewDataSource, NSTabl
             meta: row.meta,
             state: state,
             isSelected: row.isSelected,
+            isSelecting: row.isSelecting,
             isBusy: row.isBusy,
             onToggleSelect: { [weak self] in self?.toggleSelection(for: doc.id) },
             onRestore: { [weak self] in self?.performRestore(ids: [doc.id]) },
@@ -538,7 +564,7 @@ private final class TrashRowCellView: NSTableCellView {
     }()
 
     private let cardView = NSView()
-    private let checkbox = CircularCheckboxButton(surfaceStyle: .surface)
+    private let checkbox = CircularCheckboxButton(surfaceStyle: .surface, belongsToDocument: true)
     private let thumbWrap = NSView()
     private let thumbView = AspectFillTopImageView(cornerRadius: RedesignTheme.radiusXS)
 
@@ -558,7 +584,11 @@ private final class TrashRowCellView: NSTableCellView {
         self?.thumbView.image = image
         self?.applyColors()
     }
+    private var shownDocumentID: Int?
     private var isRowSelected = false
+    private var isSelecting = false
+    private var isRowHovered = false
+    private var isSimulatedHover = false
     private var onToggleSelect: (() -> Void)?
     private var onRestore: (() -> Void)?
     private var onDeletePermanently: (() -> Void)?
@@ -659,12 +689,13 @@ private final class TrashRowCellView: NSTableCellView {
             cardView.leadingAnchor.constraint(equalTo: leadingAnchor),
             cardView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            checkbox.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
+            // The same place as in the list, and the same room for the click.
+            checkbox.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: ListRowLayout.checkInset - 10),
             checkbox.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
-            checkbox.widthAnchor.constraint(equalToConstant: CircularCheckboxButton.circleDiameter),
-            checkbox.heightAnchor.constraint(equalToConstant: CircularCheckboxButton.circleDiameter),
+            checkbox.widthAnchor.constraint(equalToConstant: ListRowLayout.checkWidth + 20),
+            checkbox.heightAnchor.constraint(equalToConstant: 40),
 
-            thumbWrap.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 10),
+            thumbWrap.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor),
             thumbWrap.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
             thumbWrap.widthAnchor.constraint(equalToConstant: 36),
             thumbWrap.heightAnchor.constraint(equalToConstant: 46),
@@ -704,13 +735,49 @@ private final class TrashRowCellView: NSTableCellView {
         ])
 
         applyColors()
+        followMouse()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override func mouseEntered(with event: NSEvent) {
+        if !isSimulatedHover { setRowHovered(true, animated: true) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if !isSimulatedHover { setRowHovered(false, animated: true) }
+    }
+
+    func syncHoverWithMouse() {
+        guard isRowHovered, !isSimulatedHover, !isUnderMouse else { return }
+        setRowHovered(false, animated: false)
+    }
+
+    func setSimulatedHover(_ hovered: Bool) {
+        isSimulatedHover = hovered
+        setRowHovered(hovered, animated: false)
+    }
+
+    private func setRowHovered(_ hovered: Bool, animated: Bool) {
+        guard hovered != isRowHovered else { return }
+        isRowHovered = hovered
+        updateCheckbox(animated: animated)
+        applyColors()
+    }
+
+    private func updateCheckbox(animated: Bool) {
+        checkbox.show(isChecked: isRowSelected, isMouseOver: isRowHovered, isSelecting: isSelecting, animated: animated)
+    }
+
+    var isCheckboxSeen: Bool { checkbox.isSeen }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         thumbnail.cancel()
+        isSimulatedHover = false
+        setRowHovered(false, animated: false)
+        updateCheckbox(animated: false)
+        checkbox.resetHover()
         onToggleSelect = nil
         onRestore = nil
         onDeletePermanently = nil
@@ -721,17 +788,21 @@ private final class TrashRowCellView: NSTableCellView {
         meta: String,
         state: AppState,
         isSelected: Bool,
+        isSelecting: Bool,
         isBusy: Bool,
         onToggleSelect: @escaping () -> Void,
         onRestore: @escaping () -> Void,
         onDeletePermanently: @escaping () -> Void
     ) {
+        let isSameDocument = document.id == shownDocumentID
+        shownDocumentID = document.id
         self.isRowSelected = isSelected
+        self.isSelecting = isSelecting
         self.onToggleSelect = onToggleSelect
         self.onRestore = onRestore
         self.onDeletePermanently = onDeletePermanently
 
-        checkbox.isChecked = isSelected
+        updateCheckbox(animated: isSameDocument)
         checkbox.isEnabled = !isBusy
         restoreButton.isEnabled = !isBusy
         deleteButton.isEnabled = !isBusy
@@ -784,7 +855,9 @@ private final class TrashRowCellView: NSTableCellView {
             cardView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentSoft, for: appearance)
             cardView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.accent, for: appearance)
         } else {
-            cardView.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.bgSurface, for: appearance)
+            cardView.layer?.backgroundColor = RedesignTheme.resolveCGColor(
+                isRowHovered ? RedesignTheme.bgSurfaceHover : RedesignTheme.bgSurface, for: appearance
+            )
             cardView.layer?.borderColor = RedesignTheme.resolveCGColor(RedesignTheme.borderSubtle, for: appearance)
         }
         thumbWrap.layer?.backgroundColor = (thumbView.image != nil)

@@ -502,19 +502,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// Pages with documents that can be picked for the bar.
+    private var hasPickableDocuments: Bool { currentPage == .documents || currentPage == .dashboard }
+
     private func refreshBulkBar() {
-        guard state.isSelectionMode && !state.selectedDocumentIDs.isEmpty else {
+        guard hasPickableDocuments, state.isSelectionMode, !state.selectedDocumentIDs.isEmpty else {
             bulkBarPresenter?.setVisible(false)
             return
         }
         if bulkBarPresenter == nil {
             bulkActionBar.isHidden = true
             bulkActionBar.translatesAutoresizingMaskIntoConstraints = false
-            listWorkspace.addSubview(bulkActionBar)
+            workspaceContainer.addSubview(bulkActionBar, positioned: .below, relativeTo: toastBanner)
             NSLayoutConstraint.activate([
-                bulkActionBar.centerXAnchor.constraint(equalTo: listWorkspace.centerXAnchor),
-                bulkActionBar.leadingAnchor.constraint(greaterThanOrEqualTo: listWorkspace.leadingAnchor, constant: 12),
-                bulkActionBar.bottomAnchor.constraint(equalTo: listWorkspace.bottomAnchor, constant: -16)
+                bulkActionBar.centerXAnchor.constraint(equalTo: workspaceContainer.centerXAnchor),
+                bulkActionBar.leadingAnchor.constraint(greaterThanOrEqualTo: workspaceContainer.leadingAnchor, constant: 12),
+                bulkActionBar.bottomAnchor.constraint(equalTo: workspaceContainer.bottomAnchor, constant: -16)
             ])
             bulkBarPresenter = FadingPresenter(bulkActionBar, travel: CGPoint(x: 0, y: -18))
             updateCompactModes()
@@ -728,7 +731,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// What can be done with the selected documents, as long as some are selected.
     var selectionActions: BulkActionBarView? {
-        isShown && currentPage == .documents && !state.selectedDocumentIDs.isEmpty ? bulkActionBar : nil
+        isShown && hasPickableDocuments && !state.selectedDocumentIDs.isEmpty ? bulkActionBar : nil
     }
 
     func go(to destination: SidebarDestination) {
@@ -876,8 +879,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         .selection, .listStatus, .badges, .tasks, .uploads, .trash, .versionInbox
     ]
     private static let otherPagesIgnore: StateChange = [.selection, .badges, .uploads, .versionInbox]
-    /// Its cards show badges.
-    private static let dashboardIgnores: StateChange = [.selection, .uploads]
+    /// Its cards show badges, and which of them are picked.
+    private static let dashboardIgnores: StateChange = [.uploads]
 
     private func refresh(_ change: StateChange) {
         let trace = isSidebarWidthOutdated ? LayoutTrace(of: workspaceContainer) : nil
@@ -916,6 +919,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case .studiumCalendar, .studiumEvents, .studiumProblems, .studiumSettings:
             break
         }
+        refreshBulkBar()
         refreshStudiumPage(page)
         quickLook.listDidChange()
 
@@ -952,7 +956,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             listVC.refresh()
         }
         positionFilterBar(forScrollOffset: activeDocumentScrollOffset)
-        refreshBulkBar()
         if isSwitch, !isNewPage, let view = documentViews[state.displayMode] { Motion.arrive(view) }
     }
 
@@ -1467,7 +1470,48 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 check("inbox pill", self.state.destination == .inbox)
                 self.state.selectDestination(.dashboard)
             },
+            { HoverCheck.moveMouse(to: nil) },
             {
+                // Documents can be picked here as in every list: with the circle, and from then on with a click anywhere.
+                let cards = self.dashboardVC.sections.first?.shownCards ?? []
+                check("no circle at rest", cards.count > 2 && cards.allSatisfy { $0.demoCircle == nil })
+                cards.first?.setSimulatedHover(true)
+                window.layoutIfNeeded()
+                check("circle below the mouse", cards.filter { $0.demoCircle != nil }.map { $0.shownDocumentID } == [cards.first?.shownDocumentID])
+                if let circle = cards.first?.demoCircle { click(circle) }
+                cards.first?.setSimulatedHover(false)
+                check("the circle picks", self.state.selectedDocumentIDs == Set([cards.first?.shownDocumentID].compactMap { $0 }))
+                check("the circle opens nothing", self.state.openDocument == nil)
+            },
+            {
+                let cards = self.dashboardVC.sections.flatMap { $0.shownCards }
+                check("circles while picking", cards.allSatisfy { $0.demoCircle != nil })
+                if cards.count > 1 { click(cards[1].view) }
+                check("a click picks", self.state.selectedDocumentIDs.count == 2 && self.state.openDocument == nil)
+            },
+            {
+                let picked = self.state.selectedDocumentsInListOrder.map { $0.id }
+                let shown = (self.dashboardVC.sections.first?.shownCards ?? []).prefix(2).compactMap { $0.shownDocumentID }
+                check("order of the picked ones", picked == shown, "\(picked) instead of \(shown)")
+                check("bar on the start page", !self.bulkActionBar.isHidden && self.bulkActionBar.canMerge)
+                snap("22k-home-picked-light.png")
+                composited("22l-home-picked-light-composited.png")
+                self.state.selectAllLoadedDocuments()
+                self.dashboardVC.scroll(toEnd: true)
+                window.appearance = dark
+            },
+            {
+                let shown = Set(self.dashboardVC.sections.flatMap { $0.documents }.map { $0.id })
+                check("all of the page", !shown.isEmpty && self.state.selectedDocumentIDs == shown)
+                snap("22m-home-all-picked-dark.png")
+                window.appearance = light
+                shown.forEach(self.state.toggleDocumentSelection)
+                check("over with the last one", !self.state.isSelectionMode)
+                self.dashboardVC.scroll(toEnd: false)
+            },
+            {
+                check("circles leave", self.dashboardVC.sections.flatMap { $0.shownCards }.allSatisfy { $0.demoCircle == nil })
+                check("bar leaves", self.bulkActionBar.isHidden)
                 let card = self.dashboardVC.sections.first?.shownCards.first
                 if let view = card?.view { click(view) }
                 check("a click opens the document", card != nil && self.state.openDocument?.id == card?.shownDocumentID, "\(self.state.openDocument?.id ?? 0)")
@@ -1625,9 +1669,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let light = NSAppearance(named: .aqua), dark = NSAppearance(named: .darkAqua)
         var listMinTitleOk = false
         var previewWindowOk = false
+        var circleFailures: [String] = []
         var previewCtrl: PreviewWindowController?
         var mouseCard: DocumentCardItem?
 
+        func checkCircles(_ name: String, _ isRight: Bool) {
+            if !isRight { circleFailures.append(name) }
+        }
         func putMouseOnCard(_ choose: ([DocumentCardItem]) -> DocumentCardItem?) {
             mouseCard = choose(self.gridVC.demoCards.filter { HoverCheck.isInReach($0.view) })
             HoverCheck.moveMouse(to: mouseCard?.view)
@@ -1722,8 +1770,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             {
                 snap("18-list-group-card-dark.png")
+                let documents = self.state.documents
+                checkCircles("list while picking", self.listVC.demoCircles.isSuperset(of: documents.prefix(4).map { $0.id }))
                 self.listVC.setDemoHover(documentID: nil)
                 self.state.setSelectionMode(false)
+                self.window?.appearance = light
+                self.refreshAllUI()
+            },
+            {
+                checkCircles("list at rest", self.listVC.demoCircles.isEmpty)
+                let id = self.state.documents.dropFirst(2).first?.id
+                self.listVC.setDemoHover(documentID: id)
+                checkCircles("list below the mouse", self.listVC.demoCircles == Set([id].compactMap { $0 }))
+                snap("18b-list-hover-light.png")
+                self.listVC.setDemoHover(documentID: nil)
 
                 // L6 runtime check: at 960×620 list title column stays >= 220 pt.
                 self.window?.setContentSize(NSSize(width: 960, height: 620))
@@ -1745,6 +1805,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             {
                 snap("20-trash-light.png")
+                checkCircles("trash at rest", self.trashVC.demoCircles == [false, false])
+                self.trashVC.setDemoHover(true)
+                checkCircles("trash below the mouse", self.trashVC.demoCircles.filter { $0 }.count == 1)
+                snap("20b-trash-hover-light.png")
+                self.trashVC.setDemoHover(false)
+                self.trashVC.selectFirstForDemo()
+            },
+            {
+                snap("20c-trash-selected-light.png")
+                checkCircles("trash while picking", self.trashVC.demoCircles == [true, true])
+                self.trashVC.selectFirstForDemo()
+                checkCircles("trash afterwards", self.trashVC.demoCircles == [false, false])
                 self.state.selectDestination(.allDocuments)
 
                 // X3: Open standalone PDF preview windows, verify tabbingMode, deduplication, and multi-window.
@@ -1804,7 +1876,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard index < steps.count else {
                 print("List minimum title: \(listMinTitleOk ? "ok" : "WRONG")")
                 print("Preview window: \(previewWindowOk ? "ok" : "WRONG")")
-                completion(listMinTitleOk && previewWindowOk)
+                print("Circles in rows: \(circleFailures.isEmpty ? "ok" : "WRONG (\(circleFailures.joined(separator: ", ")))")")
+                completion(listMinTitleOk && previewWindowOk && circleFailures.isEmpty)
                 return
             }
             steps[index]()

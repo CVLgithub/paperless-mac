@@ -69,7 +69,8 @@ final class DashboardViewController: NSViewController {
         static let side: CGFloat = 24
         /// The page runs below the top bar.
         static let top: CGFloat = RedesignTheme.topbarHeight + 18
-        static let bottom: CGFloat = 36
+        /// The bar for the selected documents floats there, as below every list.
+        static let bottom: CGFloat = 84
         static let headerGap: CGFloat = 20
         static let figuresGap: CGFloat = 24
         /// Cards with many badges use some of it.
@@ -240,6 +241,8 @@ final class DashboardViewController: NSViewController {
         let size = NSSize(width: pageWidth, height: y - Metrics.sectionGap + Metrics.bottom)
         if page.frame.size != size { page.setFrameSize(size) }
         wakeNearbySections()
+        // The same document can be in several rows.
+        state.setDashboardDocuments(sections.reduce([]) { DocumentSelection.appending($1.documents, to: $0) })
     }
 
     private func wakeNearbySections() {

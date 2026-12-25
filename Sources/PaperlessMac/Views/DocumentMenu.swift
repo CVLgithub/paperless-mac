@@ -55,9 +55,9 @@ final class DocumentMenu {
     ///   - own: What is only meant for the clicked document.
     ///   - anchor: The card or the row; lists and dialogs hang on it.
     static func fill(
-        _ menu: NSMenu, for document: PaperlessDocument, own: [NSMenuItem], canBeSelection: Bool = true, state: AppState, anchor: NSView
+        _ menu: NSMenu, for document: PaperlessDocument, own: [NSMenuItem], state: AppState, anchor: NSView
     ) {
-        let targets = canBeSelection ? state.documentActions.targets(for: document) : DocumentTargets([document])
+        let targets = state.documentActions.targets(for: document)
         DocumentMenu(state: state, targets: targets, anchor: anchor).fill(menu, own: own, title: document.displayTitle)
     }
 

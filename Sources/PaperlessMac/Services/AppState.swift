@@ -252,6 +252,10 @@ final class AppState {
     // Selection / Bulk Mode
     private(set) var isSelectionMode: Bool = false
     private(set) var selectedDocumentIDs: Set<Int> = []
+    /// Begun by picking a document, not by „Auswählen“: then it is over with the last one that is taken back.
+    private var selectionEndsWhenEmpty = false
+    /// The start page has several rows instead of one list. From top to bottom, each document once.
+    private var dashboardDocuments: [PaperlessDocument] = []
 
     // UI Preferences
     var displayMode: DisplayMode {
@@ -881,6 +885,7 @@ final class AppState {
         tasksError = nil
         trashError = nil
         listMemory = [:]
+        dashboardDocuments = []
         forgetStudiumBadges()
         previewDocumentIDs = []
         previewBadgesItem?.cancel()
@@ -1329,6 +1334,7 @@ final class AppState {
     }
 
     func setSelectionMode(_ enabled: Bool) {
+        selectionEndsWhenEmpty = false
         guard enabled != isSelectionMode || (!enabled && !selectedDocumentIDs.isEmpty) else { return }
         isSelectionMode = enabled
         if !enabled {
@@ -1338,21 +1344,44 @@ final class AppState {
     }
 
     func toggleDocumentSelection(_ id: Int) {
-        if !isSelectionMode {
-            isSelectionMode = true
-        }
+        beginSelection()
         if selectedDocumentIDs.contains(id) {
             selectedDocumentIDs.remove(id)
         } else {
             selectedDocumentIDs.insert(id)
         }
+        endSelectionIfEmpty()
         notifyChange(.selection)
     }
 
     func selectAllLoadedDocuments() {
-        isSelectionMode = true
-        selectedDocumentIDs = Set(documents.map { $0.id })
+        beginSelection()
+        selectedDocumentIDs = Set(documentsOnPage.map { $0.id })
+        endSelectionIfEmpty()
         notifyChange(.selection)
+    }
+
+    private func beginSelection() {
+        guard !isSelectionMode else { return }
+        isSelectionMode = true
+        selectionEndsWhenEmpty = true
+    }
+
+    private func endSelectionIfEmpty() {
+        if selectionEndsWhenEmpty, selectedDocumentIDs.isEmpty { isSelectionMode = false }
+    }
+
+    /// What can be picked on the page that is open.
+    var documentsOnPage: [PaperlessDocument] { destination == .dashboard ? dashboardDocuments : documents }
+
+    /// Told by the start page: only what it shows can be picked there.
+    func setDashboardDocuments(_ shown: [PaperlessDocument]) {
+        guard shown != dashboardDocuments else { return }
+        dashboardDocuments = shown
+        guard destination == .dashboard, !selectedDocumentIDs.isEmpty else { return }
+        let former = selectedDocumentIDs
+        pruneSelection()
+        if selectedDocumentIDs != former { notifyChange(.selection) }
     }
 
     func clearDocumentSelection() {
@@ -1857,9 +1886,10 @@ final class AppState {
         )
     }
 
-    /// A bulk action must only ever reach documents that are on the list.
+    /// A bulk action must only ever reach documents that are on the page.
     private func pruneSelection() {
-        selectedDocumentIDs = DocumentSelection.pruned(selectedDocumentIDs, to: documents)
+        selectedDocumentIDs = DocumentSelection.pruned(selectedDocumentIDs, to: documentsOnPage)
+        endSelectionIfEmpty()
     }
 
     private func rememberFirstPage() {
@@ -2837,9 +2867,11 @@ final class AppState {
         }
     }
 
-    /// The selected documents as they stand in the list, from top to bottom.
+    /// The selected documents as they stand on the page, from top to bottom.
     var selectedDocumentsInListOrder: [PaperlessDocument] {
-        groupedDocuments.flatMap { $0.documents }.filter { selectedDocumentIDs.contains($0.id) }
+        guard !selectedDocumentIDs.isEmpty else { return [] }
+        let shown = destination == .dashboard ? dashboardDocuments : groupedDocuments.flatMap { $0.documents }
+        return shown.filter { selectedDocumentIDs.contains($0.id) }
     }
 
     func performBulkMergeAsVersions(

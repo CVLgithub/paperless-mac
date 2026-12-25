@@ -7,7 +7,9 @@ final class ListRowLayoutTests: XCTestCase {
         // 1320 window - 232 sidebar - 24 shellGap - 40 list margins = 1024 row width
         let layout = ListRowLayout.compute(rowWidth: 1024)
 
-        XCTAssertEqual(layout.check.width, 26)
+        XCTAssertEqual(layout.check.x, 10)
+        XCTAssertEqual(layout.check.width, 20)
+        XCTAssertEqual(layout.thumb.x, 42)
         XCTAssertEqual(layout.thumb.width, 34)
         XCTAssertEqual(layout.type?.width, 116)
         XCTAssertEqual(layout.pages?.width, 50)

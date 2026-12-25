@@ -1710,6 +1710,10 @@ final class CircularCheckboxButton: RingButton {
     private let circleView = NSView()
     private let checkIcon = NSImageView()
     private var isHovered = false
+    /// Cards are many and leave it out completely. In rows it stays within reach of the keyboard and VoiceOver.
+    private lazy var fading = FadingControl(self, isHiddenCompletely: surfaceStyle == .onDocumentSheet)
+    /// Apart from the keyboard, which brings it back too.
+    private var isWanted = true
 
     var isChecked: Bool = false {
         didSet {
@@ -1723,7 +1727,8 @@ final class CircularCheckboxButton: RingButton {
         }
     }
 
-    init(surfaceStyle: SurfaceStyle = .surface) {
+    /// - Parameter belongsToDocument: Then `show` says when it can be seen. Until then it cannot.
+    init(surfaceStyle: SurfaceStyle = .surface, belongsToDocument: Bool = false) {
         self.surfaceStyle = surfaceStyle
         super.init(frame: NSRect(x: 0, y: 0, width: Self.circleDiameter, height: Self.circleDiameter))
         isBordered = false
@@ -1749,7 +1754,22 @@ final class CircularCheckboxButton: RingButton {
         toolTip = "Dokument auswählen"
         applyColors()
         followMouse()
+        if belongsToDocument { show(isChecked: false, isMouseOver: false, isSelecting: false, animated: false) }
     }
+
+    /// The same for every document in the app, on cards and in rows: the circle comes with the mouse and stays on what is
+    /// checked. While documents are being picked it is on all of them, as a click then picks instead of opening.
+    /// - Parameter isMouseOver: Over the card or the row.
+    func show(isChecked: Bool, isMouseOver: Bool, isSelecting: Bool, animated: Bool) {
+        self.isChecked = isChecked
+        isWanted = isChecked || isMouseOver || isSelecting
+        fading.setShown(isWanted || hasKeyboardFocus, animated: animated)
+    }
+
+    override func keyboardFocusChanged() { fading.setShown(isWanted || hasKeyboardFocus, animated: false) }
+
+    /// For the check in CI.
+    var isSeen: Bool { !isHidden && alphaValue == 1 }
 
     required init?(coder: NSCoder) { fatalError() }
 
@@ -1861,6 +1881,8 @@ final class CircularEyeButton: RingButton {
     private var isHovered = false
     private var isParentHovered = false
     private var lastShadowSize: NSSize = .zero
+    /// For the one on a card, which comes and goes with the mouse.
+    private(set) lazy var fading = FadingControl(self, isHiddenCompletely: true)
 
     init(style: Style) {
         self.style = style

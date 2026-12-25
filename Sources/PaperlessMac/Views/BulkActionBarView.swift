@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 import PaperlessCore
 
-/// Floating frosted-glass bulk action bar anchored at the bottom of the document list,
+/// Floating frosted-glass bulk action bar anchored at the bottom of the document list and the start page,
 /// closely matching `bulk-editor.component.html` from the Paperless redesign.
 final class BulkActionBarView: PresentableView {
     private let state: AppState
@@ -61,7 +61,7 @@ final class BulkActionBarView: PresentableView {
         }
         setEnabled(mergeButton, canMerge)
         setEnabled(closeButton, !isBusy)
-        setEnabled(selectAllButton, !isBusy && !state.documents.isEmpty)
+        setEnabled(selectAllButton, !isBusy && !state.documentsOnPage.isEmpty)
     }
 
     private func setEnabled(_ button: NSButton, _ isEnabled: Bool) {
@@ -517,7 +517,7 @@ final class BulkActionBarView: PresentableView {
 
     private func selectedDocuments(_ ids: [Int]) -> [(id: Int, title: String)] {
         var docByID: [Int: PaperlessDocument] = [:]
-        for doc in state.documents {
+        for doc in state.documentsOnPage {
             docByID[doc.id] = doc
         }
         return ids.map { id in

@@ -41,7 +41,9 @@ public struct ListRowLayout: Equatable {
     }
 
     public static let horizontalPadding: CGFloat = 14
-    public static let checkWidth: CGFloat = 26
+    /// The circle only comes with the mouse. Its column is no wider than it needs, so that no gap is seen without it.
+    public static let checkInset: CGFloat = 10
+    public static let checkWidth: CGFloat = 20
     public static let thumbWidth: CGFloat = 34
     public static let typeWidth: CGFloat = 116
     public static let pagesWidth: CGFloat = 50
@@ -68,7 +70,7 @@ public struct ListRowLayout: Equatable {
     /// 3. Hide Type,
     /// 4. Keep Title at least `minTitleWidth` (220 pt) wherever physically possible.
     public static func compute(rowWidth: CGFloat) -> ListRowLayout {
-        let inner = max(0, rowWidth - horizontalPadding * 2)
+        let inner = max(0, rowWidth - checkInset - horizontalPadding)
         let fullFixed = checkWidth + thumbWidth + typeWidth + pagesWidth + dateWidth + eyeWidth
         let noPagesFixed = checkWidth + thumbWidth + typeWidth + dateWidth + eyeWidth
         let baseFixed = checkWidth + thumbWidth + dateWidth + eyeWidth
@@ -85,8 +87,8 @@ public struct ListRowLayout: Equatable {
         let noPagesFlex = inner - noPagesFixed - 6 * 10
         let noTypeNoPagesFlex = inner - baseFixed - 5 * 10
 
-        let minFullTags: CGFloat = 110
-        let minCompactTags: CGFloat = 58
+        let minFullTags: CGFloat = 120
+        let minCompactTags: CGFloat = 68
         let totalWeight = titleWeight + tagsWeight
 
         if fullFlex >= minTitleWidth + minFullTags {
@@ -129,7 +131,7 @@ public struct ListRowLayout: Equatable {
             tagsW = 0
         }
 
-        var cursor = horizontalPadding
+        var cursor = checkInset
         let checkCol = Column(x: cursor, width: checkWidth)
         cursor += checkWidth + gap
 
