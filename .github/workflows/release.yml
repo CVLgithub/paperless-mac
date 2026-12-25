@@ -47,7 +47,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE}" == "tag" && "${TAG}" == v* ]]; then
             APP_VERSION="${TAG#v}"
           else
-            APP_VERSION="1.0.1"
+            APP_VERSION="1.0.2"
             TAG="v${APP_VERSION}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"

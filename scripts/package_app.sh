@@ -27,8 +27,8 @@ swift "${ROOT_DIR}/scripts/generate_icon.swift" "${ICONSET_DIR}"
 iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 rm -rf "${ICONSET_DIR}"
 
-APP_VERSION="${APP_VERSION:-1.0.1}"
-APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-6}"
+APP_VERSION="${APP_VERSION:-1.0.2}"
+APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-7}"
 
 # Document types: "Open with" and the Dock. The rank "Alternate" leaves the usual apps the default ones.
 # Services: without the empty context the entry has to be switched on in the system settings first. There is no
