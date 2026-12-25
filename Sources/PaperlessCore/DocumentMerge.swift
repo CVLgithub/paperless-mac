@@ -62,6 +62,14 @@ public struct DocumentMerge: Equatable {
         return typed.isEmpty ? suggestedName : String(typed.prefix(Self.longestTitle))
     }
 
+    /// Short enough for the file system of the server, whatever the letters.
+    public var fileName: String { FilenameBuilder.sanitize(String(title.prefix(60))) + ".pdf" }
+
+    /// Documents whose details the new one can get.
+    public var detailsChoices: [ChoiceEntry] {
+        documents.map { ChoiceEntry(id: $0.id, title: "\($0.displayTitle) (#\($0.id))") }
+    }
+
     /// Without the archive number: as long as the originals exist, it belongs to one of them.
     public var fields: PostDocumentFields {
         guard let details = detailsDocument else { return PostDocumentFields(title: title) }

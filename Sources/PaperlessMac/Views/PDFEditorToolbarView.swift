@@ -62,6 +62,8 @@ final class PDFEditorToolbarView: NSView {
         var canSave = false
         var canSaveAsNew = true
         var partCount = 1
+        /// The PDF is not on the server, so there is no document that could get a new version.
+        var isOnlyHere = false
         var status: Status?
     }
 
@@ -74,6 +76,7 @@ final class PDFEditorToolbarView: NSView {
     var onSave: (() -> Void)?
     var onSaveWithName: (() -> Void)?
     var onSaveAsNew: (() -> Void)?
+    var onSaveAsFile: (() -> Void)?
 
     private static let itemHeight: CGFloat = 32
 
@@ -255,11 +258,12 @@ final class PDFEditorToolbarView: NSView {
 
         // With splits there is no new version, only new documents.
         let hasSplits = new.partCount > 1
+        let saving = new.isOnlyHere ? "Als Dokument sichern" : "Als neue Version sichern"
         saveButton.setTitle(hasSplits ? "Teilen …" : "Sichern")
         saveButton.toolTip = hasSplits
             ? "In \(new.partCount) neue Dokumente teilen (⌘S)"
-            : "Als neue Version sichern, das Original bleibt erhalten (⌘S)"
-        saveButton.setAccessibilityLabel(hasSplits ? "In \(new.partCount) Dokumente teilen" : "Als neue Version sichern")
+            : "\(saving)\(new.isOnlyHere ? "" : ", das Original bleibt erhalten") (⌘S)"
+        saveButton.setAccessibilityLabel(hasSplits ? "In \(new.partCount) Dokumente teilen" : saving)
         saveButton.isEnabled = new.canSave
         saveButton.style = new.canSave ? .primary : .neutral
         moreButton.style = saveButton.style
@@ -276,11 +280,16 @@ final class PDFEditorToolbarView: NSView {
             item.isEnabled = isEnabled
             menu.addItem(item)
         }
+        let split = "In \(state.partCount) Dokumente teilen …"
+        guard !state.isOnlyHere else {
+            add(hasSplits ? split : "Als Dokument sichern …", #selector(saveClicked), isEnabled: state.canSave)
+            add("Als Datei sichern …", #selector(saveAsFileClicked), isEnabled: state.canSave)
+            return menu
+        }
         add("Als neue Version sichern", #selector(saveClicked), isEnabled: state.canSave && !hasSplits)
         add("Neue Version mit Namen sichern …", #selector(saveWithNameClicked), isEnabled: state.canSave && !hasSplits)
         menu.addItem(.separator())
-        add(hasSplits ? "In \(state.partCount) Dokumente teilen …" : "Als neues Dokument sichern …",
-            #selector(saveAsNewClicked), isEnabled: state.canSaveAsNew)
+        add(hasSplits ? split : "Als neues Dokument sichern …", #selector(saveAsNewClicked), isEnabled: state.canSaveAsNew)
         return menu
     }
 
@@ -294,6 +303,7 @@ final class PDFEditorToolbarView: NSView {
     @objc private func saveClicked() { onSave?() }
     @objc private func saveWithNameClicked() { onSaveWithName?() }
     @objc private func saveAsNewClicked() { onSaveAsNew?() }
+    @objc private func saveAsFileClicked() { onSaveAsFile?() }
 
     @objc private func moreClicked() {
         makeSaveMenu().popUp(

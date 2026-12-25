@@ -193,7 +193,8 @@ final class PDFEditorColorSwatchButton: RingButton {
 
 struct PDFEditorNewDocumentOptions: Equatable {
     let baseTitle: String
-    let copyMetadata: Bool
+    /// Whose details (correspondent, tags, own fields …) the new documents get.
+    let detailsID: Int?
     let deleteOriginal: Bool
 }
 
@@ -203,12 +204,14 @@ final class PDFEditorSaveSheetController: DialogController {
     private let copyMetadataCheckbox = RoundCheckbox(title: "Metadaten übernehmen (Korrespondent, Tags, eigene Felder …)")
     private let deleteOriginalCheckbox = RoundCheckbox(title: "Original löschen")
     private let deletionHint: NSTextField
+    private let documentID: Int
     private let onConfirm: (PDFEditorNewDocumentOptions) -> Void
 
     init(
-        defaultTitle: String, splitPartCount: Int, previous: PDFEditorNewDocumentOptions? = nil,
+        documentID: Int, defaultTitle: String, splitPartCount: Int, previous: PDFEditorNewDocumentOptions? = nil,
         onConfirm: @escaping (PDFEditorNewDocumentOptions) -> Void
     ) {
+        self.documentID = documentID
         self.onConfirm = onConfirm
         let isSplit = splitPartCount > 1, width: CGFloat = 460
         deletionHint = DialogView.hint(
@@ -223,7 +226,7 @@ final class PDFEditorSaveSheetController: DialogController {
             confirmTitle: isSplit ? "Teilen" : "Speichern", width: width
         )
         titleField.show(previous?.baseTitle ?? defaultTitle)
-        copyMetadataCheckbox.isOn = previous?.copyMetadata ?? true
+        copyMetadataCheckbox.isOn = previous.map { $0.detailsID != nil } ?? true
         deleteOriginalCheckbox.isOn = previous?.deleteOriginal ?? false
         deleteOriginalCheckbox.target = self
         deleteOriginalCheckbox.action = #selector(deleteOriginalToggled)
@@ -250,11 +253,76 @@ final class PDFEditorSaveSheetController: DialogController {
         let trimmed = titleField.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let options = PDFEditorNewDocumentOptions(
             baseTitle: trimmed.isEmpty ? "Bearbeitetes Dokument" : trimmed,
-            copyMetadata: copyMetadataCheckbox.isOn, deleteOriginal: deleteOriginalCheckbox.isOn
+            detailsID: copyMetadataCheckbox.isOn ? documentID : nil, deleteOriginal: deleteOriginalCheckbox.isOn
         )
         let onConfirm = self.onConfirm
         closeDialog()
         onConfirm(options)
+    }
+}
+
+/// The same for a PDF made of several documents: whose details it gets, and whether they go.
+final class MergedPDFSaveSheetController: DialogController {
+    private var merge: DocumentMerge
+    private let titleField = TextValueView(placeholder: "Titel", accessibilityLabel: "Titel", style: .pill)
+    private let detailsChoice = ChoiceButton(
+        style: .pill, placeholder: "Keine übernehmen", accessibilityLabel: "Metadaten übernehmen von"
+    )
+    private let deletionCheckbox = RoundCheckbox(title: "Originale löschen")
+    private let deletionHint: NSTextField
+    private let onConfirm: (DocumentMerge) -> Void
+
+    init(_ merge: DocumentMerge, splitPartCount: Int, onConfirm: @escaping (DocumentMerge) -> Void) {
+        self.merge = merge
+        self.onConfirm = onConfirm
+        let isSplit = splitPartCount > 1, width: CGFloat = 460
+        deletionHint = DialogView.hint(
+            "Sie kommen erst in den Papierkorb, wenn der Server \(isSplit ? "alle neuen Dokumente" : "das neue Dokument") verarbeitet hat.",
+            width: width - 2 * DialogMetrics.wide
+        )
+        super.init(
+            title: isSplit ? "In \(splitPartCount) Dokumente teilen" : "Als Dokument sichern",
+            message: (isSplit
+                ? "Jeder Teil wird ein eigenes Dokument und bekommt „– Teil 1“ bis „– Teil \(splitPartCount)“ an den Titel."
+                : "Das PDF kommt als neues Dokument ins Archiv.") + " Danach schließt sich das Fenster.",
+            confirmTitle: isSplit ? "Teilen" : "Sichern", width: width
+        )
+        titleField.show(merge.title)
+        detailsChoice.onSelect = { [weak self] in
+            self?.merge.detailsID = $0
+            self?.showDetails()
+        }
+        showDetails()
+        deletionCheckbox.isOn = merge.deletesOriginals
+        deletionCheckbox.target = self
+        deletionCheckbox.action = #selector(deletionToggled)
+        deletionHint.isHidden = !merge.deletesOriginals
+        dialog.add(DialogView.labeled("Titel", titleField))
+        dialog.add(DialogView.labeled("Metadaten übernehmen von", detailsChoice))
+        dialog.add(deletionCheckbox, gap: 5)
+        dialog.add(deletionHint)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func present(from host: NSWindow?, onClose: (() -> Void)? = nil) {
+        super.present(from: host, onClose: onClose)
+        titleField.focus()
+    }
+
+    private func showDetails() { detailsChoice.show(merge.detailsChoices, selectedID: merge.detailsID) }
+
+    @objc private func deletionToggled() {
+        merge.deletesOriginals = deletionCheckbox.isOn
+        deletionHint.setIsHidden(!deletionCheckbox.isOn)
+        fitHeight()
+    }
+
+    override func confirm() {
+        merge.name = titleField.text
+        let onConfirm = self.onConfirm, merge = self.merge
+        closeDialog()
+        onConfirm(merge)
     }
 }
 

@@ -234,10 +234,12 @@ final class MainMenuController {
 
     private func exportDocument() {
         if let pdf = pdfWindow {
+            // Only that window has it, so what was changed there goes along.
+            guard let document = pdf.paperlessDocument else { return pdf.exportPDF() }
             let message = pdf.hasUnsavedChanges
                 ? "Dokument exportiert, ohne die ungesicherten Änderungen."
                 : "Dokument exportiert."
-            window()?.exportDocument(pdf.paperlessDocument, from: pdf.window, message: message)
+            window()?.exportDocument(document, from: pdf.window, message: message)
         } else if let document = state.openDocument {
             window()?.exportDocument(document)
         }
@@ -496,7 +498,7 @@ final class MainMenuController {
     }
 
     private var shownDocumentID: Int? {
-        pdfWindow?.paperlessDocument.id ?? (detail == nil ? nil : state.openDocument?.id)
+        pdfWindow?.paperlessDocument?.id ?? (detail == nil ? nil : state.openDocument?.id)
     }
 
     /// The text that is being typed, if the command came from the keyboard.

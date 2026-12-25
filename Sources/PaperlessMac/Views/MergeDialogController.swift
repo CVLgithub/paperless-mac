@@ -3,7 +3,7 @@ import PDFKit
 import PaperlessCore
 
 /// Makes one document out of several. On the left their order and what the new one is called, on the
-/// right the file as it will be uploaded.
+/// right the file as it will be uploaded. It can also be opened only, without a new document.
 final class MergeDialogController: DialogController {
     private let state: AppState
     private var merge: DocumentMerge
@@ -41,6 +41,8 @@ final class MergeDialogController: DialogController {
     private var upload: UploadCancellation?
     private var isUploading: Bool { upload != nil }
     private var uploadedPercent = 0
+    /// Opens in a window of its own once the dialog is gone.
+    private var pdfToOpen: MergedPDF?
     /// Until then the name follows the list.
     private var isNameTyped = false
 
@@ -51,7 +53,10 @@ final class MergeDialogController: DialogController {
     @discardableResult
     static func open(_ documents: [PaperlessDocument], state: AppState, in host: NSWindow?) -> MergeDialogController {
         let dialog = MergeDialogController(documents: documents, state: state, room: host?.frame.size ?? .zero)
-        dialog.present(from: host) { [weak dialog] in dialog?.cleanUp() }
+        dialog.present(from: host) { [weak dialog] in
+            dialog?.cleanUp()
+            dialog?.openPDF()
+        }
         dialog.nameField.focus()
         dialog.listChanged()
         return dialog
@@ -74,6 +79,9 @@ final class MergeDialogController: DialogController {
             confirmTitle: "Zusammenführen", width: width
         )
 
+        let openButton = dialog.addSideButton(title: "Öffnen ohne Sichern", style: .neutral)
+        openButton.toolTip = "Im PDF-Fenster ansehen und bearbeiten. Ein Dokument entsteht erst, wenn du es dort sicherst."
+        openButton.onClick = { [weak self] in self?.openOnly() }
         for document in documents {
             let row = MergeRowView(document)
             row.onSelect = { [weak self] in self?.select(document.id) }
@@ -176,9 +184,7 @@ final class MergeDialogController: DialogController {
         if !isNameTyped { nameField.show(merge.suggestedName) }
         nameHint.setText("Ohne Namen heißt es „\(merge.suggestedName)“.")
         nameHint.toolTip = nameHint.stringValue
-        detailsChoice.show(
-            merge.documents.map { ChoiceEntry(id: $0.id, title: "\($0.displayTitle) (#\($0.id))") }, selectedID: merge.detailsID
-        )
+        detailsChoice.show(merge.detailsChoices, selectedID: merge.detailsID)
     }
 
     private func nameTyped(_ text: String) {
@@ -283,6 +289,7 @@ final class MergeDialogController: DialogController {
         // With the last bytes on the server the new document can no longer be stopped.
         dialog.cancelButton.isEnabled = upload.map { !$0.isCancelled && uploadedPercent < 99 } ?? true
         dialog.confirmButton.isEnabled = merged != nil && !isUploading
+        dialog.sideButton?.isEnabled = dialog.confirmButton.isEnabled
         dialog.confirmButton.setTitle(uploadText ?? "Zusammenführen")
     }
 
@@ -427,6 +434,29 @@ final class MergeDialogController: DialogController {
         return what + " Nimm \(isOne ? "es" : "sie") aus der Liste, um den Rest zusammenzuführen."
     }
 
+    // MARK: - Opening Only
+
+    /// The way without a new document. What was entered here is suggested again should it be saved after all.
+    private func openOnly() {
+        guard let result = merged, !isUploading, pdfToOpen == nil else { return }
+        // Once mapped it stays readable, also when the dialog has deleted the file.
+        guard let data = try? Data(contentsOf: result.file, options: .mappedIfSafe) else {
+            return showError("Das zusammengefügte PDF ließ sich nicht öffnen.")
+        }
+        pdfToOpen = MergedPDF(merge: merge, data: data, mark: result.mark)
+        closeDialog()
+    }
+
+    private func openPDF() {
+        guard let pdf = pdfToOpen else { return }
+        pdfToOpen = nil
+        let state = self.state, epoch = state.sessionEpoch.current
+        // The window below gets the keyboard back first.
+        DispatchQueue.main.async {
+            if state.sessionEpoch.isCurrent(epoch) { PreviewWindowManager.shared.open(pdf, state: state) }
+        }
+    }
+
     // MARK: - Upload
 
     override func confirm() {
@@ -485,6 +515,7 @@ final class MergeDialogController: DialogController {
     }
 
     func moveForDemo(_ id: Int, up: Bool) { move(id, up: up) }
+    func openForDemo() { dialog.sideButton?.performClick(nil) }
 
     func fillForDemo(name: String, detailsID: Int?, deletesOriginals: Bool) {
         nameField.show(name)

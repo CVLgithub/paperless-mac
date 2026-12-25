@@ -4,11 +4,11 @@ import PDFKit
 
 /// Manages standalone PDF preview & editor windows (X3, X6): strictly one independent `NSWindow`
 /// per document ID, lazily created on demand, deduplicated on repeat clicks, and closed + cleared
-/// on session change.
+/// on session change. A PDF that is not on the server has a window of its own every time.
 final class PreviewWindowManager {
     static let shared = PreviewWindowManager()
 
-    private var controllers: [Int: PreviewWindowController] = [:]
+    private var controllers: [PreviewWindowController] = []
     private weak var observedState: AppState?
     private var sessionObserver: NSObjectProtocol?
     private var lastCascadePoint: NSPoint = .zero
@@ -17,32 +17,44 @@ final class PreviewWindowManager {
 
     var openWindowCount: Int { controllers.count }
 
-    var hasUnsavedChanges: Bool { controllers.values.contains { $0.hasUnsavedChanges } }
+    var hasUnsavedChanges: Bool { controllers.contains { $0.hasUnsavedChanges } }
 
     func controller(for documentID: Int) -> PreviewWindowController? {
-        controllers[documentID]
+        controllers.first { $0.paperlessDocument?.id == documentID }
     }
+
+    /// For the check in the demo: the PDF that is only in its window.
+    var demoOnlyHere: PreviewWindowController? { controllers.first { $0.paperlessDocument == nil } }
 
     @discardableResult
     func open(document: PaperlessDocument, state: AppState) -> PreviewWindowController {
-        observeSessionIfNeeded(for: state)
         state.noteTitle(of: document)
 
-        if let existing = controllers[document.id] {
+        if let existing = controller(for: document.id) {
             existing.updateDocumentMetadata(document)
             existing.retryFailedLoading()
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
             return existing
         }
+        return open(.document(document), state: state)
+    }
 
-        let controller = PreviewWindowController(document: document, state: state) { [weak self] closedID in
-            self?.controllers.removeValue(forKey: closedID)
+    /// For looking at it, printing and changing it. It only gets to the server if the user saves it there.
+    @discardableResult
+    func open(_ pdf: MergedPDF, state: AppState) -> PreviewWindowController {
+        open(.merged(pdf), state: state)
+    }
+
+    private func open(_ content: PreviewWindowController.Content, state: AppState) -> PreviewWindowController {
+        observeSessionIfNeeded(for: state)
+        let controller = PreviewWindowController(content, state: state) { [weak self] closed in
+            self?.controllers.removeAll { $0 === closed }
             if self?.controllers.isEmpty == true {
                 self?.lastCascadePoint = .zero
             }
         }
-        controllers[document.id] = controller
+        controllers.append(controller)
 
         if let window = controller.window {
             let isKnown = WindowFrameMemory.shared.restore(window, as: .pdf)
@@ -61,7 +73,7 @@ final class PreviewWindowManager {
     }
 
     func closeAll() {
-        let open = Array(controllers.values)
+        let open = controllers
         controllers.removeAll()
         lastCascadePoint = .zero
         for controller in open {
@@ -72,7 +84,7 @@ final class PreviewWindowManager {
     /// Asks for every window with unsaved changes whether to save them. `completion` gets `true` if
     /// nothing is left to lose; it runs later if something has to be saved first.
     func confirmDiscardingChanges(completion: @escaping (Bool) -> Void) {
-        confirm(Array(controllers.values), completion: completion)
+        confirm(controllers, completion: completion)
     }
 
     private func confirm(_ remaining: [PreviewWindowController], completion: @escaping (Bool) -> Void) {
@@ -113,7 +125,7 @@ final class PreviewWindowManager {
 /// Standalone macOS window displaying a single PDF document (X3) and hosting the exclusive
 /// in-window PDF editor (X6: page rotation/deletion/drag-reordering/select-all/splitting,
 /// direct-on-page PDFKit annotations with color palette & undo/redo, saving as new version
-/// or new/split documents with safe delete-original).
+/// or new/split documents with safe delete-original). It also shows a PDF that is not on the server.
 final class PreviewWindowController: NSWindowController,
     NSWindowDelegate,
     NSTextFieldDelegate,
@@ -143,9 +155,20 @@ final class PreviewWindowController: NSWindowController,
     /// With more matches than this, only those near the pages in view are highlighted.
     private static let mostHighlights = 200
 
-    private(set) var paperlessDocument: PaperlessDocument
+    enum Content {
+        case document(PaperlessDocument)
+        case merged(MergedPDF)
+    }
+
+    /// Nothing if the PDF is only in this window; then there is `mergedPDF`.
+    private(set) var paperlessDocument: PaperlessDocument?
+    private var mergedPDF: MergedPDF?
+    /// The PDF would be missed: it was changed, or should have been saved already. Only looked at, it may go.
+    private var isWorthSaving = false
     private let state: AppState
-    private let onClosed: (Int) -> Void
+    private let onClosed: (PreviewWindowController) -> Void
+
+    private var displayTitle: String { paperlessDocument?.displayTitle ?? mergedPDF?.merge.title ?? "" }
 
     // Main window chrome (always built)
     private let rootView = PreviewRootView()
@@ -186,6 +209,9 @@ final class PreviewWindowController: NSWindowController,
     private let twoPagesButton = PillIconButton(icon: .pages, title: nil, style: .surface, height: 32, iconSize: 14)
     private let printButton = PillIconButton(icon: .print, title: nil, style: .surface, height: 32, iconSize: 14)
     private let editToggleButton = PillIconButton(icon: .edit, title: "Bearbeiten", style: .surface, height: 32, iconSize: 13.5)
+    // Only for a PDF that is not on the server. While editing, the toolbar saves it.
+    private var onlyHereLabel: NSTextField?
+    private var saveDocumentButton: PillTextButton?
 
     // Editor toolbar & left page sidebar (lazily populated when Edit Mode first opens)
     private var editorToolbar: PDFEditorToolbarView?
@@ -208,7 +234,7 @@ final class PreviewWindowController: NSWindowController,
     private var sidebarSplitButton: PillGroupItemButton?
     private var sidebarDeletePageButton: PillGroupItemButton?
     private var pageCollectionView: PDFEditorPageCollectionView?
-    private var activeSaveSheet: PDFEditorSaveSheetController?
+    private var activeSaveSheet: DialogController?
 
     // Body content
     private let bodyContainer = NSView()
@@ -277,6 +303,8 @@ final class PreviewWindowController: NSWindowController,
     /// Typed for the next version, until that one is saved.
     private var versionName = ""
     private var editorHistory: PDFEditorHistory?
+    /// What editing began with.
+    private var openedSnapshot: PDFEditorSnapshot?
     private var editorDocument: PDFEditorDocument?
     private var pageWorker: PDFPageWorker?
     /// Runs once the current upload is through, successful or not.
@@ -300,7 +328,7 @@ final class PreviewWindowController: NSWindowController,
     /// Newer changes that follow then. The server might finish the second version before the first one.
     private var nextSave: (label: String, completions: [(Bool) -> Void])?
     /// Parts that already reached the server before a later one failed. Trying again goes on there.
-    private var interruptedUpload: (snapshot: PDFEditorSnapshot, options: PDFEditorNewDocumentOptions, taskIds: [String])?
+    private var interruptedUpload: (snapshot: PDFEditorSnapshot?, options: PDFEditorNewDocumentOptions, taskIds: [String])?
 
     private final class PreviewKey: NSObject {
         let content: PDFPageContent
@@ -324,11 +352,11 @@ final class PreviewWindowController: NSWindowController,
         return !pdf.isLocked
     }
 
-    var canExport: Bool { !isCleared && window?.attachedSheet == nil }
+    var canExport: Bool { !isCleared && window?.attachedSheet == nil && (mergedPDF == nil || hasSomethingToSave) }
 
     /// Also `true` as long as the server is not done with a new version.
     var hasUnsavedChanges: Bool {
-        isInEditMode && (editorHistory?.isDirty == true || pdfView.hasPendingText)
+        isWorthSaving || isInEditMode && (editorHistory?.isDirty == true || pdfView.hasPendingText)
     }
 
     private var hasUnsentChanges: Bool {
@@ -337,11 +365,12 @@ final class PreviewWindowController: NSWindowController,
 
     private var hasSplits: Bool { editorHistory?.current.arrangement.hasSplits == true }
 
-    /// `⌘S`: a new version, or the split dialog if the document is to be divided.
+    /// `⌘S`: a new version, or the split dialog if the document is to be divided. What is only here becomes a document.
     var canSave: Bool { hasSomethingToSave && window?.attachedSheet == nil }
 
     private var hasSomethingToSave: Bool {
-        hasUnsentChanges && !isSaving && nextSave == nil && !(hasSplits && sentVersion != nil)
+        guard mergedPDF == nil else { return !isSaving && originalPDFDocument != nil }
+        return hasUnsentChanges && !isSaving && nextSave == nil && !(hasSplits && sentVersion != nil)
     }
 
     var isEditButtonEnabled: Bool { editToggleButton.isEnabled }
@@ -349,8 +378,11 @@ final class PreviewWindowController: NSWindowController,
     var editorSplitPartCount: Int { editorHistory?.current.arrangement.splitPartCount ?? 1 }
     var editorAnnotationCount: Int { editorHistory?.current.annotations.count ?? 0 }
 
-    init(document: PaperlessDocument, state: AppState, onClosed: @escaping (Int) -> Void) {
-        self.paperlessDocument = document
+    init(_ content: Content, state: AppState, onClosed: @escaping (PreviewWindowController) -> Void) {
+        switch content {
+        case .document(let document): paperlessDocument = document
+        case .merged(let pdf): mergedPDF = pdf
+        }
         self.state = state
         self.onClosed = onClosed
 
@@ -363,13 +395,13 @@ final class PreviewWindowController: NSWindowController,
         // X3: Strictly an independent macOS window — never tabbed or attached to the main window.
         window.tabbingMode = .disallowed
         window.collectionBehavior = [.fullScreenPrimary]
-        window.title = document.displayTitle // still used by the Window menu, Dock and Mission Control
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.minSize = Self.readingSize
         window.isReleasedWhenClosed = false
 
         super.init(window: window)
+        window.title = displayTitle // still used by the Window menu, Dock and Mission Control
         window.delegate = self
 
         window.onZoomIn = { [weak self] in self?.zoomIn() }
@@ -409,7 +441,7 @@ final class PreviewWindowController: NSWindowController,
     @objc func saveDocumentAction() {
         guard canSave else { return }
         pdfView.commitText()
-        if hasSplits {
+        if hasSplits || mergedPDF != nil {
             showSaveSheet()
         } else {
             saveAsNewVersion()
@@ -451,12 +483,19 @@ final class PreviewWindowController: NSWindowController,
         // Without a login the server takes nothing; the work is not lost if it goes into a file.
         let isExpired = state.isSessionExpired
         var question = ConfirmDialog.Question(
-            title: "Änderungen an „\(paperlessDocument.displayTitle)“ sichern?",
+            title: "Änderungen an „\(displayTitle)“ sichern?",
             message: hasSplits
                 ? "Das Dokument hat Trennstellen. Beim Teilen entsteht aus jedem Abschnitt ein eigenes Dokument."
                 : "Gesichert wird als neue Version, das Original bleibt erhalten.",
             confirmTitle: hasSplits ? "Teilen …" : "Sichern", sideTitle: "Verwerfen", icon: .save
         )
+        if mergedPDF != nil {
+            question.title = "„\(displayTitle)“ sichern?"
+            if !hasSplits {
+                question.message = "Das PDF ist noch nicht im Archiv. Wenn du es nicht sicherst, ist es weg."
+                question.confirmTitle = "Sichern …"
+            }
+        }
         if isExpired {
             question.message = "Die Anmeldung ist abgelaufen, auf dem Server lässt sich gerade nichts sichern."
                 + (hasSplits ? " In der Datei stehen alle Seiten zusammen, ohne die Trennstellen." : "")
@@ -466,7 +505,7 @@ final class PreviewWindowController: NSWindowController,
         case .confirm:
             if isExpired {
                 saveAsFile(completion: completion)
-            } else if hasSplits {
+            } else if hasSplits || mergedPDF != nil {
                 completion(false)
                 showSaveSheet()
             } else {
@@ -497,7 +536,7 @@ final class PreviewWindowController: NSWindowController,
         }
         switch ConfirmDialog.askAndWait(ConfirmDialog.Question(
             title: "Der Server verarbeitet die neue Version noch",
-            message: "Erst danach sind deine Änderungen an „\(paperlessDocument.displayTitle)“ sicher. Schlägt es fehl, "
+            message: "Erst danach sind deine Änderungen an „\(displayTitle)“ sicher. Schlägt es fehl, "
                 + "kannst du sie nur in diesem Fenster noch einmal sichern.",
             confirmTitle: "Warten", sideTitle: "Nicht warten", icon: .clock
         ), in: window) {
@@ -700,8 +739,13 @@ final class PreviewWindowController: NSWindowController,
 
     func splitForDemo(deleteOriginal: Bool) {
         uploadNewDocuments(PDFEditorNewDocumentOptions(
-            baseTitle: paperlessDocument.displayTitle, copyMetadata: true, deleteOriginal: deleteOriginal
+            baseTitle: displayTitle, detailsID: paperlessDocument?.id, deleteOriginal: deleteOriginal
         ))
+    }
+
+    /// What says that the PDF is only here, and the way to a document.
+    var demoOnlyHere: (isShown: Bool, canSave: Bool, title: String) {
+        (onlyHereLabel?.isHidden == false && saveDocumentButton?.isHidden == false, canSave, titleLabel.stringValue)
     }
 
     /// Which view gets a click on a point of a page, for messages of the runtime checks.
@@ -788,7 +832,7 @@ final class PreviewWindowController: NSWindowController,
 
     func windowWillClose(_ notification: Notification) {
         clearResources()
-        onClosed(paperlessDocument.id)
+        onClosed(self)
     }
 
     // MARK: - Main UI Setup (Read Mode)
@@ -930,6 +974,7 @@ final class PreviewWindowController: NSWindowController,
         editToggleButton.isEnabled = false
         editToggleButton.translatesAutoresizingMaskIntoConstraints = false
         rightToolbarStack.addArrangedSubview(editToggleButton)
+        if mergedPDF != nil { setupOnlyHereControls() }
 
         // Body container holding optional left page sidebar + main viewer area
         bodyContainer.wantsLayer = true
@@ -1106,6 +1151,40 @@ final class PreviewWindowController: NSWindowController,
         updatePageAndZoomStatus()
     }
 
+    /// Says at the title that there is no document yet, and offers to make one.
+    private func setupOnlyHereControls() {
+        let label = NSTextField(labelWithString: "Nicht im Archiv")
+        label.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        label.textColor = RedesignTheme.textSecondary
+        label.toolTip = "Dieses PDF gibt es nur in diesem Fenster. Ein Dokument wird erst daraus, wenn du es sicherst."
+        label.translatesAutoresizingMaskIntoConstraints = false
+        toolbarView.addSubview(label)
+        onlyHereLabel = label
+
+        let button = PillTextButton(title: "Als Dokument sichern …", style: .primary, height: 32)
+        button.toolTip = "Als neues Dokument ins Archiv (⌘S)"
+        button.isEnabled = false
+        button.onClick = { [weak self] in self?.saveDocumentAction() }
+        button.translatesAutoresizingMaskIntoConstraints = false
+        rightToolbarStack.insertArrangedSubview(button, at: 0)
+        saveDocumentButton = button
+
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: rightToolbarStack.leadingAnchor, constant: -12),
+            label.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            button.heightAnchor.constraint(equalToConstant: 32)
+        ])
+    }
+
+    /// The title and what belongs to it make room for the tools.
+    private func showTitleBar(_ isShown: Bool) {
+        printButton.isHidden = !isShown
+        titleLabel.isHidden = !isShown
+        onlyHereLabel?.isHidden = !isShown
+        saveDocumentButton?.isHidden = !isShown
+    }
+
     // MARK: - Reading
 
     /// With less room the page would be too narrow next to a table of contents.
@@ -1202,9 +1281,12 @@ final class PreviewWindowController: NSWindowController,
         arrive()
     }
 
+    /// Only documents have one.
+    private var readingBookmark: ReadingBookmark? { paperlessDocument.flatMap { state.reading.bookmark(for: $0.id) } }
+
     /// Goes to the page where reading stopped, and from here on every page is noted.
     private func beginReading(_ document: PDFDocument) {
-        let mark = state.reading.bookmark(for: paperlessDocument.id)
+        let mark = readingBookmark
         let start = mark?.startPage(of: document.pageCount)
         // The pages get their size first, which would move them again.
         rootView.layoutSubtreeIfNeeded()
@@ -1305,6 +1387,7 @@ final class PreviewWindowController: NSWindowController,
         toolbar.onSave = { [weak self] in self?.saveDocumentAction() }
         toolbar.onSaveWithName = { [weak self] in self?.askForVersionName() }
         toolbar.onSaveAsNew = { [weak self] in self?.showSaveSheet() }
+        toolbar.onSaveAsFile = { [weak self] in self?.exportPDF() }
         editorToolbar = toolbar
 
         // 2. Left Page Thumbnail Sidebar (Select All · Rotate · Reorder · Split · Delete + Drag-Drop List)
@@ -1574,7 +1657,9 @@ final class PreviewWindowController: NSWindowController,
     // MARK: - Edit Mode Lifecycle
 
     @objc private func editToggleClicked() {
-        if isInEditMode {
+        if isInEditMode, mergedPDF != nil, !hasSplits {
+            keepChanges()
+        } else if isInEditMode {
             resolveChanges { [weak self] isResolved in
                 if isResolved, self?.isInEditMode == true { self?.leaveEditMode() }
             }
@@ -1596,8 +1681,7 @@ final class PreviewWindowController: NSWindowController,
         editToggleButton.toolTip = "Bearbeiten beenden"
         editToggleButton.setAccessibilityLabel("Bearbeiten beenden")
         makeRoomForEditor()
-        printButton.isHidden = true
-        titleLabel.isHidden = true
+        showTitleBar(false)
         showEditorToolbar()
         editorSidebarView.isHidden = false
         editorSidebarWidthConstraint?.constant = Self.editorSidebarWidth
@@ -1622,8 +1706,8 @@ final class PreviewWindowController: NSWindowController,
 
     private func showTitle() {
         for label in [titleLabel, sidebarTitleLabel].compactMap({ $0 }) {
-            label.setText(paperlessDocument.displayTitle)
-            label.toolTip = paperlessDocument.displayTitle
+            label.setText(displayTitle)
+            label.toolTip = displayTitle
         }
     }
 
@@ -1654,7 +1738,9 @@ final class PreviewWindowController: NSWindowController,
         pdfView.selectAnnotation(nil)
 
         let rotations = (0..<source.pageCount).map { source.page(at: $0)?.rotation ?? 0 }
-        editorHistory = PDFEditorHistory(initial: PDFEditorSnapshot(arrangement: PageArrangement(rotations: rotations)))
+        let snapshot = PDFEditorSnapshot(arrangement: PageArrangement(rotations: rotations))
+        openedSnapshot = snapshot
+        editorHistory = PDFEditorHistory(initial: snapshot)
         let editorDocument = PDFEditorDocument(source: source)
         self.editorDocument = editorDocument
         pageWorker = PDFPageWorker(source: openedSource, pageCount: source.pageCount)
@@ -1668,6 +1754,37 @@ final class PreviewWindowController: NSWindowController,
         updateEditedState()
     }
 
+    /// There is no document that could get a new version, so nothing has to be asked: the PDF in this window
+    /// becomes what was made of it.
+    private func keepChanges() {
+        pdfView.commitText()
+        guard !isSaving else { return }
+        guard let snapshot = editorHistory?.current, snapshot != openedSnapshot, let worker = pageWorker else {
+            return leaveEditMode()
+        }
+        // It may already be in a file as it is.
+        let isUnsaved = hasUnsavedChanges
+        setSaving(true, Self.isMakingPDF)
+        worker.makeData(for: snapshot) { [weak self] files in
+            Self.loaderQueue.async { [weak self] in
+                let changed = files?.first.flatMap { PDFDocument(data: $0) }
+                let contents = changed?.outlineEntries() ?? []
+                DispatchQueue.main.async {
+                    guard let self = self, !self.isCleared else { return }
+                    guard let data = files?.first, let pdf = changed, pdf.pageCount > 0 else {
+                        return self.finishSaving(error: "Das PDF konnte nicht erzeugt werden.")
+                    }
+                    self.originalPDFDocument = pdf
+                    self.openedSource = .data(data)
+                    self.showOutline(contents)
+                    self.isWorthSaving = isUnsaved
+                    self.leaveEditMode()
+                    self.finishSaving()
+                }
+            }
+        }
+    }
+
     private func leaveEditMode() {
         let index = currentPageIndex
         isRearranging = true
@@ -1677,16 +1794,16 @@ final class PreviewWindowController: NSWindowController,
         previewCache.removeAllObjects()
         pageWorker = nil
         editorHistory = nil
+        openedSnapshot = nil
         editorDocument = nil
         interruptedUpload = nil
         saveStatus = nil
-        window?.isDocumentEdited = false
+        window?.isDocumentEdited = isWorthSaving
         window?.minSize = Self.readingSize
 
         // Out of the window with it: it would keep the window as wide as the tools need.
         editorToolbar?.removeFromSuperview()
-        printButton.isHidden = false
-        titleLabel.isHidden = false
+        showTitleBar(true)
         editorSidebarView.isHidden = true
         editorSidebarWidthConstraint?.constant = 0
         editToggleButton.image = VectorIcons.icon(.edit, size: 13.5, template: true)
@@ -2019,7 +2136,7 @@ final class PreviewWindowController: NSWindowController,
             tool: pdfView.activeTool, color: style.color, textSize: style.size,
             hasSelection: pdfView.selectedAnnotationID != nil, canUndo: canUndo, canRedo: canRedo,
             canEdit: !isSaving, canSave: hasSomethingToSave, canSaveAsNew: !isSaving && sentVersion == nil,
-            partCount: partCount, status: saveStatus ?? processingStatus
+            partCount: partCount, isOnlyHere: mergedPDF != nil, status: saveStatus ?? processingStatus
         ))
     }
 
@@ -2060,7 +2177,7 @@ final class PreviewWindowController: NSWindowController,
     /// `completion` gets `true` only after the server has made the version the current file.
     private func saveAsNewVersion(label: String = "", replacingNewer: Bool = false, completion: ((Bool) -> Void)? = nil) {
         pdfView.commitText()
-        guard !isSaving, let worker = pageWorker, let snapshot = editorHistory?.current,
+        guard !isSaving, let document = paperlessDocument, let worker = pageWorker, let snapshot = editorHistory?.current,
               !snapshot.arrangement.hasSplits else {
             completion?(false)
             return
@@ -2104,9 +2221,9 @@ final class PreviewWindowController: NSWindowController,
             self.setSaving(true, Self.isUploading())
             let version = SentVersion(data: data, replacesNewer: replacingNewer)
             self.state.uploadDocumentVersion(
-                documentId: self.paperlessDocument.id,
+                documentId: document.id,
                 data: data,
-                fileName: FilenameBuilder.suggestedFilename(for: self.paperlessDocument),
+                fileName: FilenameBuilder.suggestedFilename(for: document),
                 mimeType: "application/pdf",
                 versionLabel: label.isEmpty ? "Bearbeitet" : label,
                 pageCount: snapshot.arrangement.pages.count,
@@ -2219,16 +2336,42 @@ final class PreviewWindowController: NSWindowController,
         waiting.forEach { $0(isSaved) }
     }
 
+    /// One PDF for each part, with all changes. While nothing is edited, it is the one that is open.
+    private func makeFiles(of snapshot: PDFEditorSnapshot?, completion: @escaping ([Data]?) -> Void) {
+        if let snapshot = snapshot, let worker = pageWorker {
+            worker.makeData(for: snapshot, completion: completion)
+        } else if case .data(let data)? = openedSource {
+            completion([data])
+        } else {
+            completion(nil)
+        }
+    }
+
+    /// Writes the PDF that is only here into a file, as it looks right now.
+    func exportPDF() {
+        pdfView.commitText()
+        guard mergedPDF != nil, canExport else { return }
+        saveAsFile { _ in }
+    }
+
     /// The way out while the server does not take the changes. The document itself stays as it is there.
     private func saveAsFile(completion: @escaping (Bool) -> Void) {
-        guard !isSaving, let window = window, let worker = pageWorker, var snapshot = editorHistory?.current else {
+        guard !isSaving, let window = window, isInEditMode || mergedPDF != nil else {
             completion(false)
             return
         }
-        snapshot.arrangement.clearSplits()
-        let name = FilenameBuilder.suggestedFilename(for: paperlessDocument) as NSString
+        let snapshot = editorHistory.map { history -> PDFEditorSnapshot in
+            var whole = history.current
+            whole.arrangement.clearSplits()
+            return whole
+        }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(name.deletingPathExtension) (bearbeitet).pdf"
+        if let document = paperlessDocument {
+            let name = FilenameBuilder.suggestedFilename(for: document) as NSString
+            panel.nameFieldStringValue = "\(name.deletingPathExtension) (bearbeitet).pdf"
+        } else if let merge = mergedPDF?.merge {
+            panel.nameFieldStringValue = merge.fileName
+        }
         panel.allowedFileTypes = ["pdf"]
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { [weak self] response in
@@ -2237,7 +2380,7 @@ final class PreviewWindowController: NSWindowController,
                 return
             }
             self.setSaving(true, Self.isMakingPDF)
-            worker.makeData(for: snapshot) { files in
+            self.makeFiles(of: snapshot) { files in
                 // A network drive may take its time.
                 DispatchQueue.global(qos: .userInitiated).async {
                     let written = Result { () throws -> Void in
@@ -2251,6 +2394,7 @@ final class PreviewWindowController: NSWindowController,
                         }
                         switch written {
                         case .success:
+                            if self.mergedPDF != nil { self.noteFile(with: snapshot) }
                             self.finishSaving(PDFEditorToolbarView.Status(text: "Datei gesichert", detail: "Als Datei gesichert"))
                             completion(true)
                         case .failure(let error):
@@ -2263,23 +2407,63 @@ final class PreviewWindowController: NSWindowController,
         }
     }
 
+    /// What is only here is in a file now, so it is not lost with this window.
+    private func noteFile(with snapshot: PDFEditorSnapshot?) {
+        isWorthSaving = false
+        if let snapshot = snapshot {
+            editorHistory?.markSent(snapshot)
+            editorHistory?.finishSending(isSaved: true)
+        }
+        updateEditedState()
+        // While editing, the toolbar says it.
+        if !isInEditMode { state.showToast("Als Datei gesichert.") }
+    }
+
     @objc private func showSaveSheet() {
         pdfView.commitText()
-        guard !isSaving, let window = window, window.attachedSheet == nil,
-              sentVersion == nil, let partCount = editorHistory?.current.arrangement.splitPartCount else { return }
-        let title = paperlessDocument.displayTitle
-        let sheet = PDFEditorSaveSheetController(
-            defaultTitle: partCount > 1 ? title : "\(title) (bearbeitet)",
-            splitPartCount: partCount,
-            previous: interruptedUpload?.snapshot == editorHistory?.current ? interruptedUpload?.options : nil,
-            onConfirm: { [weak self] options in self?.uploadNewDocuments(options) }
-        )
+        guard !isSaving, let window = window, window.attachedSheet == nil, sentVersion == nil else { return }
+        let partCount = editorSplitPartCount
+        let sheet: DialogController
+        if let merge = mergedPDF?.merge {
+            sheet = MergedPDFSaveSheetController(merge, splitPartCount: partCount) { [weak self] in self?.saveMerged($0) }
+        } else if let document = paperlessDocument, isInEditMode {
+            let title = document.displayTitle
+            sheet = PDFEditorSaveSheetController(
+                documentID: document.id,
+                defaultTitle: partCount > 1 ? title : "\(title) (bearbeitet)",
+                splitPartCount: partCount,
+                previous: interruptedUpload?.snapshot == editorHistory?.current ? interruptedUpload?.options : nil,
+                onConfirm: { [weak self] options in self?.uploadNewDocuments(options) }
+            )
+        } else {
+            return
+        }
         activeSaveSheet = sheet
         sheet.present(from: window) { [weak self] in self?.activeSaveSheet = nil }
     }
 
+    /// What was entered is suggested again if it does not work.
+    private func saveMerged(_ merge: DocumentMerge) {
+        guard !isSaving, mergedPDF != nil else { return }
+        mergedPDF?.merge = merge
+        window?.title = displayTitle
+        showTitle()
+        // From now on it must not get lost without a word.
+        isWorthSaving = true
+        updateEditedState()
+        uploadNewDocuments(PDFEditorNewDocumentOptions(
+            baseTitle: merge.title, detailsID: merge.detailsID, deleteOriginal: merge.deletesOriginals
+        ))
+    }
+
+    /// For the end of a message about what went wrong.
+    private var whatIsLeft: String {
+        mergedPDF == nil ? "Das Original ist unverändert." : "Das PDF ist noch in diesem Fenster."
+    }
+
     private func uploadNewDocuments(_ options: PDFEditorNewDocumentOptions) {
-        guard !isSaving, sentVersion == nil, let worker = pageWorker, let snapshot = editorHistory?.current else { return }
+        guard !isSaving, sentVersion == nil, isInEditMode || mergedPDF != nil else { return }
+        let snapshot = editorHistory?.current
         var finished: [String] = []
         if let interrupted = interruptedUpload, interrupted.snapshot == snapshot, interrupted.options == options {
             finished = interrupted.taskIds
@@ -2287,7 +2471,7 @@ final class PreviewWindowController: NSWindowController,
         interruptedUpload = nil
         setSaving(true, Self.isMakingPDF)
         func upload(detailsOf document: PaperlessDocument?) {
-            worker.makeData(for: snapshot) { [weak self] files in
+            makeFiles(of: snapshot) { [weak self] files in
                 guard let self = self, !self.isCleared else { return }
                 guard let files = files else {
                     self.finishSaving(error: "Das PDF konnte nicht erzeugt werden.")
@@ -2298,32 +2482,36 @@ final class PreviewWindowController: NSWindowController,
                 )
             }
         }
-        guard options.copyMetadata else { return upload(detailsOf: nil) }
+        guard let detailsID = options.detailsID else { return upload(detailsOf: nil) }
         // This window may have been open for long, and a list entry says nothing about own fields.
-        state.fetchFullDocument(id: paperlessDocument.id) { [weak self] result in
+        state.fetchFullDocument(id: detailsID) { [weak self] result in
             guard let self = self, !self.isCleared else { return }
             switch result {
             case .success(let document): upload(detailsOf: document)
             case .failure(let error):
-                self.finishSaving(error: "Die Metadaten ließen sich nicht laden: \(error.userMessage)\n\nDas Original ist unverändert.")
+                self.finishSaving(error: "Die Metadaten ließen sich nicht laden: \(error.userMessage)\n\n\(self.whatIsLeft)")
             }
         }
     }
 
     /// One part after the other, so that the documents keep their order and a failure is clear.
     private func uploadPart(
-        _ index: Int, of files: [Data], detailsOf document: PaperlessDocument?, snapshot: PDFEditorSnapshot,
+        _ index: Int, of files: [Data], detailsOf document: PaperlessDocument?, snapshot: PDFEditorSnapshot?,
         options: PDFEditorNewDocumentOptions, taskIds: [String]
     ) {
         guard index < files.count else {
-            finishNewDocuments(options: options, archiveNumber: document?.archiveSerialNumber, taskIds: taskIds)
+            if mergedPDF == nil {
+                finishNewDocuments(options: options, archiveNumber: document?.archiveSerialNumber, taskIds: taskIds)
+            } else {
+                finishMerged(detailsOf: document, taskIds: taskIds)
+            }
             return
         }
         let isSplit = files.count > 1
         setSaving(true, Self.isUploading(part: index + 1, of: files.count))
 
         let title = isSplit ? "\(options.baseTitle) – Teil \(index + 1)" : options.baseTitle
-        let name = FilenameBuilder.sanitize(title)
+        let name = FilenameBuilder.sanitize(isSplit ? title : mergedPDF?.merge.fileName ?? title)
         let fields = document.map { PostDocumentFields(title: title, detailsOf: $0) } ?? PostDocumentFields(title: title)
 
         state.uploadFileData(
@@ -2331,7 +2519,7 @@ final class PreviewWindowController: NSWindowController,
             fileName: name.lowercased().hasSuffix(".pdf") ? name : "\(name).pdf",
             mimeType: "application/pdf",
             fields: fields,
-            pageCount: snapshot.arrangement.splitParts()[index].count
+            pageCount: snapshot?.arrangement.splitParts()[index].count ?? originalPDFDocument?.pageCount
         ) { [weak self] result in
             guard let self = self, !self.isCleared else { return }
             switch result {
@@ -2344,16 +2532,26 @@ final class PreviewWindowController: NSWindowController,
                 let done = index > 0
                     ? "\n\n\(index) von \(files.count) Teilen sind schon hochgeladen. Ein neuer Versuch macht mit Teil \(index + 1) weiter."
                     : ""
-                self.finishSaving(error: "\(error.userMessage)\(done)\n\nDas Original ist unverändert.")
+                self.finishSaving(error: "\(error.userMessage)\(done)\n\n\(self.whatIsLeft)")
             }
         }
+    }
+
+    /// Now it is a document, or several. The rest goes on without this window.
+    private func finishMerged(detailsOf document: PaperlessDocument?, taskIds: [String]) {
+        guard var pdf = mergedPDF else { return }
+        // Lists may leave out the archive number.
+        if let document = document { pdf.merge.complete(with: document) }
+        isWorthSaving = false
+        state.finishMerge(pdf.merge, mark: pdf.mark, taskIDs: taskIds)
+        close()
     }
 
     private func finishNewDocuments(options: PDFEditorNewDocumentOptions, archiveNumber: Int?, taskIds: [String]) {
         let count = taskIds.count
         let done = count > 1 ? "Dokument in \(count) neue Dokumente geteilt" : "Als neues Dokument gesichert"
         // The new documents were made from the former version, so the newer one exists nowhere else.
-        guard options.deleteOriginal, !hasNewerFile else {
+        guard options.deleteOriginal, !hasNewerFile, let original = paperlessDocument else {
             // This window goes on with the original.
             startEditing(atPage: currentPageIndex)
             finishSaving(
@@ -2367,7 +2565,7 @@ final class PreviewWindowController: NSWindowController,
         // The server may take minutes, so this goes on without the window. Until then the original stays.
         let state = self.state
         state.showToast("\(done). Das Original kommt nach der Verarbeitung in den Papierkorb.")
-        state.deleteOriginal(id: paperlessDocument.id, archiveNumber: archiveNumber, after: taskIds) { [weak state] result in
+        state.deleteOriginal(id: original.id, archiveNumber: archiveNumber, after: taskIds) { [weak state] result in
             switch result {
             case .success:
                 state?.showToast("\(done), Original in den Papierkorb verschoben.")
@@ -2385,6 +2583,8 @@ final class PreviewWindowController: NSWindowController,
     private func setSaving(_ saving: Bool, _ status: PDFEditorToolbarView.Status? = nil) {
         isSaving = saving
         editToggleButton.isEnabled = !saving && isEditablePDF
+        saveDocumentButton?.isEnabled = hasSomethingToSave
+        saveDocumentButton?.setTitle(saving ? "Wird gesichert …" : "Als Dokument sichern …")
         saveStatus = status
         updateEditorToolbarStates()
     }
@@ -2584,7 +2784,7 @@ final class PreviewWindowController: NSWindowController,
 
     /// A new version was uploaded or the document was turned somewhere else in the app.
     @objc private func documentFileDidChange(_ notification: Notification) {
-        guard !isCleared, notification.userInfo?["documentId"] as? Int == paperlessDocument.id,
+        guard !isCleared, let document = paperlessDocument, notification.userInfo?["documentId"] as? Int == document.id,
               notification.userInfo?["origin"] as? UUID != origin else { return }
         newFileArrived()
     }
@@ -2593,7 +2793,7 @@ final class PreviewWindowController: NSWindowController,
         guard !isSaving, !hasUnsavedChanges else {
             hasNewerFile = true
             state.showToast(
-                "Im PDF-Fenster von „\(paperlessDocument.displayTitle)“ sind noch Änderungen an der vorigen Version.", isError: true
+                "Im PDF-Fenster von „\(displayTitle)“ sind noch Änderungen an der vorigen Version.", isError: true
             )
             return
         }
@@ -2632,7 +2832,19 @@ final class PreviewWindowController: NSWindowController,
         editToggleButton.isEnabled = false
         editToggleButton.toolTip = "Dokument wird geladen …"
 
-        DragFileManager.shared.ensureLocalFile(for: paperlessDocument, state: state) { [weak self] result in
+        guard let document = paperlessDocument else {
+            guard let data = mergedPDF?.data else { return }
+            Self.loaderQueue.async { [weak self] in
+                let loaded = PDFDocument(data: data).map { PreviewContent.pdf($0, outline: $0.outlineEntries()) }
+                DispatchQueue.main.async {
+                    guard let self = self, !self.isCleared, self.loadGeneration == generation else { return }
+                    self.openedSource = .data(data)
+                    self.display(loaded ?? .unsupported)
+                }
+            }
+            return
+        }
+        DragFileManager.shared.ensureLocalFile(for: document, state: state) { [weak self] result in
             guard let self = self, !self.isCleared, self.loadGeneration == generation else { return }
             switch result {
             case .failure(let error):
@@ -2678,7 +2890,7 @@ final class PreviewWindowController: NSWindowController,
             statusLabel.isHidden = true
             displayUnlockedPDF(pdfDoc, contents: [], editable: false)
         case .text(let text):
-            state.reading.bookmark(for: paperlessDocument.id)?.open()
+            readingBookmark?.open()
             statusLabel.isHidden = true
             pdfView.isHidden = true
             fallbackScrollView.isHidden = false
@@ -2688,7 +2900,7 @@ final class PreviewWindowController: NSWindowController,
             editToggleButton.toolTip = "Dieses Dateiformat kann nicht bearbeitet werden"
             updatePageAndZoomStatus()
         case .unsupported:
-            state.reading.bookmark(for: paperlessDocument.id)?.open()
+            readingBookmark?.open()
             pdfView.isHidden = true
             statusLabel.isHidden = false
             statusLabel.stringValue = "Vorschau für dieses Dateiformat nicht verfügbar."
@@ -2712,6 +2924,7 @@ final class PreviewWindowController: NSWindowController,
         pdfView.autoScales = true
         beginReading(pdfDoc)
         printButton.isEnabled = true
+        saveDocumentButton?.isEnabled = hasSomethingToSave
 
         editToggleButton.isEnabled = isEditablePDF
         if isEditablePDF {
@@ -2744,6 +2957,7 @@ final class PreviewWindowController: NSWindowController,
 
     private func clearResources() {
         isCleared = true
+        isWorthSaving = false
         stopReading()
         loadGeneration += 1
         cancelSearch()
@@ -2753,6 +2967,7 @@ final class PreviewWindowController: NSWindowController,
         editorDocument = nil
         pageWorker = nil
         editorHistory = nil
+        openedSnapshot = nil
         originalPDFDocument = nil
         openedSource = nil
         interruptedUpload = nil

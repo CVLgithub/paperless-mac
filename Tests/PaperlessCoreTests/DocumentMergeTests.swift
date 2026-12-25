@@ -57,6 +57,22 @@ final class DocumentMergeTests: XCTestCase {
         XCTAssertEqual(DocumentMerge(documents: [document(2, nil)]).title, "Unbenanntes Dokument (zusammengeführt)")
     }
 
+    func testFileIsNamedAfterTheTitleAndStaysShort() {
+        var merge = DocumentMerge(documents: [document(1, "Vertrag"), document(2, nil)])
+        XCTAssertEqual(merge.fileName, "Vertrag (zusammengeführt).pdf")
+        merge.name = "Miete 2024/25: Anlage"
+        XCTAssertEqual(merge.fileName, "Miete 2024_25_ Anlage.pdf")
+        merge.name = String(repeating: "ä", count: 127)
+        XCTAssertEqual(merge.fileName, String(repeating: "ä", count: 60) + ".pdf")
+    }
+
+    func testEveryDocumentCanGiveItsDetails() {
+        let merge = DocumentMerge(documents: [document(2, "Anlage"), document(1, nil)])
+        XCTAssertEqual(merge.detailsChoices, [
+            ChoiceEntry(id: 2, title: "Anlage (#2)"), ChoiceEntry(id: 1, title: "Unbenanntes Dokument (#1)")
+        ])
+    }
+
     func testDetailsComeFromTheChosenDocumentOnly() {
         var merge = DocumentMerge(documents: [document(1, "A", asn: 41), document(2, "B")])
         merge.name = "Neu"

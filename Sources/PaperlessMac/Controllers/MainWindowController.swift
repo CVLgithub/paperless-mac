@@ -2696,7 +2696,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             },
             {
                 check("Escape closes the login", window.attachedSheet == nil)
-                PDFEditorSaveSheetController(defaultTitle: "LA2 Mitschrift", splitPartCount: 3, onConfirm: { _ in }).present(from: window)
+                PDFEditorSaveSheetController(documentID: 0, defaultTitle: "LA2 Mitschrift", splitPartCount: 3, onConfirm: { _ in }).present(from: window)
             },
             {
                 capture(window.attachedSheet, "37g-split-light.png")
@@ -2870,6 +2870,77 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 check("merged document", new?.pageCount == pageCount(of: merged) && new?.tags == merged[1].tags, "\(String(describing: new))")
                 check("originals are gone", !merged.isEmpty && merged.allSatisfy { old in !documents.contains { $0.id == old.id } })
                 check("nothing left to delete", self.state.pendingOriginalDeletions == 0 && !self.state.isSelectionMode)
+            }
+        ]
+
+        // The same, but only opened: there is no document until it is saved in its window.
+        var opened: PreviewWindowController?
+        var documentCount = 0, title = ""
+        steps += [
+            {
+                self.state.setSelectionMode(true)
+                merged = Array(self.state.groupedDocuments.flatMap { $0.documents }.prefix(2))
+                merged.forEach { self.state.toggleDocumentSelection($0.id) }
+                merging = self.bulkActionBar.openMergeDialog()
+            },
+            {}, {}, {},
+            {
+                documentCount = self.state.demoStore.documents.count
+                check("merge can be opened only", merging?.dialog.sideButton?.isEnabled == true && merging?.demoState.isTidy == true)
+                merging?.openForDemo()
+            },
+            {}, {},
+            {
+                opened = PreviewWindowManager.shared.demoOnlyHere
+                opened?.window?.appearance = light
+                check("merge opens in a window", window.attachedSheet == nil && merging?.isShown == false && opened?.hasLoadedPDF == true)
+                check("pages of the opened merge", opened?.editorPageCount == pageCount(of: merged), "\(opened?.editorPageCount ?? 0)")
+                check("no document yet", self.state.demoStore.documents.count == documentCount && opened?.hasUnsavedChanges == false)
+                check("says that it is only here", opened?.demoOnlyHere.isShown == true && opened?.demoOnlyHere.canSave == true)
+                merging = nil
+            },
+            {
+                capture(opened?.window, "41c-merge-opened-light.png")
+                if let other = opened?.window {
+                    let frame = other.frame
+                    other.setFrame(NSRect(origin: frame.origin, size: other.minSize), display: true)
+                    check("bar of the opened merge", opened?.demoReadingButtons.fits == true)
+                    capture(other, "41d-merge-opened-smallest.png")
+                    other.setFrame(frame, display: true)
+                }
+                opened?.enterEditModeForDemo()
+            },
+            {},
+            {
+                check("tools for the opened merge", opened?.isInEditMode == true && opened?.demoToolbarFits == true)
+                opened?.selectPagesForDemo([0])
+                opened?.performDemoPageAction(.delete)
+                capture(opened?.window, "41e-merge-edited-light.png")
+                opened?.toggleEditing()
+            },
+            {}, {},
+            {
+                check("changes stay without a document", opened?.isInEditMode == false && opened?.hasUnsavedChanges == true
+                        && opened?.editorPageCount == pageCount(of: merged) - 1
+                        && self.state.demoStore.documents.count == documentCount, "\(opened?.editorPageCount ?? 0)")
+                title = opened?.demoOnlyHere.title ?? ""
+                opened?.saveDocumentAction()
+            },
+            {
+                capture(opened?.window?.attachedSheet, "41f-merge-save-light.png")
+                press(36, "\r", in: opened?.window?.attachedSheet)
+            },
+            {}, {}, {},
+            {
+                let documents = self.state.demoStore.documents
+                let new = documents.first { $0.title == title }
+                check("opened merge becomes a document", documents.count == documentCount + 1
+                        && new?.pageCount == pageCount(of: merged) - 1, "\(title), \(String(describing: new))")
+                check("its originals stay", merged.allSatisfy { old in documents.contains { $0.id == old.id } })
+                check("its window closes", PreviewWindowManager.shared.demoOnlyHere == nil && opened?.window?.isVisible == false)
+                opened = nil
+                if let id = new?.id { self.state.deleteDocument(id: id, isUndoable: false) { _ in } }
+                self.state.endSelection()
             }
         ]
         steps += importer.demoSteps(
