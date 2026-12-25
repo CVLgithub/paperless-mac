@@ -2,8 +2,6 @@
 
 Eine native macOS-App in Swift (**AppKit + PDFKit**) für **Paperless-ngx (API v10)** und das **Paperless-Redesign inkl. Studium-Integration**, gezielt entwickelt für **macOS Catalina 10.15 (Intel `x86_64`)** und neuer – ohne SwiftUI, ohne Swift Concurrency (`libswift_Concurrency`) und ohne macOS-11+-Pflicht-APIs.
 
-> **Branch-Hinweis:** Der ursprüngliche schreibgeschützte Nur-Lesen-Prototyp bleibt unverändert auf `main`. Dieser Branch (`feat/full-app-catalina`) enthält den vollständigen schreibfähigen Funktionsausbau.
-
 ## Enthaltene Funktionen
 
 ### Paperless-API v10 & Sicherheit
@@ -98,7 +96,7 @@ Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst d
 - `Esc` — Vorschau, Detailansicht oder Auswahlmodus schließen
 
 ## Download & erster Start (Gatekeeper-Hinweis)
-1. Öffne im GitHub-Repository den Reiter **Actions** → wähle den neuesten grünen **Build & Test macOS 10.15 PaperlessMac**-Lauf auf dem Branch `feat/full-app-catalina` → lade das Artefakt **`PaperlessMac-macos10.15-x86_64`** herunter.
+1. Öffne im GitHub-Repository die [neueste Veröffentlichung](https://github.com/CVLgithub/paperless-mac/releases/latest) und lade die ZIP-Datei **`PaperlessMac-v…-macos10.15-x86_64.zip`** herunter.
 2. Entpacke die ZIP-Datei (darin liegt **`PaperlessMac.app`**) und ziehe die App bei Bedarf in `/Programme`.
 3. Da die App ohne Apple-Developer-ID **ad-hoc signiert** ist, beim ersten Start Gatekeeper freigeben:
    - **Variante A (Finder):** **Rechtsklick** auf `PaperlessMac.app` → **Öffnen** → im Dialog erneut **Öffnen** bestätigen.
