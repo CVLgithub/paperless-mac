@@ -27,8 +27,8 @@ swift "${ROOT_DIR}/scripts/generate_icon.swift" "${ICONSET_DIR}"
 iconutil -c icns "${ICONSET_DIR}" -o "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 rm -rf "${ICONSET_DIR}"
 
-APP_VERSION="${APP_VERSION:-1.0.2}"
-APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-7}"
+APP_VERSION="${APP_VERSION:-1.0.3}"
+APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-8}"
 
 # Sparkle brings the updates. Its XPC services are only for apps in a sandbox, the headers only for building.
 FRAMEWORK="${APP_BUNDLE}/Contents/Frameworks/Sparkle.framework"
