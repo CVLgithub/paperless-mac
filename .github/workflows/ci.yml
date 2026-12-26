@@ -96,6 +96,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check that the release key fits the app
+        # Pull requests from forks do not get the secret.
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          PUBLIC_KEY="$(sed -n 's/^UPDATE_PUBLIC_KEY="\(.*\)"$/\1/p' scripts/package_app.sh)"
+          swift scripts/update_key.swift matches "${PUBLIC_KEY}"
+
       - name: Build and package
         run: |
           sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
