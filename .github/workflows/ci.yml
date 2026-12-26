@@ -86,3 +86,21 @@ jobs:
           path: demo-screenshots/*.png
           retention-days: 14
           if-no-files-found: ignore
+
+  update-test:
+    name: Let the app update itself
+    runs-on: macos-15
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and package
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          swift build -c release --arch x86_64 --product PaperlessMac
+          ./scripts/package_app.sh .build/x86_64-apple-macosx/release/PaperlessMac
+
+      - name: Update from a server on the runner
+        run: ./scripts/test_update.sh

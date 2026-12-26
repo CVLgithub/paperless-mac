@@ -23,6 +23,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check that the update can be signed and described
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${SPARKLE_PRIVATE_KEY}" ]]; then
+            echo "::error::The secret SPARKLE_PRIVATE_KEY is missing; installed apps could not check the update."
+            exit 1
+          fi
+          if [[ ! -s "docs/releases/${GITHUB_REF_NAME}.md" ]]; then
+            echo "::error::docs/releases/${GITHUB_REF_NAME}.md is missing; the app shows it before an update."
+            exit 1
+          fi
+
       - name: Reject APIs newer than macOS 10.15
         run: python3 scripts/check_catalina.py
 
@@ -72,6 +86,28 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      - name: Sign the update and list it for installed apps
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          TAG: ${{ steps.package.outputs.tag }}
+        run: |
+          SITE="https://github.com/${GITHUB_REPOSITORY}/releases"
+          PREVIOUS=()
+          STATUS="$(curl -sL -o previous.xml -w '%{http_code}' "${SITE}/latest/download/appcast.xml")"
+          case "${STATUS}" in
+            200) PREVIOUS=(--previous previous.xml) ;;
+            404) echo "No earlier release with updates." ;;
+            *) echo "::error::The list of the newest release could not be loaded (${STATUS})."; exit 1 ;;
+          esac
+          python3 scripts/make_appcast.py \
+            --app dist/PaperlessMac.app \
+            --zip "dist/PaperlessMac-${TAG}-macos10.15-x86_64.zip" \
+            --url "${SITE}/download/${TAG}/PaperlessMac-${TAG}-macos10.15-x86_64.zip" \
+            --notes "docs/releases/${TAG}.md" \
+            ${PREVIOUS[@]+"${PREVIOUS[@]}"} \
+            --output dist/appcast.xml
+
       - name: Publish GitHub Release
         if: ${{ github.ref_type == 'tag' }}
         env:
@@ -84,7 +120,9 @@ jobs:
           SHA_VALUE="$(awk '{print $1}' "${RELEASE_SHA}")"
 
           NOTES=$(cat <<EOF
-          ## PaperlessMac ${TAG}
+          $(cat "docs/releases/${TAG}.md")
+
+          ### Technische Angaben
 
           - **Zielplattform:** macOS 10.15 Catalina oder neuer (\`x86_64\`)
           - **App-Version:** \`${VERSION}\`
@@ -95,9 +133,9 @@ jobs:
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release edit "${TAG}" --title "PaperlessMac ${TAG}" --notes "${NOTES}"
-            gh release upload "${TAG}" "${RELEASE_ZIP}" "${RELEASE_SHA}" --clobber
+            gh release upload "${TAG}" "${RELEASE_ZIP}" "${RELEASE_SHA}" dist/appcast.xml --clobber
           else
-            gh release create "${TAG}" "${RELEASE_ZIP}" "${RELEASE_SHA}" \
+            gh release create "${TAG}" "${RELEASE_ZIP}" "${RELEASE_SHA}" dist/appcast.xml \
               --title "PaperlessMac ${TAG}" \
               --notes "${NOTES}"
           fi

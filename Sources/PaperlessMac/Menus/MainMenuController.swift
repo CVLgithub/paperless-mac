@@ -116,7 +116,12 @@ final class MainMenuController {
         hideOthers.keyEquivalentModifierMask = [.command, .option]
 
         return NSMenu(title: "Paperless", groups: [
-            [CommandItem("Über Paperless für macOS") { [unowned self] in self.showAbout() }],
+            [
+                CommandItem("Über Paperless für macOS") { [unowned self] in self.showAbout() },
+                CommandItem("Nach Updates suchen…", when: { AppUpdater.shared.isAvailable }, run: {
+                    AppUpdater.shared.check()
+                })
+            ],
             [
                 CommandItem("Einstellungen…", key: ",", when: { [unowned self] in self.isFree }, run: { [unowned self] in
                     self.window()?.go(to: .settings)

@@ -30,6 +30,26 @@ rm -rf "${ICONSET_DIR}"
 APP_VERSION="${APP_VERSION:-1.0.2}"
 APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-7}"
 
+# Sparkle brings the updates. Its XPC services are only for apps in a sandbox, the headers only for building.
+FRAMEWORK="${APP_BUNDLE}/Contents/Frameworks/Sparkle.framework"
+BUILT_FRAMEWORK="$(dirname "${BINARY_PATH}")/Sparkle.framework"
+if [[ ! -d "${BUILT_FRAMEWORK}" ]]; then
+  echo "ERROR: Sparkle.framework not found next to the binary" >&2
+  exit 1
+fi
+mkdir -p "${APP_BUNDLE}/Contents/Frameworks"
+ditto --arch x86_64 "${BUILT_FRAMEWORK}" "${FRAMEWORK}"
+for part in XPCServices Headers PrivateHeaders Modules; do
+  rm -rf "${FRAMEWORK:?}/${part}" "${FRAMEWORK:?}/Versions/B/${part}"
+done
+SPARKLE_LICENSE="$(find "${ROOT_DIR}/.build/artifacts" -path "*/Sparkle/LICENSE" | head -1)"
+cp "${SPARKLE_LICENSE}" "${APP_BUNDLE}/Contents/Resources/Sparkle-LICENSE.txt"
+
+# The public half of the key that signs updates. The app only takes what the private half has signed, so a new key
+# cuts off every installed app: they would need one more update by hand.
+UPDATE_PUBLIC_KEY="T4spkQTj8Y29N4DU+kh3n6DCMjSHSVgyMNSflAbGJO8="
+UPDATE_FEED="https://github.com/CVLgithub/paperless-mac/releases/latest/download/appcast.xml"
+
 # Document types: "Open with" and the Dock. The rank "Alternate" leaves the usual apps the default ones.
 # Services: without the empty context the entry has to be switched on in the system settings first. There is no
 # NSPortName, because AppKit picks the name of the port by itself (see FileImporter.registerService).
@@ -75,6 +95,10 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <string>de.cvl.paperless-mac</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>de</string>
+    </array>
     <key>CFBundleName</key>
     <string>Paperless</string>
     <key>CFBundlePackageType</key>
@@ -128,6 +152,16 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
             </array>
         </dict>
     </array>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUFeedURL</key>
+    <string>${UPDATE_FEED}</string>
+    <key>SUPublicEDKey</key>
+    <string>${UPDATE_PUBLIC_KEY}</string>
+    <key>SURequireSignedFeed</key>
+    <true/>
+    <key>SUVerifyUpdateBeforeExtraction</key>
+    <true/>
     <key>UTImportedTypeDeclarations</key>
     <array>
         <dict>
@@ -173,7 +207,10 @@ EOF
 plutil -lint "${APP_BUNDLE}/Contents/Info.plist"
 
 echo "=== Ad-hoc codesign ==="
-codesign --force --deep --sign - "${APP_BUNDLE}"
+# From the inside out, as every signature covers the ones within.
+for part in "${FRAMEWORK}/Versions/B/Autoupdate" "${FRAMEWORK}/Versions/B/Updater.app" "${FRAMEWORK}" "${APP_BUNDLE}"; do
+  codesign --force --sign - "${part}"
+done
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
 
 echo "=== Verify architecture (lipo -info) ==="
@@ -197,8 +234,13 @@ OTOOL_OUT="$(otool -L "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}")"
 echo "${OTOOL_OUT}"
 
 # Fail if any non-Catalina / unbundled library is referenced
-if echo "${OTOOL_OUT}" | grep -E "libswift_Concurrency|@rpath|/opt/homebrew|/usr/local"; then
+if echo "${OTOOL_OUT}" | grep -v "@rpath/Sparkle.framework/" | grep -E "libswift_Concurrency|@rpath|/opt/homebrew|/usr/local"; then
   echo "ERROR: Binary links against a non-Catalina or non-system library!" >&2
+  exit 1
+fi
+
+if [[ "$(otool -l "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}")" != *"path @executable_path/../Frameworks "* ]]; then
+  echo "ERROR: Binary does not look for frameworks inside the app!" >&2
   exit 1
 fi
 
@@ -207,7 +249,8 @@ if [[ -d "${APP_BUNDLE}/Contents/Frameworks" ]]; then
   while IFS= read -r -d '' lib; do
     echo "Checking embedded library: ${lib}"
     lipo -info "${lib}" | grep -q "x86_64"
-    vtool -show-build "${lib}" | grep -E "minos 10\.(1[0-5]|[0-9])"
+    # Up to 10.13 the line is called "version".
+    vtool -show-build "${lib}" | grep -E "(minos|version) 10\.(1[0-5]|[0-9])(\.|$)"
   done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type f \( -name "*.dylib" -o -perm -111 \) -print0)
 fi
 

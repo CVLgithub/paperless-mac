@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.importer.receive(filesAtStart)
         filesAtStart = []
         controller.importer.registerService()
+        AppUpdater.shared.start()
     }
 
     private func updateStatusItem() {

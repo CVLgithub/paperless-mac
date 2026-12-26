@@ -79,6 +79,7 @@ final class SettingsViewController: NSViewController {
     private let onLogoutRequest: () -> Void
     private let onDemoRequest: () -> Void
     let automaticUploadSettings: AutomaticUploadSettings?
+    private let updateSettings = UpdateSettings()
 
     private let scrollView = OverlayScrollView()
     private let sectionsStack = NSStackView()
@@ -179,6 +180,8 @@ final class SettingsViewController: NSViewController {
         storageRow.setAccessories([clearCacheButton])
         addSection("Speicher auf diesem Mac", rows: [storageRow])
 
+        addSection(UpdateSettings.title, rows: updateSettings.rows)
+
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "–"
         let versionLabel = NSTextField(labelWithString: "Paperless für macOS · Version \(version)")
@@ -192,6 +195,7 @@ final class SettingsViewController: NSViewController {
     func refresh() {
         guard isViewLoaded else { return }
         automaticUploadSettings?.refresh()
+        updateSettings.refresh()
         appearanceControl.update(
             segments: AppearanceMode.allCases.map { PillSegmentedControl<AppearanceMode>.Segment(value: $0, title: $0.title) },
             selected: state.appearanceMode

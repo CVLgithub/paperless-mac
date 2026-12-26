@@ -106,6 +106,15 @@ Paperless liefert Vorschaubilder als WebP, das macOS erst ab Version 11 selbst d
      open /Pfad/zu/PaperlessMac.app
      ```
 
+## Updates
+Die App sucht einmal am Tag bei GitHub nach einer neuen Version ([Sparkle](https://sparkle-project.org) 2.9.6, die letzte Reihe für Catalina). „Installieren“ lädt sie, ersetzt die alte und startet neu. Von Hand geht es über **Paperless → Nach Updates suchen…**, die Schalter stehen unter **Einstellungen → Updates**.
+
+- Dafür muss die App im Ordner **Programme** liegen.
+- Wegen der Ad-hoc-Signatur kann macOS nach einem Update einmal nach dem Schlüsselbund fragen: Mac-Passwort eingeben und **Immer erlauben** wählen.
+- Versionen bis 1.0.2 kennen noch keine Updates und müssen einmal von Hand ersetzt werden.
+
+**Veröffentlichen:** In `scripts/package_app.sh` Version **und** Build-Nummer erhöhen, die Neuerungen in `docs/releases/v<Version>.md` schreiben (die App zeigt sie vor dem Update) und den Tag `v<Version>` pushen. `release.yml` signiert die ZIP-Datei und die Liste `appcast.xml` mit dem Secret `SPARKLE_PRIVATE_KEY`. Geht dieser Schlüssel verloren, müssen alle Nutzer einmal von Hand aktualisieren.
+
 ## Hinweis zu HTTPS & privater CA (`https://paperless.pi`)
 Die App deaktiviert die TLS-Zertifikatsprüfung **nicht**. Wenn dein Paperless-Server ein Zertifikat einer eigenen privaten CA verwendet und dieses noch nicht im macOS-Schlüsselbund hinterlegt ist, importiere das CA-Zertifikat in die **Schlüsselbundverwaltung** (Schlüsselbund *System* → Zertifikat öffnen → *Vertrauen* → *Immer vertrauen*).
 
@@ -113,5 +122,6 @@ Die App deaktiviert die TLS-Zertifikatsprüfung **nicht**. Wenn dein Paperless-S
 Jeder CI-Lauf auf `macos-15` (Xcode 16.4) prüft automatisch:
 - `swift test` für alle `PaperlessCoreTests` (API v10 Read/Write-Mocks, Multipart-Builder, Filterregeln, `DemoStore`, Studium-API-Level-2-Gate, Studium-Logik & `StudiumDemoStore`),
 - `swift build -c release --arch x86_64`,
-- `lipo -info` (`x86_64`), `vtool -show-build` (`minos 10.15`), `otool -L` (ausschließlich Catalina-Systembibliotheken, kein `libswift_Concurrency`), `codesign --verify`,
+- `lipo -info` (`x86_64`), `vtool -show-build` (`minos 10.15`), `otool -L` (nur Catalina-Systembibliotheken und das mitgelieferte Sparkle, kein `libswift_Concurrency`), `codesign --verify`,
+- ein echtes Update der App von einem Server auf dem Runner; veränderte Dateien müssen abgelehnt werden,
 - automatische Demo-UI-Screenshots (ausschließlich mit erfundenen Beispieldaten).
