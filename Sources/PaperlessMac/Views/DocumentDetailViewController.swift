@@ -159,6 +159,9 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     private let detailsStack = NSStackView()
     private let titleEditor = TitleEditorView(width: DocumentDetailViewController.contentWidth)
     private let fileRow = DraggableFileChipView()
+    private let pinOfflineButton = PillIconButton(
+        icon: .pin, title: "Dauerhaft lokal behalten", style: .neutral, height: 26, iconSize: 12
+    )
 
     private let correspondentChoice = ChoiceButton(style: .inline, placeholder: "Keiner", accessibilityLabel: "Korrespondent")
     private let documentTypeChoice = ChoiceButton(style: .inline, placeholder: "Keiner", accessibilityLabel: "Dokumenttyp")
@@ -285,7 +288,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         NotificationCenter.default.addObserver(
             self, selector: #selector(twoPagesDidChange), name: .paperlessTwoPagesDidChange, object: state
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(offlineDidChange), name: .paperlessOfflineDidChange, object: state
+        )
     }
+
+    @objc private func offlineDidChange() { updatePinOfflineButton() }
 
     /// Chosen in this window or in one of the PDF windows.
     @objc private func twoPagesDidChange() { viewer.showsTwoPages = state.showsTwoPages }
@@ -657,7 +665,12 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             self?.updateEditingState()
         }
         add(titleEditor, to: stack, spacingAfter: 2)
-        add(fileRow, to: stack)
+        add(fileRow, to: stack, spacingAfter: 6)
+        pinOfflineButton.isOnGlass = true
+        pinOfflineButton.target = self
+        pinOfflineButton.action = #selector(togglePinOfflineClicked)
+        pinOfflineButton.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(pinOfflineButton)
 
         // Information (D3)
         addDivider()
@@ -1037,6 +1050,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
         draft = initialDraft
 
         updateVersionBanner()
+        updatePinOfflineButton()
         InspectorSection.allCases.forEach(update)
         showStudiumSection(for: document)
         showDraft()
@@ -2251,6 +2265,7 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
             menu.addItem(item)
         }
         add("Im Finder zeigen", .folder, #selector(revealInFinderClicked), isEnabled: canRevealInFinder)
+        add("Dauerhaft lokal behalten", .pin, #selector(togglePinOfflineClicked), isEnabled: currentDocument != nil, isOn: isCurrentDocumentPinnedOffline)
         menu.addItem(.separator())
         add("Archivversion anzeigen", .document, #selector(showArchiveClicked), isEnabled: hasArchiveVersion, isOn: !isShowingOriginal)
         add("Original anzeigen", .files, #selector(showOriginalClicked), isOn: isShowingOriginal)
@@ -2276,6 +2291,37 @@ final class DocumentDetailViewController: NSViewController, NSTextViewDelegate, 
     }
 
     var canRevealInFinder: Bool { loadedLocalFileURL != nil }
+
+    var isCurrentDocumentPinnedOffline: Bool {
+        guard let doc = currentDocument else { return false }
+        return state.isDocumentPinnedOffline(doc.id)
+    }
+
+    @objc private func togglePinOfflineClicked() { togglePinOffline() }
+
+    func togglePinOffline() {
+        guard let doc = currentDocument else { return }
+        state.toggleDocumentPinnedOffline(doc)
+        updatePinOfflineButton()
+    }
+
+    private func updatePinOfflineButton() {
+        guard let doc = currentDocument else {
+            pinOfflineButton.isHidden = true
+            return
+        }
+        pinOfflineButton.isHidden = false
+        let pinned = state.isDocumentPinnedOffline(doc.id)
+        let local = state.isDocumentLocallyAvailable(doc.id)
+        pinOfflineButton.isActiveState = pinned
+        if pinned {
+            pinOfflineButton.setTitle(local ? "Dauerhaft lokal gespeichert" : "Dauerhaft lokal (wird geladen …)")
+            pinOfflineButton.toolTip = "Klicken, um die dauerhafte lokale Speicherung aufzuheben"
+        } else {
+            pinOfflineButton.setTitle("Dauerhaft lokal behalten")
+            pinOfflineButton.toolTip = "Dieses Dokument bleibt auch außerhalb des gewählten Zeitraums lokal verfügbar"
+        }
+    }
 
     @objc private func revealInFinderClicked() { revealInFinder() }
 

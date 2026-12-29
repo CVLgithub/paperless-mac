@@ -449,6 +449,11 @@ final class MainMenuController {
                     $0.showVariant(original: false)
                 }),
                 detailCommand("Original anzeigen", isChecked: { $0.isShowingOriginal }, run: { $0.showVariant(original: true) }),
+                detailCommand(
+                    "Dauerhaft lokal behalten",
+                    isChecked: { $0.isCurrentDocumentPinnedOffline },
+                    run: { $0.togglePinOffline() }
+                ),
                 detailCommand("Erkannten Text anzeigen", run: { $0.openSubpage(.content) }),
                 detailCommand("Datei-Info anzeigen", key: "i", run: { $0.openSubpage(.info) }),
                 detailCommand("Ähnliche Dokumente", run: { $0.showSimilarDocuments() }),

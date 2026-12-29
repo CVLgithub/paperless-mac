@@ -124,6 +124,7 @@ extension Notification.Name {
     static let paperlessSessionDidChange = Notification.Name("de.cvl.paperless-mac.sessionDidChange")
     static let paperlessStudiumDidChange = Notification.Name("de.cvl.paperless-mac.studiumDidChange")
     static let paperlessDocumentFileDidChange = Notification.Name("de.cvl.paperless-mac.documentFileDidChange")
+    static let paperlessOfflineDidChange = Notification.Name("de.cvl.paperless-mac.offlineDidChange")
 }
 
 extension Notification {
@@ -232,6 +233,7 @@ final class AppState {
     private(set) lazy var inbox = InboxWork(state: self)
     private(set) lazy var undo = UndoWork(state: self)
     private(set) lazy var documentActions = DocumentActions(state: self)
+    private(set) lazy var offline = OfflineSyncService(state: self)
 
     // Active Navigation & Filters
     private(set) var destination: SidebarDestination = .allDocuments
@@ -291,6 +293,54 @@ final class AppState {
             preferences.menuBarItemShown = isMenuBarItemShown
             NotificationCenter.default.post(name: .paperlessMenuBarSettingDidChange, object: self)
             notifyChange(.layout)
+        }
+    }
+
+    /// How long documents are kept locally automatically for offline access.
+    var offlineRetention: OfflineRetention {
+        get { preferences.offlineRetention }
+        set {
+            guard newValue != preferences.offlineRetention else { return }
+            preferences.offlineRetention = newValue
+            offline.retentionDidChange(to: newValue)
+            NotificationCenter.default.post(name: .paperlessOfflineDidChange, object: self)
+        }
+    }
+
+    func isDocumentPinnedOffline(_ documentID: Int) -> Bool {
+        offline.isPinned(documentID)
+    }
+
+    func isDocumentLocallyAvailable(_ documentID: Int) -> Bool {
+        offline.isLocallyAvailable(documentID)
+    }
+
+    func setDocumentsPinnedOffline(_ pinned: Bool, documents: [PaperlessDocument]) {
+        guard !documents.isEmpty else { return }
+        offline.setPinned(pinned, documents: documents)
+        if documents.count == 1, let doc = documents.first {
+            showToast(
+                pinned
+                    ? "„\(doc.displayTitle)“ bleibt dauerhaft lokal verfügbar."
+                    : "„\(doc.displayTitle)“ wird nicht mehr dauerhaft lokal behalten."
+            )
+        } else {
+            showToast(
+                pinned
+                    ? "\(documents.count) Dokumente bleiben dauerhaft lokal verfügbar."
+                    : "\(documents.count) Dokumente werden nicht mehr dauerhaft lokal behalten."
+            )
+        }
+    }
+
+    func toggleDocumentPinnedOffline(_ document: PaperlessDocument) {
+        setDocumentsPinnedOffline(!isDocumentPinnedOffline(document.id), documents: [document])
+    }
+
+    func notifyOfflineDidChange(affectsBadges: Bool) {
+        NotificationCenter.default.post(name: .paperlessOfflineDidChange, object: self)
+        if affectsBadges {
+            notifyChange(.badges)
         }
     }
 
@@ -504,6 +554,7 @@ final class AppState {
                 }
             }
         )
+        DragFileManager.shared.offlineProvider = offline
     }
 
     // MARK: - Lookup Helpers
@@ -790,6 +841,7 @@ final class AppState {
         ThumbnailCache.shared.clearMemoryCache()
         isLoading = true
         notifyChange()
+        offline.activateLive(session: snapshotSession ?? newSession)
         loadSnapshot()
         loadInitialServerData()
     }
@@ -827,11 +879,13 @@ final class AppState {
         errorMessage = nil
         resetNavigationHistory()
         reloadDocuments()
+        offline.activateDemo()
         refreshVersionInbox()
         refreshStudiumSummary(dataChanged: true)
     }
 
     func logout() {
+        offline.clearCurrentAccount()
         if let current = session {
             tokenStore.deleteToken(forServer: current.serverURL)
         }
@@ -860,6 +914,7 @@ final class AppState {
         sessionEpoch.advance()
         // Whoever leaves was told that they end.
         apiClient?.cancelUploads()
+        offline.cancelSync()
         initialLoad = nil
         listWaiters = []
         inbox.reset()
@@ -1670,6 +1725,7 @@ final class AppState {
             } else {
                 self?.refreshStudiumSummary(dataChanged: isRefresh)
             }
+            self?.offline.scheduleSync(delay: isSilent ? 4.0 : 2.5)
             answered()
         }
         let loading = LoadSteps([[page], overview, [marks]], patience: 3)
@@ -1879,6 +1935,13 @@ final class AppState {
                     state.loadStudiumBadgesForCurrentDocuments()
                 case .failure(let error):
                     if error == .cancelled { break }
+                    if error.isTemporary, state.documents.isEmpty,
+                       state.destination == .allDocuments, !state.hasActiveFilters {
+                        let cached = state.offline.offlineDocuments()
+                        if !cached.isEmpty {
+                            state.showDocuments(cached, count: cached.count)
+                        }
+                    }
                     state.errorMessage = isSilent ? earlierError : error.userMessage
                 }
                 state.notifyChange()
@@ -2320,6 +2383,7 @@ final class AppState {
                     _ = self.demoStore.moveToTrash(documentId: id)
                     self.undo.finish(ticket)
                     self.reading.removeFromList([id])
+                    self.offline.removeDocuments([id])
                     if self.openDocument?.id == id { self.openDocument = nil }
                     self.selectedDocumentIDs.remove(id)
                     self.refreshDocuments()
@@ -2335,6 +2399,7 @@ final class AppState {
             state.undo.finish(ticket)
             if state.openDocument?.id == id { state.openDocument = nil }
             state.reading.removeFromList([id])
+            state.offline.removeDocuments([id])
             state.listMemory = [:]
             state.takeOffList([id])
             state.countersDidChange()
@@ -2811,6 +2876,7 @@ final class AppState {
                     let res = self.demoStore.bulkDelete(documentIds: ids)
                     self.undo.finish(ticket)
                     self.reading.removeFromList(Set(ids))
+                    self.offline.removeDocuments(Set(ids))
                     self.selectedDocumentIDs.removeAll()
                     self.isSelectionMode = false
                     self.refreshDocuments()
@@ -2945,7 +3011,10 @@ final class AppState {
             }
             completion(result)
         }, onSuccess: { state, answer in
-            if case .delete = action { state.reading.removeFromList(Set(ids)) }
+            if case .delete = action {
+                state.reading.removeFromList(Set(ids))
+                state.offline.removeDocuments(Set(ids))
+            }
             state.follow(action, answer, ids: ids, hidden: hidden, done: done, ticket: ticket)
         }))
     }

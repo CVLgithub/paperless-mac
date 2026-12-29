@@ -688,6 +688,7 @@ private final class DocumentListRowCellView: NSTableCellView {
     /// Most documents have none, so they are created when first needed.
     private var studiumBadge: StudiumBadgeView?
     private var versionBadge: VersionBadgeView?
+    private var pinnedBadge: PinnedOfflineBadgeView?
     private var tagPills: [TagPillView] = []
     private var overflowTagPill: OverflowTagPillView?
     private let typeBadge = NSView()
@@ -844,11 +845,15 @@ private final class DocumentListRowCellView: NSTableCellView {
 
         let showStudium = (studiumBadge?.isHidden == false)
         let showVersion = (versionBadge?.isHidden == false)
+        let showPinned = (pinnedBadge?.isHidden == false)
         let studiumW = showStudium ? (studiumBadge?.measuredWidth ?? 0) : 0
         let versionW = showVersion ? (versionBadge?.measuredWidth ?? 0) : 0
+        let pinnedW = showPinned ? (pinnedBadge?.measuredWidth ?? 0) : 0
         let badgeH = StudiumBadgeView.badgeHeight
 
-        let badgesTotalW = (studiumW > 0 ? 6 + studiumW : 0) + (versionW > 0 ? 5 + versionW : 0)
+        let badgesTotalW = (studiumW > 0 ? 6 + studiumW : 0)
+            + (versionW > 0 ? 5 + versionW : 0)
+            + (pinnedW > 0 ? 5 + pinnedW : 0)
         let maxTitleW = max(60, cols.title.width - badgesTotalW)
         let measuredTitleW = Self.cachedTitleTextWidth(shown?.card.title ?? "")
         let actualTitleW = min(measuredTitleW, maxTitleW)
@@ -865,6 +870,12 @@ private final class DocumentListRowCellView: NSTableCellView {
             badgeX += 5
             let w = min(versionW, max(0, cols.title.maxX - badgeX))
             vBadge.frame = roundedToPixels(NSRect(x: badgeX, y: titleCenterY - badgeH / 2, width: w, height: badgeH))
+            badgeX += w
+        }
+        if showPinned, let pBadge = pinnedBadge {
+            badgeX += 5
+            let w = min(pinnedW, max(0, cols.title.maxX - badgeX))
+            pBadge.frame = roundedToPixels(NSRect(x: badgeX, y: titleCenterY - badgeH / 2, width: w, height: badgeH))
         }
 
         correspondentLabel.isHidden = !hasCorrespondent
@@ -1031,6 +1042,7 @@ private final class DocumentListRowCellView: NSTableCellView {
         }
         if card.badge != oldCard?.badge { showBadge(card.badge) }
         if card.versionBadge != oldCard?.versionBadge { showVersionBadge(card.versionBadge) }
+        if card.isPinnedOffline != oldCard?.isPinnedOffline { showPinnedBadge(card.isPinnedOffline) }
         if card.title != oldCard?.title { titleLabel.stringValue = card.title }
         if card.correspondent != oldCard?.correspondent { correspondentLabel.stringValue = card.correspondent }
         if card.pages != oldCard?.pages { pagesLabel.stringValue = card.pages ?? "" }
@@ -1060,6 +1072,16 @@ private final class DocumentListRowCellView: NSTableCellView {
             cardView.addSubview(badgeView)
         }
         badgeView.configure(badge)
+    }
+
+    private func showPinnedBadge(_ pinned: Bool) {
+        guard pinned || pinnedBadge != nil else { return }
+        let badgeView = pinnedBadge ?? PinnedOfflineBadgeView()
+        if pinnedBadge == nil {
+            pinnedBadge = badgeView
+            cardView.addSubview(badgeView)
+        }
+        badgeView.configure(pinned: pinned)
     }
 
     private func showTags(_ tags: [DocumentCardModel.TagDot]) {

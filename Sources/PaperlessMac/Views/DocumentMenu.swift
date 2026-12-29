@@ -132,11 +132,19 @@ final class DocumentMenu {
     }
 
     private var files: [NSMenuItem] {
+        let allPinned = !targets.documents.isEmpty && targets.documents.allSatisfy { state.isDocumentPinnedOffline($0.id) }
+        let pin = action(
+            "Dauerhaft lokal behalten",
+            image: VectorIcons.icon(.pin, size: 13, template: true),
+            mark: allPinned ? .on : .off
+        ) {
+            self.state.setDocumentsPinnedOffline(!allPinned, documents: self.targets.documents)
+        }
         let link = action(targets.isSeveral ? "Freigabelinks kopieren…" : "Freigabelink kopieren") {
             self.actions.copyShareLinks(for: self.targets, in: self.window)
         }
         link.isEnabled = actions.canCreateShareLinks
-        return [link, action("Teilen…") {
+        return [pin, link, action("Teilen…") {
             if let anchor = self.anchor { self.actions.share(self.targets, from: anchor) }
         }]
     }

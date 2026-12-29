@@ -379,6 +379,17 @@ final class BulkActionBarView: PresentableView {
         let downloadIcon = VectorIcons.icon(.exportFile, size: 13, template: true)
         menu.addItem(makeActionMenuItem(title: "Herunterladen…", image: downloadIcon) { [weak self] in self?.downloadClicked() })
 
+        let selectedDocs = state.selectedDocumentsInListOrder
+        let allPinned = !selectedDocs.isEmpty && selectedDocs.allSatisfy { state.isDocumentPinnedOffline($0.id) }
+        let pinIcon = VectorIcons.icon(.pin, size: 13, template: true)
+        let pinTitle = allPinned ? "Nicht mehr dauerhaft lokal behalten" : "Dauerhaft lokal behalten"
+        menu.addItem(makeActionMenuItem(title: pinTitle, image: pinIcon) { [weak self] in
+            guard let self = self else { return }
+            let docs = self.state.selectedDocumentsInListOrder
+            guard !docs.isEmpty else { return }
+            self.state.setDocumentsPinnedOffline(!allPinned, documents: docs)
+        })
+
         menu.addItem(NSMenuItem.separator())
 
         let rotateIcon = VectorIcons.icon(.rotateRight, size: 13, template: true)

@@ -18,6 +18,7 @@ struct DocumentCardModel: Equatable {
     let tags: [TagDot]
     let badge: StudiumAssignmentBadge?
     let versionBadge: DocumentVersionBadge?
+    let isPinnedOffline: Bool
     let isSelectionMode: Bool
     let isChecked: Bool
 
@@ -35,6 +36,7 @@ struct DocumentCardModel: Equatable {
         }
         badge = state.studiumBadge(for: document.id)
         versionBadge = state.versionBadge(for: document)
+        isPinnedOffline = state.isDocumentPinnedOffline(document.id)
         isSelectionMode = state.isSelectionMode
         isChecked = state.selectedDocumentIDs.contains(document.id)
     }
@@ -396,6 +398,72 @@ final class VersionBadgeView: NSView {
         textLabel.textColor = fg
         iconView.contentTintColor = fg
         unreadDot.layer?.backgroundColor = RedesignTheme.resolveCGColor(RedesignTheme.accentText, for: appearance)
+    }
+}
+
+/// Compact pin badge shown on cards and list rows for documents kept permanently offline.
+final class PinnedOfflineBadgeView: NSView {
+    static let badgeHeight: CGFloat = StudiumBadgeView.badgeHeight
+    static let badgeWidth: CGFloat = StudiumBadgeView.badgeHeight
+    private static let iconSize: CGFloat = 10
+
+    private let iconView = NSImageView()
+    private var isShown = false
+
+    var measuredWidth: CGFloat { isShown ? Self.badgeWidth : 0 }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = Self.badgeHeight / 2
+        layer?.borderWidth = 1
+        isHidden = true
+
+        iconView.image = VectorIcons.icon(.pin, size: Self.iconSize, template: true)
+        addSubview(iconView)
+
+        toolTip = "Dauerhaft lokal gespeichert"
+        setAccessibilityLabel("Dauerhaft lokal gespeichert")
+        applyAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: measuredWidth, height: Self.badgeHeight)
+    }
+
+    func configure(pinned: Bool) {
+        guard pinned != isShown else { return }
+        isShown = pinned
+        isHidden = !pinned
+        needsLayout = true
+        invalidateIntrinsicContentSize()
+    }
+
+    override func layout() {
+        super.layout()
+        iconView.frame = roundedToPixels(NSRect(
+            x: (bounds.width - Self.iconSize) / 2,
+            y: (bounds.height - Self.iconSize) / 2,
+            width: Self.iconSize,
+            height: Self.iconSize
+        ))
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func applyAppearance() {
+        let appearance = effectiveAppearance
+        let bg = RedesignTheme.accentSoft
+        let border = RedesignTheme.accent.faded(0.24)
+        let fg = RedesignTheme.studiumBadgeText
+        layer?.backgroundColor = RedesignTheme.resolveOpaque(bg, over: RedesignTheme.bgSurface, for: appearance)
+        layer?.borderColor = RedesignTheme.resolveCGColor(border, for: appearance)
+        iconView.contentTintColor = fg
     }
 }
 

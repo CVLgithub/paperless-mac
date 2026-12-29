@@ -102,6 +102,13 @@ final class SettingsViewController: NSViewController {
     private var webAreaRows: [(area: WebArea, row: SettingsRowView)] = []
     private let webHint = NSTextField(wrappingLabelWithString: "")
 
+    private let offlineRetentionControl = PillSegmentedControl<OfflineRetention>(accessibilityLabel: "Automatisch lokal speichern")
+    private let offlineStatusRow = SettingsRowView(
+        icon: .pin, title: "Lokale Dokumente", subtitle: "Wird berechnet …"
+    )
+    private let offlineSyncButton = PillTextButton(title: "Abgleichen", primary: false)
+    private let clearOfflineButton = PillTextButton(title: "Aufräumen", primary: false)
+
     private let storageRow = SettingsRowView(icon: .folder, title: "Zwischenspeicher", subtitle: "Wird berechnet …")
     private let clearCacheButton = PillTextButton(title: "Leeren", primary: false)
     private var storageGeneration = 0
@@ -122,6 +129,10 @@ final class SettingsViewController: NSViewController {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
 
     override func loadView() {
         view = NSView()
@@ -177,10 +188,27 @@ final class SettingsViewController: NSViewController {
         webHint.textColor = RedesignTheme.textSecondary
         addSection("Server-Verwaltung", rows: webAreaRows.map { $0.row }, footer: webHint)
 
+        offlineStatusRow.setAccessories([offlineSyncButton, clearOfflineButton])
         storageRow.setAccessories([clearCacheButton])
-        addSection("Speicher auf diesem Mac", rows: [storageRow])
+        addSection("Speicher auf diesem Mac", rows: [
+            SettingsRowView(
+                icon: .clock,
+                title: "Lokal verfügbar halten",
+                subtitle: "Neue Dokumente dieses Zeitraums werden automatisch gespeichert",
+                accessories: [offlineRetentionControl]
+            ),
+            offlineStatusRow,
+            storageRow
+        ])
 
         addSection(UpdateSettings.title, rows: updateSettings.rows)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(offlineDidChange),
+            name: .paperlessOfflineDidChange,
+            object: state
+        )
 
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "–"
@@ -209,6 +237,13 @@ final class SettingsViewController: NSViewController {
         )
         glassSwitch.state = state.isGlassEnabled ? .on : .off
         menuBarSwitch.state = state.isMenuBarItemShown ? .on : .off
+        offlineRetentionControl.update(
+            segments: OfflineRetention.allCases.map {
+                PillSegmentedControl<OfflineRetention>.Segment(value: $0, title: $0.title)
+            },
+            selected: state.offlineRetention
+        )
+        refreshOfflineStatus()
 
         let session = state.isDemoMode ? nil : state.session
         let connected = session != nil
@@ -311,6 +346,11 @@ final class SettingsViewController: NSViewController {
         logoutButton.action = #selector(logoutClicked)
         clearCacheButton.target = self
         clearCacheButton.action = #selector(clearCacheClicked)
+        offlineRetentionControl.onSelect = { [weak self] in self?.state.offlineRetention = $0 }
+        offlineSyncButton.target = self
+        offlineSyncButton.action = #selector(offlineSyncClicked)
+        clearOfflineButton.target = self
+        clearOfflineButton.action = #selector(clearOfflineClicked)
     }
 
     private func addSection(_ title: String, rows: [SettingsRowView], footer: NSView? = nil) {
@@ -371,6 +411,7 @@ final class SettingsViewController: NSViewController {
 
     /// Called whenever the page is opened.
     func updateStorage() {
+        refreshOfflineStatus()
         storageGeneration += 1
         let generation = storageGeneration
         DispatchQueue.global(qos: .utility).async { [weak self, state] in
@@ -379,9 +420,75 @@ final class SettingsViewController: NSViewController {
             let text = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
             DispatchQueue.main.async {
                 guard let self = self, generation == self.storageGeneration else { return }
-                self.storageRow.update(title: "Zwischenspeicher", subtitle: "\(text) · Vorschaubilder und geöffnete Dokumente")
+                self.storageRow.update(
+                    title: "Zwischenspeicher",
+                    subtitle: "\(text) · Vorschaubilder und temporäre Dateien (dauerhafte bleiben)"
+                )
             }
         }
+    }
+
+    private func refreshOfflineStatus() {
+        let info = state.offline.status()
+        let connected = state.isDemoMode || state.session != nil
+        let sizeText = ByteCountFormatter.string(fromByteCount: info.totalBytes, countStyle: .file)
+
+        if info.isRunning {
+            let progressText: String
+            if info.total > 0 {
+                progressText = "Abgleich läuft: \(info.completed) von \(info.total) Dokumenten · \(sizeText)"
+            } else {
+                progressText = "Abgleich läuft: Dokumentliste wird geprüft …"
+            }
+            offlineStatusRow.update(title: "Lokale Dokumente", subtitle: progressText)
+            offlineSyncButton.setTitle("Stoppen")
+        } else {
+            let subtitle: String
+            if let error = info.lastError {
+                subtitle = "\(sizeText) · \(error)"
+            } else if info.storedCount == 0 && info.pinnedCount == 0 {
+                subtitle = "Noch keine Dokumente lokal gespeichert"
+            } else {
+                let docsLabel = info.storedCount == 1 ? "1 Dokument" : "\(info.storedCount) Dokumente"
+                if info.pinnedCount > 0 {
+                    subtitle = "\(sizeText) · \(docsLabel) lokal, davon \(info.pinnedCount) dauerhaft angeheftet"
+                } else {
+                    subtitle = "\(sizeText) · \(docsLabel) lokal verfügbar"
+                }
+            }
+            offlineStatusRow.update(title: "Lokale Dokumente", subtitle: subtitle, isProblem: info.lastError != nil)
+            offlineSyncButton.setTitle("Abgleichen")
+        }
+
+        offlineSyncButton.isEnabled = connected
+        clearOfflineButton.isEnabled = info.automaticCount > 0 && !info.isRunning
+    }
+
+    @objc private func offlineDidChange() {
+        guard isViewLoaded else { return }
+        offlineRetentionControl.update(
+            segments: OfflineRetention.allCases.map {
+                PillSegmentedControl<OfflineRetention>.Segment(value: $0, title: $0.title)
+            },
+            selected: state.offlineRetention
+        )
+        refreshOfflineStatus()
+    }
+
+    @objc private func offlineSyncClicked() {
+        if state.offline.status().isRunning {
+            state.offline.cancelSync()
+            state.showToast("Lokaler Abgleich angehalten.")
+        } else {
+            state.offline.syncNow()
+            state.showToast("Lokaler Abgleich gestartet.")
+        }
+    }
+
+    @objc private func clearOfflineClicked() {
+        state.offline.clearAutomaticFiles()
+        refreshOfflineStatus()
+        state.showToast("Automatisch gespeicherte Dokumente entfernt. Dauerhaft angeheftete bleiben.")
     }
 
     @objc private func glassChanged() { state.isGlassEnabled = (glassSwitch.state == .on) }

@@ -37,6 +37,9 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     private static let prefetchDelay: TimeInterval = 0.4
     private var pendingPrefetch: DispatchWorkItem?
 
+    /// Persistent offline storage consulted before the temporary drag cache.
+    weak var offlineProvider: OfflineFileProvider?
+
     /// The file in the viewer, which stays however long it is open.
     var viewedFile: URL? {
         didSet {
@@ -162,6 +165,7 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
     }
 
     func invalidateCache(for documentIDs: Set<Int>) {
+        offlineProvider?.invalidate(documentIDs: documentIDs)
         for id in documentIDs { invalidations.value[id, default: 0] += 1 }
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: cacheRoot, includingPropertiesForKeys: nil) else { return }
@@ -182,16 +186,23 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
 
     /// Only looks, for example to name a menu item.
     func isCached(_ document: PaperlessDocument) -> Bool {
-        FolderCache.contains(cacheURL(for: document))
+        if offlineProvider?.anyLocalFileURL(for: document) != nil { return true }
+        return FolderCache.contains(cacheURL(for: document))
     }
 
     /// Whether a file from this cache is still there. It then stays for the next minutes.
     func use(_ file: URL) -> Bool {
-        files.use(file)
+        if !file.path.hasPrefix(cacheRoot.path) {
+            return FolderCache.contains(file)
+        }
+        return files.use(file)
     }
 
     /// For somebody who uses the file now: it stays in the cache for the next minutes.
     func localFileURLIfCached(for document: PaperlessDocument, original: Bool = false, versionId: Int? = nil) -> URL? {
+        if !original, versionId == nil, let offlineURL = offlineProvider?.currentLocalFileURL(for: document) {
+            return offlineURL
+        }
         let url = cacheURL(for: document, original: original, versionId: versionId)
         return files.use(url) ? url : nil
     }
@@ -206,6 +217,11 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         onAnswer: (() -> Void)? = nil,
         completion: @escaping (Result<URL, PaperlessAPIError>) -> Void
     ) {
+        if !original, versionId == nil, !state.isDemoMode,
+           let offlineURL = offlineProvider?.currentLocalFileURL(for: document) {
+            DispatchQueue.main.async { completion(.success(offlineURL)) }
+            return
+        }
         if let existing = localFileURLIfCached(for: document, original: original, versionId: versionId),
            isConfirmed(existing, state: state) {
             DispatchQueue.main.async { completion(.success(existing)) }
@@ -213,14 +229,23 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
         }
 
         let target = cacheURL(for: document, original: original, versionId: versionId)
+        let fallbackOffline = (!original && versionId == nil && !state.isDemoMode)
+            ? offlineProvider?.anyLocalFileURL(for: document)
+            : nil
         if let onAnswer = onAnswer { beginnings.join(target) { DispatchQueue.main.async(execute: onAnswer) } }
-        load(source(for: document, state: state, original: original, versionId: versionId), to: target) { result in
+        load(source(for: document, state: state, original: original, versionId: versionId), to: target, document: (!original && versionId == nil) ? document : nil, offlineFallback: fallbackOffline) { result in
             DispatchQueue.main.async { completion(result) }
         }
     }
 
     /// Brings the file into the cache. The answer comes on any thread.
-    private func load(_ source: FileSource, to target: URL, completion: @escaping (Result<URL, PaperlessAPIError>) -> Void) {
+    private func load(
+        _ source: FileSource,
+        to target: URL,
+        document: PaperlessDocument? = nil,
+        offlineFallback: URL? = nil,
+        completion: @escaping (Result<URL, PaperlessAPIError>) -> Void
+    ) {
         guard downloads.join(target, waiter: completion) else { return }
         files.hold(target)
         switch source {
@@ -232,16 +257,23 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             let namespace = currentNamespace
             DispatchQueue.global(qos: .userInitiated).async {
                 let known = ContentTag.known(for: target, in: self.cacheRoot)
-                self.fetch(source, to: target, known: known, namespace: namespace)
+                self.fetch(source, to: target, known: known, namespace: namespace, document: document, offlineFallback: offlineFallback)
             }
         }
     }
 
     /// - Parameter known: A file that is still right if the server says so, for example under an old title.
-    private func fetch(_ source: FileSource, to target: URL, known: ContentTag.KnownFile?, namespace: String) {
+    private func fetch(
+        _ source: FileSource,
+        to target: URL,
+        known: ContentTag.KnownFile?,
+        namespace: String,
+        document: PaperlessDocument? = nil,
+        offlineFallback: URL? = nil
+    ) {
         guard case .server(let client, let documentID, let original, let versionID) = source else { return }
         // Without a network the file that is there has to do, and nobody should wait long for that.
-        let hasFile = FolderCache.contains(target)
+        let hasFile = FolderCache.contains(target) || (offlineFallback.map(FolderCache.contains) ?? false)
         let round = invalidations.value[documentID]
         if let known = known { files.hold(known.file) }
         _ = client.downloadDocument(
@@ -263,22 +295,37 @@ final class DragFileManager: NSObject, NSFilePromiseProviderDelegate {
             if case .success = result, self.invalidations.value[documentID] != round {
                 // There is a new file since. This one may still be the old one.
                 try? FileManager.default.removeItem(at: target)
-                self.fetch(source, to: target, known: nil, namespace: namespace)
+                self.fetch(source, to: target, known: nil, namespace: namespace, document: document, offlineFallback: offlineFallback)
                 return
             }
+            var loadedTag: String?
             switch result {
             case .success(.loaded(let tag)):
+                loadedTag = tag
                 ContentTag.write(tag, for: target)
             case .success(.unchanged):
+                loadedTag = known?.tag
                 guard let known = known, self.take(known, as: target) else {
                     // The file is gone after all.
-                    self.fetch(source, to: target, known: nil, namespace: namespace)
+                    self.fetch(source, to: target, known: nil, namespace: namespace, document: document, offlineFallback: offlineFallback)
                     return
                 }
             case .failure(let error):
-                let isUsable = hasFile && error.isTemporary && FolderCache.contains(target)
-                self.finishLoading(target, with: isUsable ? .success(target) : .failure(error))
+                if error.isTemporary {
+                    if FolderCache.contains(target) {
+                        self.finishLoading(target, with: .success(target))
+                        return
+                    }
+                    if let fallback = offlineFallback, FolderCache.contains(fallback) {
+                        self.finishLoading(target, with: .success(fallback))
+                        return
+                    }
+                }
+                self.finishLoading(target, with: .failure(error))
                 return
+            }
+            if let doc = document, !original, versionID == nil {
+                self.offlineProvider?.adoptDownloadedFile(target, for: doc, contentTag: loadedTag)
             }
             var confirmed = self.confirmations.value.filter { abs($0.value.timeIntervalSinceNow) < Self.confirmationTime }
             confirmed[target] = Date()

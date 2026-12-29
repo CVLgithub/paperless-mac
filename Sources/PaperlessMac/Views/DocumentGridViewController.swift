@@ -647,6 +647,7 @@ final class DocumentCardItem: NSCollectionViewItem {
     /// Placed in the meta row below the title (R2, R7); created lazily when present.
     private var studiumBadge: StudiumBadgeView?
     private var versionBadge: VersionBadgeView?
+    private var pinnedBadge: PinnedOfflineBadgeView?
 
     private let typeBadge = NSView()
     private let typeBadgeLabel = NSTextField(labelWithString: "")
@@ -843,11 +844,12 @@ final class DocumentCardItem: NSCollectionViewItem {
         let titleY = sheetFrame.minY - 8 - titleSize.height
         titleLabel.place(NSRect(x: 2, y: titleY, width: min(titleSize.width, titleWidth), height: titleSize.height))
 
-        // R2 + R7: Meta row below title: Date · Studium Badge · Version Badge · Tag Dots (wrapping cleanly).
+        // R2 + R7: Meta row below title: Date · Studium Badge · Version Badge · Pin Badge · Tag Dots (wrapping cleanly).
         let showStudium = (studiumBadge?.isHidden == false)
         let showVersion = (versionBadge?.isHidden == false)
+        let showPinned = (pinnedBadge?.isHidden == false)
         let badgeH = StudiumBadgeView.badgeHeight
-        let row1Height: CGFloat = (showStudium || showVersion) ? badgeH : Self.dateTextHeight
+        let row1Height: CGFloat = (showStudium || showVersion || showPinned) ? badgeH : Self.dateTextHeight
         var rowBottom = titleY - 4 - row1Height
         var currentRowHeight = row1Height
         let maxRight = bounds.width - 2
@@ -877,6 +879,17 @@ final class DocumentCardItem: NSCollectionViewItem {
                 x = 2
             }
             vBadge.frame = view.roundedToPixels(NSRect(x: x, y: rowBottom + (currentRowHeight - badgeH) / 2, width: w, height: badgeH))
+            x += w + 5
+        }
+
+        if showPinned, let pBadge = pinnedBadge {
+            let w = pBadge.measuredWidth
+            if x + w > maxRight && x > 2 {
+                rowBottom -= badgeH + 3
+                currentRowHeight = badgeH
+                x = 2
+            }
+            pBadge.frame = view.roundedToPixels(NSRect(x: x, y: rowBottom + (currentRowHeight - badgeH) / 2, width: w, height: badgeH))
             x += w + 5
         }
 
@@ -1019,6 +1032,10 @@ final class DocumentCardItem: NSCollectionViewItem {
             showVersionBadge(model.versionBadge)
             needsLayout = true
         }
+        if model.isPinnedOffline != old?.isPinnedOffline {
+            showPinnedBadge(model.isPinnedOffline)
+            needsLayout = true
+        }
         if model.title != old?.title {
             titleLabel.stringValue = model.title
             if isOnDashboard { view.setAccessibilityLabel("\(model.title), \(model.date)") }
@@ -1063,6 +1080,16 @@ final class DocumentCardItem: NSCollectionViewItem {
             view.addSubview(badgeView)
         }
         badgeView.configure(badge)
+    }
+
+    private func showPinnedBadge(_ pinned: Bool) {
+        guard pinned || pinnedBadge != nil else { return }
+        let badgeView = pinnedBadge ?? PinnedOfflineBadgeView()
+        if pinnedBadge == nil {
+            pinnedBadge = badgeView
+            view.addSubview(badgeView)
+        }
+        badgeView.configure(pinned: pinned)
     }
 
     private func showTagDots(_ tags: [DocumentCardModel.TagDot]) {

@@ -92,6 +92,7 @@ public final class AppPreferences {
         static let pdfTextSize = "paperless.pdfTextSize"
         static let menuBarItemShown = "paperless.menuBarItemShown"
         static let pdfTwoPages = "paperless.pdfTwoPages"
+        static let offlineRetention = "paperless.offlineRetention"
     }
 
     private let defaults: UserDefaults
@@ -173,5 +174,19 @@ public final class AppPreferences {
     public var pdfTwoPages: Bool {
         get { defaults.bool(forKey: Keys.pdfTwoPages) }
         set { defaults.set(newValue, forKey: Keys.pdfTwoPages) }
+    }
+
+    /// How long documents are kept locally automatically for offline access.
+    public var offlineRetention: OfflineRetention {
+        get {
+            guard let raw = defaults.string(forKey: Keys.offlineRetention),
+                  let retention = OfflineRetention(rawValue: raw) else {
+                return OfflineRetention.defaultValue
+            }
+            return retention
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.offlineRetention)
+        }
     }
 }
